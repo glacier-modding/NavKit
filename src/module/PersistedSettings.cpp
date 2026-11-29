@@ -24,9 +24,9 @@ PersistedSettings::PersistedSettings() : ini(CSimpleIniA()) {
     oldIniPath = (settingsDirectory / "NavKit.ini.old").string();
 }
 
-void PersistedSettings::load() {
+void PersistedSettings::load(const bool scanRpkgFiles) {
     loadFile();
-    NavKitSettings::getInstance().loadSettings();
+    NavKitSettings::getInstance().loadSettings(scanRpkgFiles);
     Renderer::getInstance().loadSettings();
     ProjectSettings::getInstance().applyToModules();
 }

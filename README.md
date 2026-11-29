@@ -91,6 +91,31 @@ Functions available are loading and saving Navp and Navp.json, loading Airg and 
 1. Copy the Hex value, and rename your airg to [hex value].airg Where [hex value] is the Hex value you calculated
 1. Deploy the mod
 
+# Generating files for many missions (NavKit Bulk Generation Tool)
+
+The installer also includes the NavKit Bulk Generation Tool (`NavKitBulkGenerationTool.exe`, in the Start menu as "NavKit Bulk Generation Tool"). It generates NAVP, AIRG, CRMD and GFXF files for a queue of vanilla missions without any manual steps, and can deploy them with Simple Mod Framework (SMF) and check the result. It uses the Hitman and Blender paths set in NavKit's settings, and needs ZHMModSDK with the Editor mod installed, like scene extraction in NavKit; GFXF also needs Java, which FFDec runs on. While the queue runs, the tool launches and closes HITMAN itself, so don't play the game or run a second copy of the tool at the same time. Its **Help > Help Contents** describes each step.
+
+1. In **Settings > Bulk Tool Settings**, choose the **Game files output directory**. Files are written as `<game files output directory>\<chunk>\<mission>\<hash>.<type>`, under the official resource hashes, which is the layout SMF expects in a mod's `content` folder. Before a mission starts, its old folders are removed, and a mission that fails is left with none, so it keeps its official files.
+1. Tick the **File types** to write. **CRMD** builds a crowd map for each of the scene's crowds and writes it over the official crowd map it matches. **GFXF** builds the mission's map from the scene, like NavKit's Build GLB and Blend and GFX from Scene, and replaces the scene's own map (`<location>\maps\<scene>`); a scene without one gets no GFXF, and if rendering the map fails, the mission keeps its official map.
+1. The first time the tool opens, it scans the game's RPKG files for every mission scene that uses a NAVP or AIRG and lists them in the **Mission Selector** (and later the **Queue**) by scene IOI path, such as `assembly:/_pro/scenes/missions/skunk/scene_skunk.entity`. It saves the list in `NavKitBulkGenerationMissions.json` beside the tool and loads it after that; press **Scan RPKG files for missions** to scan again, for example after a game update. Select missions (Ctrl and Shift select several) and press **Add to Queue >**, or double-click a mission. **Remove from Queue <** takes them out again. **Move Up** and **Move Down** change the order of the selected queued missions. **Select All** and **Deselect All** act on the list you last clicked.
+1. Press **Start**. For each mission in the queue, the tool removes it from the queue and sets `auto_load_scene` in HITMAN's `Retail\mods.ini` to the scene, putting your own setting back afterwards. It launches HITMAN and checks once a second until the mission is running, logging every 5 seconds while it waits, and makes sure HITMAN loaded that mission and not another scene. Then it extracts the scene, closes the game, builds the GLB with Blender, builds the NAVP, AIRG and a CRMD for each crowd, and saves the selected file types. If launching or extracting fails, the mission is tried once more in a new game, which waits 120 seconds before asking for the scene. **Pause** stops after the mission in progress; **Start** continues the queue. The window can't be closed while a mission or a scan is running.
+1. When the queue is finished and the game files output directory is an SMF mod's `content` folder (`...\Simple Mod Framework\Mods\<mod>\content`), the tool deploys and checks the files. Pausing doesn't deploy; the files from every mission since the last deploy are deployed when the queue is finished.
+   - If that mod is not enabled in SMF, the tool enables it first, as SMF's Mod Manager does: it adds the mod's ID from its `manifest.json` last in the `loadOrder` of `Simple Mod Framework\config.json`, with the options the manifest turns on by default.
+   - It closes HITMAN and runs SMF's `Deploy.exe`, which deploys every enabled mod.
+   - It reads the deployed RPKG files and checks that the game will load each generated file. A mission whose file was replaced, for example by a mod later in SMF's load order, fails. When two missions share a file, one of them is deployed and the other gets a warning.
+
+   When the directory is not an SMF mod's `content` folder, the files are only written.
+
+A variant scene, such as an escalation, also uses its base mission's NAVP, AIRG or crowd maps; the tool leaves those files to the base mission and only writes the variant's own. A scene without a pathfinding include box is built over its own geometry.
+
+The **Log level** sets how much the log shows: **Basic** lists the operations for each mission and their results, **Full** adds everything NavKit normally logs, and **Debug** adds NavKit's debug messages and slows the run down. Warnings (orange) mean a mission was written with something left out; errors (red) mean it failed. Each run works in `%TEMP%\NavKitBulkGeneration\run-<number>`; a mission's work folder is deleted when it succeeds and kept when it fails, and the log names it.
+
+Tick **Keep .nav.json, .glb, .gfx and .blend source files** to also save each mission's scene, geometry, map and Blender file to `<source files directory>\<mission>`. The .gfx is the map before it is packed into the GFXF, and is kept when the map is built. Building the .blend adds a second Blender run per mission, and if it fails the other files are still kept, with Blender's log beside them. The **Source files directory** defaults to a `navkit-source` folder beside the game files output directory and cannot be inside it.
+
+The output directories, file types, the Keep source files option and the log level are saved in `NavKitBulkGeneration.ini` beside the tool. **File > Exit** closes the tool, **Settings > NavKit Settings** changes the paths it shares with NavKit, **Settings > Bulk Tool Settings** sets the output directories, **Tools > Open NavKit** starts NavKit, and the **Help** menu has Help Contents and About. NavKit's **Tools > Open Bulk Generation Tool** opens this tool.
+
+The tool can also run unattended: `NavKitBulkGenerationTool.exe --output <game files folder> [--source-output <source files folder>] --queue <scene path or part of one>... [--keep-scene-files] --start --close-when-done`. Missions are queued in the order of the `--queue` arguments; a whole scene path queues just that scene, and part of one queues every scene whose path contains it.
+
 # How NavKit generates Navp and Airg files
 
 NavKit performs the following series of steps to be able to generate Navp files.
@@ -154,6 +179,24 @@ To override all three paths at the command line:
 
 The test keeps each run's extracted scene, assets, GLB, NAVP, and AIRG in a uniquely named `integration-*` directory under the output directory. A nonzero exit code or `[fail]` message indicates that a stage failed.
 
+# 🎮 Regenerating the NavKit Demo Mod
+
+The `generate-demo-mod` target regenerates the [NavKit Demo Mod](https://github.com/dbierek/NavKitDemoMod), a Simple Mod Framework (SMF) mod that replaces vanilla missions' NAVP, AIRG and CRMD files with NavKit-generated ones for smoke testing. It builds `NavKitDemoModGenerator` and runs it. For each mission in the mod's `navkit-demo-missions.json`, the generator:
+
+1. Walks the scene's entity templates with `navkit-rpkg-lib` to find its official NAVP, AIRG and CRMD hashes and the chunk that holds them.
+2. Launches HITMAN on the scene (using the same steps as the integration test) and extracts it, then closes the game.
+3. Builds the GLB, NAVP and AIRG, and a CRMD for each crowd in the scene. Each CRMD replaces the official CRMD of the template that holds the crowd.
+4. Writes the files to `content/<chunk>/<mission>/<hash>.<type>` in the mod and records them in `navkit-demo-mod.generated.json`.
+
+Then it enables the mod in SMF's `config.json` if it is not enabled, runs SMF's `Deploy.exe`, checks that the deployed RPKGs hold the generated files, and loads each mission in game with the deployed mod as a smoke test. A mission that fails keeps its official files, and the target reports failure.
+
+```powershell
+cmake --preset x64-release-demo-mod
+cmake --build --preset generate-demo-mod
+```
+
+The Hitman and Blender paths come from `NavKit.ini`, the same as for the integration test. Work files go to `build/x64-release-demo-mod/tests/demo-mod-work` unless you pass `--output`. By default the mod is `<Hitman folder>\Simple Mod Framework\Mods\NavKitDemoMod`; set `NAVKIT_DEMO_MOD_DIR` to use another folder. Set `NAVKIT_DEMO_MOD_ARGS` to pass more arguments, for example `--mission;Arrival` to regenerate one mission. Run `NavKitDemoModGenerator.exe --help` for all options. `--dryrun true` only lists each mission's official resources.
+
 # 🛠️ Pre-commit Hooks
 
 This repository uses local pre-commit hooks located in the `scripts/` directory. To activate them, run the following command in your terminal from the project root:
@@ -173,6 +216,8 @@ You shouldn't need to build the MSI yourself, but here are the instructions:
    `cmake --build . --target installer --config Release`  
    in this working directory:  
    `build\x64-release`
+
+To try NavKit against a local navkit-rpkg-lib change, build it with `cargo build` and `cargo build --release` and configure NavKit with `-DNAVKIT_RPKG_LIB_LOCAL_DIR=<navkit-rpkg-lib checkout>`.
 
 # 🛠️ Building instructions (Rider)
 

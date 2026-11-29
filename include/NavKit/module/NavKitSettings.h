@@ -37,13 +37,15 @@ public:
     bool shouldOpenSettingsDialog;
     static wxDialog* hSettingsDialog;
 
-    void setHitmanFolder(const std::string& folderName);
+    /// @p scanRpkgFiles: whether a new folder starts the background RPKG scan NavKit's own features use.
+    void setHitmanFolder(const std::string& folderName, bool scanRpkgFiles = true);
 
     void setOutputFolder(const std::string& folderName);
 
     void setBlenderFile(const std::string& fileName);
 
-    void showNavKitSettingsDialog();
+    /// Opens the dialog over @p parent, or over NavKit's main window when none is given.
+    void showNavKitSettingsDialog(wxWindow* parent = nullptr);
 
-    void loadSettings();
+    void loadSettings(bool scanRpkgFiles = true);
 };

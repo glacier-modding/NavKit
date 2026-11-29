@@ -776,179 +776,12 @@ void Gfxf::buildGfx() {
     const std::time_t startTime = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     Logger::log(NK_INFO, "Starting GFX build at %s", std::ctime(&startTime));
     const auto start = std::chrono::high_resolution_clock::now();
-    const auto& mapSpaceConfigs = Scene::getInstance().mapSpaceConfigs;
     std::string error;
-    std::filesystem::path temporaryDirectory;
     std::filesystem::path gfxfPath;
     bool javaMissing = false;
     try {
-        // Blender writes one output_NN.svg per map-space config that is not the background, which it writes as
-        // output_background.svg instead.
-        const size_t layerCount = static_cast<size_t>(std::ranges::count_if(mapSpaceConfigs,
-            [](const auto& config) { return !GfxMapLayerSwf::isBackgroundMapSpaceName(config.name); }));
-        if (layerCount == 0) {
-            throw std::runtime_error("The loaded scene has no map-space configurations for map layers.");
-        }
-
-        const FfdecCommand ffdecCommand = findFfdecCommand();
-        if (ffdecCommand.prefix.empty()) {
-            throw std::runtime_error(
-                "The bundled FFDec CLI is missing. Repair the NavKit installation or set FFDEC_PATH to an "
-                "FFDec CLI executable.");
-        }
-
-        const std::filesystem::path templatePath = FileUtil::getApplicationResourcePath("map_template.gfx");
-        if (!isRegularFile(templatePath)) {
-            throw std::runtime_error("The GFX template is missing: " + pathToUtf8(templatePath));
-        }
-
-        const std::filesystem::path outputDirectory =
-            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder);
-        std::error_code filesystemError;
-        std::filesystem::create_directories(outputDirectory, filesystemError);
-        if (filesystemError) {
-            throw std::runtime_error("Could not create the GFX output folder: " + filesystemError.message());
-        }
-
-        static std::atomic_uint64_t outputCounter = 0;
-        temporaryDirectory = std::filesystem::temp_directory_path() / "NavKit" / "gfx-build" /
-            (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-                std::to_string(++outputCounter));
-        std::filesystem::create_directories(temporaryDirectory, filesystemError);
-        if (filesystemError) {
-            throw std::runtime_error("Could not create the temporary GFX build folder: " + filesystemError.message());
-        }
-
-        const std::filesystem::path templateXml = temporaryDirectory / "template.xml";
-        const auto runFfdec = [&ffdecCommand](std::vector<wxString> arguments, const std::string& action) {
-            arguments.insert(arguments.begin(), ffdecCommand.prefix.begin(), ffdecCommand.prefix.end());
-            const long exitCode = executeFfdec(arguments);
-            if (isJavaMissingExit(exitCode)) {
-                throw JavaMissingError("FFDec could not start while " + action + ": Java was not found.");
-            }
-            if (exitCode != 0) {
-                throw std::runtime_error(
-                    "FFDec failed while " + action + " (exit code " + std::to_string(exitCode) + ").");
-            }
-        };
-        const auto asWxPath = [](const std::filesystem::path& path) { return wxString::FromUTF8(pathToUtf8(path)); };
-        const auto readText = [](const std::filesystem::path& path, const std::string& description) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) {
-                throw std::runtime_error("FFDec did not write the " + description + ".");
-            }
-            return std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-        };
-        runFfdec({"-swf2xml", asWxPath(templatePath), asWxPath(templateXml)}, "opening the GFX template");
-
-        // Every map SVG shares the background's canvas, at one unit per metre.
-        const std::filesystem::path backgroundPath = outputDirectory / "output_background.svg";
-        if (!isRegularFile(backgroundPath)) {
-            throw std::runtime_error("The Blender map background SVG is missing: " + pathToUtf8(backgroundPath));
-        }
-        const auto canvasSize = GfxMapLayerSwf::svgCanvasSize(readText(backgroundPath, "map background SVG"));
-        if (!canvasSize) {
-            throw std::runtime_error("The map background SVG has no canvas size: " + pathToUtf8(backgroundPath));
-        }
-        // The scene's map-layer ZUIControlEntity class names ("<package>.SLICE_NN") give the package that replaces
-        // the template's Generated_Map, so the GFX defines the classes the scene's map layers name.
-        std::string mapPackage;
-        for (const Json::UIControl& uiControl : Scene::getInstance().uiControls) {
-            const std::string package = GfxMapLayerSwf::mapLayerPackage(uiControl.className);
-            if (package.empty()) {
-                continue;
-            }
-            if (mapPackage.empty()) {
-                mapPackage = package;
-            } else if (package != mapPackage) {
-                Logger::log(NK_WARN, "Map layer class '%s' is not in package '%s'; using '%s' for the GFX.",
-                    uiControl.className.c_str(), mapPackage.c_str(), mapPackage.c_str());
-            }
-        }
-        if (mapPackage.empty()) {
-            Logger::log(NK_WARN,
-                "The loaded scene has no map-layer UI control class names; the GFX keeps the template's package.");
-        } else {
-            Logger::log(NK_INFO, "Using map class package '%s' for the GFX.", mapPackage.c_str());
-        }
-        const std::string generatedXml = GfxMapLayerSwf::createMapLayerSwfXml(
-            readText(templateXml, "GFX template XML"), layerCount, canvasSize->first, canvasSize->second, mapPackage);
-        const std::filesystem::path generatedXmlPath = temporaryDirectory / "generated.xml";
-        std::ofstream generatedXmlOutput(generatedXmlPath, std::ios::binary | std::ios::trunc);
-        generatedXmlOutput.write(generatedXml.data(), static_cast<std::streamsize>(generatedXml.size()));
-        generatedXmlOutput.close();
-        if (!generatedXmlOutput) {
-            throw std::runtime_error("Could not write the generated GFX shell.");
-        }
-
-        const std::filesystem::path shapeDirectory = temporaryDirectory / "shapes";
-        std::filesystem::create_directories(shapeDirectory, filesystemError);
-        if (filesystemError) {
-            throw std::runtime_error("Could not create the temporary GFX shape folder: " + filesystemError.message());
-        }
-        const auto stageShape = [&](const std::filesystem::path& svgPath, const unsigned int shapeId) {
-            const std::filesystem::path shapePath = shapeDirectory / (std::to_string(shapeId) + ".svg");
-            std::filesystem::copy_file(
-                svgPath, shapePath, std::filesystem::copy_options::overwrite_existing, filesystemError);
-            if (filesystemError) {
-                throw std::runtime_error(
-                    "Could not stage map-layer SVG " + pathToUtf8(svgPath) + ": " + filesystemError.message());
-            }
-        };
-        for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
-            const std::string layerNumber =
-                layerIndex < 10 ? "0" + std::to_string(layerIndex) : std::to_string(layerIndex);
-            const std::filesystem::path svgPath = outputDirectory / ("output_" + layerNumber + ".svg");
-            if (!isRegularFile(svgPath)) {
-                throw std::runtime_error("The Blender map-layer SVG is missing: " + pathToUtf8(svgPath));
-            }
-            if (const auto layerSize = GfxMapLayerSwf::svgCanvasSize(readText(svgPath, "map-layer SVG")); !layerSize ||
-                std::abs(layerSize->first - canvasSize->first) > 0.01 ||
-                std::abs(layerSize->second - canvasSize->second) > 0.01) {
-                throw std::runtime_error("The map-layer SVG " + pathToUtf8(svgPath) +
-                    " is not the size of the map background; rebuild the map from the scene.");
-            }
-            stageShape(backgroundPath, GfxMapLayerSwf::backgroundShapeId(layerIndex));
-            stageShape(svgPath, GfxMapLayerSwf::layerShapeId(layerIndex));
-        }
-
-        const std::filesystem::path baseGfx = temporaryDirectory / "base.gfx";
-        runFfdec({"-xml2swf", asWxPath(generatedXmlPath), asWxPath(baseGfx)}, "creating map-layer sprites");
-        const std::filesystem::path importedGfx = temporaryDirectory / "imported.gfx";
-        runFfdec({"-importShapes", asWxPath(baseGfx), asWxPath(importedGfx), asWxPath(shapeDirectory)},
-            "importing map-layer SVGs");
-
-        const std::filesystem::path importedXml = temporaryDirectory / "imported.xml";
-        runFfdec({"-swf2xml", asWxPath(importedGfx), asWxPath(importedXml)}, "validating map-layer sprites");
-        if (const std::string validationError =
-                GfxMapLayerSwf::validateMapLayerSwfXml(readText(importedXml, "generated GFX XML"), layerCount);
-            !validationError.empty()) {
-            throw std::runtime_error("FFDec produced an invalid map GFX: " + validationError);
-        }
-
-        std::vector<unsigned char> builtGfx = readFileBytes(importedGfx);
-        if (builtGfx.size() < 21 || !std::equal(builtGfx.begin(), builtGfx.begin() + 3, "GFX")) {
-            throw std::runtime_error("FFDec did not produce a valid output.gfx file.");
-        }
-        const std::filesystem::path outputPath = outputDirectory / "output.gfx";
-        std::filesystem::copy_file(
-            importedGfx, outputPath, std::filesystem::copy_options::overwrite_existing, filesystemError);
-        if (filesystemError) {
-            throw std::runtime_error("Could not save output.gfx: " + filesystemError.message());
-        }
-        Logger::log(NK_INFO, "Built GFX with %zu map layers at %s", layerCount, pathToUtf8(outputPath).c_str());
-
-        // Pack the GFX into output.gfxf and make sure it reads back to the same GFX before loading it.
-        const std::filesystem::path outputGfxfPath = outputDirectory / "output.gfxf";
-        if (!packGfxToGfxfFile(builtGfx, pathToUtf8(outputGfxfPath))) {
-            throw std::runtime_error("Could not save output.gfxf.");
-        }
-        if (loadGfxFromFile(pathToUtf8(outputGfxfPath)) != builtGfx) {
-            throw std::runtime_error("output.gfxf does not read back to the built GFX.");
-        }
-        Logger::log(NK_INFO, "Saved Gfxf to %s", pathToUtf8(outputGfxfPath).c_str());
-        setGfxData(std::move(builtGfx));
-        gfxfPath = outputGfxfPath;
+        gfxfPath = buildGfxfFiles(std::filesystem::u8path(NavKitSettings::getInstance().outputFolder));
+        setGfxData(loadGfxFromFile(pathToUtf8(gfxfPath)));
     } catch (const JavaMissingError& exception) {
         javaMissing = true;
         error = "Failed to build output.gfxf: " + std::string(exception.what());
@@ -956,13 +789,6 @@ void Gfxf::buildGfx() {
         error = "Failed to build output.gfxf: " + std::string(exception.what());
     }
 
-    if (!temporaryDirectory.empty()) {
-        std::error_code cleanupError;
-        std::filesystem::remove_all(temporaryDirectory, cleanupError);
-        if (cleanupError) {
-            Logger::log(NK_WARN, "Could not remove temporary GFX build files: %s", cleanupError.message().c_str());
-        }
-    }
     if (!error.empty()) {
         Logger::log(NK_ERROR, "%s", error.c_str());
         if (wxTheApp != nullptr && javaMissing) {
@@ -985,6 +811,188 @@ void Gfxf::buildGfx() {
         });
     }
     building = false;
+}
+
+std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDirectory) {
+    const auto& mapSpaceConfigs = Scene::getInstance().mapSpaceConfigs;
+    std::filesystem::path temporaryDirectory;
+    // Removes the temporary build folder however the build ends.
+    struct TemporaryDirectoryCleanup {
+        const std::filesystem::path& directory;
+        ~TemporaryDirectoryCleanup() {
+            if (directory.empty()) {
+                return;
+            }
+            std::error_code cleanupError;
+            std::filesystem::remove_all(directory, cleanupError);
+            if (cleanupError) {
+                Logger::log(NK_WARN, "Could not remove temporary GFX build files: %s", cleanupError.message().c_str());
+            }
+        }
+    } cleanup{temporaryDirectory};
+
+    // Blender writes one output_NN.svg per map-space config that is not the background, which it writes as
+    // output_background.svg instead.
+    const size_t layerCount = static_cast<size_t>(std::ranges::count_if(
+        mapSpaceConfigs, [](const auto& config) { return !GfxMapLayerSwf::isBackgroundMapSpaceName(config.name); }));
+    if (layerCount == 0) {
+        throw std::runtime_error("The loaded scene has no map-space configurations for map layers.");
+    }
+
+    const FfdecCommand ffdecCommand = findFfdecCommand();
+    if (ffdecCommand.prefix.empty()) {
+        throw std::runtime_error(
+            "The bundled FFDec CLI is missing. Repair the NavKit installation or set FFDEC_PATH to an "
+            "FFDec CLI executable.");
+    }
+
+    const std::filesystem::path templatePath = FileUtil::getApplicationResourcePath("map_template.gfx");
+    if (!isRegularFile(templatePath)) {
+        throw std::runtime_error("The GFX template is missing: " + pathToUtf8(templatePath));
+    }
+
+    std::error_code filesystemError;
+    std::filesystem::create_directories(outputDirectory, filesystemError);
+    if (filesystemError) {
+        throw std::runtime_error("Could not create the GFX output folder: " + filesystemError.message());
+    }
+
+    static std::atomic_uint64_t outputCounter = 0;
+    temporaryDirectory = std::filesystem::temp_directory_path() / "NavKit" / "gfx-build" /
+        (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+            std::to_string(++outputCounter));
+    std::filesystem::create_directories(temporaryDirectory, filesystemError);
+    if (filesystemError) {
+        throw std::runtime_error("Could not create the temporary GFX build folder: " + filesystemError.message());
+    }
+
+    const std::filesystem::path templateXml = temporaryDirectory / "template.xml";
+    const auto runFfdec = [&ffdecCommand](std::vector<wxString> arguments, const std::string& action) {
+        arguments.insert(arguments.begin(), ffdecCommand.prefix.begin(), ffdecCommand.prefix.end());
+        const long exitCode = executeFfdec(arguments);
+        if (isJavaMissingExit(exitCode)) {
+            throw JavaMissingError("FFDec could not start while " + action + ": Java was not found.");
+        }
+        if (exitCode != 0) {
+            throw std::runtime_error("FFDec failed while " + action + " (exit code " + std::to_string(exitCode) + ").");
+        }
+    };
+    const auto asWxPath = [](const std::filesystem::path& path) { return wxString::FromUTF8(pathToUtf8(path)); };
+    const auto readText = [](const std::filesystem::path& path, const std::string& description) {
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            throw std::runtime_error("FFDec did not write the " + description + ".");
+        }
+        return std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    };
+    runFfdec({"-swf2xml", asWxPath(templatePath), asWxPath(templateXml)}, "opening the GFX template");
+
+    // Every map SVG shares the background's canvas, at one unit per metre.
+    const std::filesystem::path backgroundPath = outputDirectory / "output_background.svg";
+    if (!isRegularFile(backgroundPath)) {
+        throw std::runtime_error("The Blender map background SVG is missing: " + pathToUtf8(backgroundPath));
+    }
+    const auto canvasSize = GfxMapLayerSwf::svgCanvasSize(readText(backgroundPath, "map background SVG"));
+    if (!canvasSize) {
+        throw std::runtime_error("The map background SVG has no canvas size: " + pathToUtf8(backgroundPath));
+    }
+    // The scene's map-layer ZUIControlEntity class names ("<package>.SLICE_NN") give the package that replaces
+    // the template's Generated_Map, so the GFX defines the classes the scene's map layers name.
+    std::string mapPackage;
+    for (const Json::UIControl& uiControl : Scene::getInstance().uiControls) {
+        const std::string package = GfxMapLayerSwf::mapLayerPackage(uiControl.className);
+        if (package.empty()) {
+            continue;
+        }
+        if (mapPackage.empty()) {
+            mapPackage = package;
+        } else if (package != mapPackage) {
+            Logger::log(NK_WARN, "Map layer class '%s' is not in package '%s'; using '%s' for the GFX.",
+                uiControl.className.c_str(), mapPackage.c_str(), mapPackage.c_str());
+        }
+    }
+    if (mapPackage.empty()) {
+        Logger::log(
+            NK_WARN, "The loaded scene has no map-layer UI control class names; the GFX keeps the template's package.");
+    } else {
+        Logger::log(NK_INFO, "Using map class package '%s' for the GFX.", mapPackage.c_str());
+    }
+    const std::string generatedXml = GfxMapLayerSwf::createMapLayerSwfXml(
+        readText(templateXml, "GFX template XML"), layerCount, canvasSize->first, canvasSize->second, mapPackage);
+    const std::filesystem::path generatedXmlPath = temporaryDirectory / "generated.xml";
+    std::ofstream generatedXmlOutput(generatedXmlPath, std::ios::binary | std::ios::trunc);
+    generatedXmlOutput.write(generatedXml.data(), static_cast<std::streamsize>(generatedXml.size()));
+    generatedXmlOutput.close();
+    if (!generatedXmlOutput) {
+        throw std::runtime_error("Could not write the generated GFX shell.");
+    }
+
+    const std::filesystem::path shapeDirectory = temporaryDirectory / "shapes";
+    std::filesystem::create_directories(shapeDirectory, filesystemError);
+    if (filesystemError) {
+        throw std::runtime_error("Could not create the temporary GFX shape folder: " + filesystemError.message());
+    }
+    const auto stageShape = [&](const std::filesystem::path& svgPath, const unsigned int shapeId) {
+        const std::filesystem::path shapePath = shapeDirectory / (std::to_string(shapeId) + ".svg");
+        std::filesystem::copy_file(
+            svgPath, shapePath, std::filesystem::copy_options::overwrite_existing, filesystemError);
+        if (filesystemError) {
+            throw std::runtime_error(
+                "Could not stage map-layer SVG " + pathToUtf8(svgPath) + ": " + filesystemError.message());
+        }
+    };
+    for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
+        const std::string layerNumber = layerIndex < 10 ? "0" + std::to_string(layerIndex) : std::to_string(layerIndex);
+        const std::filesystem::path svgPath = outputDirectory / ("output_" + layerNumber + ".svg");
+        if (!isRegularFile(svgPath)) {
+            throw std::runtime_error("The Blender map-layer SVG is missing: " + pathToUtf8(svgPath));
+        }
+        if (const auto layerSize = GfxMapLayerSwf::svgCanvasSize(readText(svgPath, "map-layer SVG")); !layerSize ||
+            std::abs(layerSize->first - canvasSize->first) > 0.01 ||
+            std::abs(layerSize->second - canvasSize->second) > 0.01) {
+            throw std::runtime_error("The map-layer SVG " + pathToUtf8(svgPath) +
+                " is not the size of the map background; rebuild the map from the scene.");
+        }
+        stageShape(backgroundPath, GfxMapLayerSwf::backgroundShapeId(layerIndex));
+        stageShape(svgPath, GfxMapLayerSwf::layerShapeId(layerIndex));
+    }
+
+    const std::filesystem::path baseGfx = temporaryDirectory / "base.gfx";
+    runFfdec({"-xml2swf", asWxPath(generatedXmlPath), asWxPath(baseGfx)}, "creating map-layer sprites");
+    const std::filesystem::path importedGfx = temporaryDirectory / "imported.gfx";
+    runFfdec({"-importShapes", asWxPath(baseGfx), asWxPath(importedGfx), asWxPath(shapeDirectory)},
+        "importing map-layer SVGs");
+
+    const std::filesystem::path importedXml = temporaryDirectory / "imported.xml";
+    runFfdec({"-swf2xml", asWxPath(importedGfx), asWxPath(importedXml)}, "validating map-layer sprites");
+    if (const std::string validationError =
+            GfxMapLayerSwf::validateMapLayerSwfXml(readText(importedXml, "generated GFX XML"), layerCount);
+        !validationError.empty()) {
+        throw std::runtime_error("FFDec produced an invalid map GFX: " + validationError);
+    }
+
+    std::vector<unsigned char> builtGfx = readFileBytes(importedGfx);
+    if (builtGfx.size() < 21 || !std::equal(builtGfx.begin(), builtGfx.begin() + 3, "GFX")) {
+        throw std::runtime_error("FFDec did not produce a valid output.gfx file.");
+    }
+    const std::filesystem::path outputPath = outputDirectory / "output.gfx";
+    std::filesystem::copy_file(
+        importedGfx, outputPath, std::filesystem::copy_options::overwrite_existing, filesystemError);
+    if (filesystemError) {
+        throw std::runtime_error("Could not save output.gfx: " + filesystemError.message());
+    }
+    Logger::log(NK_INFO, "Built GFX with %zu map layers at %s", layerCount, pathToUtf8(outputPath).c_str());
+
+    // Pack the GFX into output.gfxf and make sure it reads back to the same GFX before loading it.
+    const std::filesystem::path outputGfxfPath = outputDirectory / "output.gfxf";
+    if (!packGfxToGfxfFile(builtGfx, pathToUtf8(outputGfxfPath))) {
+        throw std::runtime_error("Could not save output.gfxf.");
+    }
+    if (loadGfxFromFile(pathToUtf8(outputGfxfPath)) != builtGfx) {
+        throw std::runtime_error("output.gfxf does not read back to the built GFX.");
+    }
+    Logger::log(NK_INFO, "Saved Gfxf to %s", pathToUtf8(outputGfxfPath).c_str());
+    return outputGfxfPath;
 }
 
 bool Gfxf::startLoad(const std::string& fileName) {

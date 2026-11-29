@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -129,6 +130,11 @@ public:
     void clear();
 
     void startGfxBuild();
+
+    // Builds output.gfx and output.gfxf in @p outputDirectory from the loaded scene and the map-layer SVGs Blender
+    // wrote there (output_background.svg and output_NN.svg), and returns the GFXF's path. Throws on failure; does not
+    // show dialogs or load the result.
+    std::filesystem::path buildGfxfFiles(const std::filesystem::path& outputDirectory);
 
     // Places the loaded map on the loaded scene: on its geometry when a GLB is loaded (in the background), else
     // where the scene's map space volumes put a generated map's canvas.

@@ -1,0 +1,1393 @@
+// NavKit Bulk Generation Tool: generates NAVP, AIRG and CRMD files for a queue of vanilla missions and writes them in
+// the Simple Mod Framework layout <game files output>/<chunk>/<mission>/<hash>.<type>, and can keep each mission's
+// source files in a separate folder. When the game files output folder is an SMF mod's content folder, it deploys the
+// mod and verifies the deployed files once the queue is finished.
+
+#include "../../include/NavKit/bulk/BulkGenerator.h"
+#include "../../include/NavKit/bulk/LivePipeline.h"
+#include "../../include/NavKit/bulk/MissionList.h"
+#include "../../include/NavKit/NavKitConfig.h"
+#include "../../include/NavKit/module/Logger.h"
+#include "../../include/NavKit/module/Menu.h"
+#include "../../include/NavKit/module/NavKitSettings.h"
+#include "../../include/NavKit/module/PersistedSettings.h"
+#include "../../include/NavKit/module/Rpkg.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <ctime>
+#include <fstream>
+#include <filesystem>
+#include <iomanip>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <wx/app.h>
+#include <wx/button.h>
+#include <wx/checkbox.h>
+#include <wx/dcbuffer.h>
+#include <wx/dialog.h>
+#include <wx/dirdlg.h>
+#include <wx/display.h>
+#include <wx/frame.h>
+#include <wx/graphics.h>
+#include <wx/listbox.h>
+#include <wx/menu.h>
+#include <wx/msgdlg.h>
+#include <wx/panel.h>
+#include <wx/radiobox.h>
+#include <wx/settings.h>
+#include <wx/sizer.h>
+#include <wx/statbox.h>
+#include <wx/stattext.h>
+#include <wx/stdpaths.h>
+#include <wx/textctrl.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace {
+    using NavKit::Bulk::Mission;
+    using NavKit::Bulk::MissionResult;
+    using NavKit::Bulk::Phase;
+    using NavKit::LivePipeline::LogLevel;
+
+    constexpr const char* settingsSection = "BulkGeneration";
+    constexpr const char* toolTitle = "NavKit Bulk Generation Tool";
+
+    enum MenuId {
+        ID_MENU_HELP = wxID_HIGHEST + 1,
+        ID_MENU_ABOUT,
+        ID_MENU_NAVKIT_SETTINGS,
+        ID_MENU_BULK_TOOL_SETTINGS,
+        ID_MENU_OPEN_NAVKIT
+    };
+
+    constexpr const char* helpText =
+        "The NavKit Bulk Generation Tool generates NAVP, AIRG, CRMD and GFXF files for a queue of vanilla "
+        "missions, and can deploy them with Simple Mod Framework (SMF) and check the result.\n"
+        "\n"
+        "Before you start\n"
+        "  Set the HITMAN folder and Blender in Settings > NavKit Settings, and install ZHMModSDK with the Editor "
+        "mod. GFXF also needs Java, which FFDec runs on. While the queue runs, the tool launches and closes "
+        "HITMAN itself, so don't play the game or run a second copy of the tool at the same time.\n"
+        "\n"
+        "Game files output directory (Settings > Bulk Tool Settings)\n"
+        "  Generated files are written as <directory>\\<chunk>\\<mission>\\<hash>.<type>, under the official "
+        "resource hashes, which is the layout SMF expects in a mod's content folder. Before a mission starts, "
+        "its old folders are removed, and a mission that fails is left with none, so it keeps its official "
+        "files.\n"
+        "\n"
+        "Source files directory (Settings > Bulk Tool Settings)\n"
+        "  With Keep .nav.json, .glb, .gfx and .blend source files ticked, each mission's scene, geometry, map "
+        "and Blender file are saved to <directory>\\<mission>. The .gfx is the map before it is packed into the "
+        "GFXF, and is kept when the map is built. Building the .blend adds a second Blender run per mission; if "
+        "it fails, the other files are still kept, with Blender's log beside them. The directory "
+        "defaults to a navkit-source folder beside the game files output directory, and it cannot be inside it, "
+        "because SMF would pack these files.\n"
+        "\n"
+        "File types\n"
+        "  Only the ticked types are written. NAVP and AIRG replace the scene's navigation mesh and AI reasoning "
+        "grid. CRMD builds a crowd map for each of the scene's crowds and writes it over the official crowd map "
+        "it matches. GFXF builds the mission's map from the scene and replaces the scene's own map "
+        "(<location>\\maps\\<scene>); a scene without one gets no GFXF. If rendering the map fails, the other "
+        "files are still built and the mission keeps its official map.\n"
+        "\n"
+        "Mission Selector and Queue\n"
+        "  The tool scans the game's RPKG files for every mission that uses a NAVP or AIRG, saves the list and "
+        "loads it when it opens; Scan RPKG files for missions scans again, for example after a game update. "
+        "Each mission is listed by its scene's IOI path. Select missions (Ctrl and Shift select several), then "
+        "press Add to Queue. Remove from Queue takes them out, and Move Up and Move Down change the order of "
+        "the selected queued missions. Select All and Deselect All act on the list you last clicked. "
+        "Double-clicking a mission adds it to the queue or takes it out.\n"
+        "\n"
+        "Start and Pause\n"
+        "  Start works through the queue in order. Each mission leaves the queue when it starts. For each mission "
+        "the tool:\n"
+        "  - sets auto_load_scene in HITMAN's Retail\\mods.ini to the mission, and puts your own setting back "
+        "afterwards;\n"
+        "  - launches HITMAN, checking once a second until the mission is running (the log says it is still "
+        "waiting every 5 seconds), and makes sure HITMAN loaded that mission and not another scene;\n"
+        "  - extracts the scene through the Editor mod and closes the game;\n"
+        "  - builds the GLB with Blender, then the selected file types, and saves them.\n"
+        "  If launching or extracting fails, the mission is tried once more in a new game, which waits 120 "
+        "seconds before asking for the scene. Pause stops after the mission in progress, and Start continues "
+        "the queue. The window cannot be closed while a mission or a scan is running.\n"
+        "\n"
+        "Deploying and checking\n"
+        "  When the queue is empty and the game files output directory is an SMF mod's content folder "
+        "(...\\Simple Mod Framework\\Mods\\<mod>\\content), the tool deploys and checks the generated files. "
+        "Pausing does not deploy; the files from every mission since the last deploy are deployed when the "
+        "queue is finished.\n"
+        "  - If the mod is not enabled in SMF, the tool enables it in Simple Mod Framework\\config.json, as SMF's "
+        "Mod Manager does: the mod's ID from its manifest.json is added last in the load order, with the "
+        "options the manifest turns on by default.\n"
+        "  - It closes HITMAN and runs SMF's Deploy.exe, which deploys every enabled mod (log: deploy.log in the "
+        "run's work folder).\n"
+        "  - It reads the deployed RPKG files and checks that the game will load each generated file. A mission "
+        "whose file was replaced, for example by a mod later in SMF's load order, fails. When two missions "
+        "share a file, one of them is deployed, and the other gets a warning.\n"
+        "  The last line says how many missions were generated and checked. When the directory is not an SMF "
+        "mod's content folder, the files are only written.\n"
+        "\n"
+        "Variant missions\n"
+        "  A variant such as an escalation also uses its base mission's NAVP, AIRG or crowd maps. Those files are "
+        "left to the base mission, and only the variant's own files are written.\n"
+        "\n"
+        "Log, warnings and work files\n"
+        "  Basic lists the operations for each mission and their results. Full adds everything NavKit normally "
+        "logs. Debug adds NavKit's debug messages and slows the run down. Warnings (orange) mean a mission was "
+        "written with something left out; errors (red) mean it failed. Each run works in "
+        "%TEMP%\\NavKitBulkGeneration\\run-<number>: a mission's work folder is deleted when it succeeds and "
+        "kept when it fails, and the log names it.\n"
+        "\n"
+        "Saved settings\n"
+        "  The output directories, file types, the Keep source files option and the log level are saved in "
+        "NavKitBulkGeneration.ini beside the tool, and the mission list in NavKitBulkGenerationMissions.json. "
+        "The HITMAN folder and Blender are NavKit's own settings.\n"
+        "\n"
+        "Menus\n"
+        "  File > Exit closes the tool. Settings > NavKit Settings changes the paths NavKit and this tool share, "
+        "and Settings > Bulk Tool Settings sets the output directories; both are available while the tool is "
+        "idle. Tools > Open NavKit starts NavKit. Help > Help Contents shows this guide, and Help > About shows "
+        "the version.\n"
+        "\n"
+        "Command line\n"
+        "  NavKitBulkGenerationTool.exe [--output <game files folder>] [--source-output <source files folder>] "
+        "[--queue <scene path or part of one>]... [--keep-scene-files] [--start] [--close-when-done]\n"
+        "  Missions are queued in the order of the --queue arguments: a whole scene path queues that scene, and "
+        "part of one queues every scene whose path contains it. --start starts the queue, and --close-when-done "
+        "closes the tool when it is finished.";
+
+    /// A native text box keeps the scroll offset it had when it was narrower, hiding the start of the path. This runs
+    /// after the pending layout, and leaves the caret alone while the user is editing.
+    void showPathStart(wxTextCtrl* box) {
+        box->CallAfter([box] {
+            if (!box->HasFocus()) {
+                box->SetInsertionPoint(0);
+            }
+        });
+    }
+
+    std::string utf8(const std::filesystem::path& path) {
+        return wxString(path.wstring()).utf8_string();
+    }
+
+    std::string timestamp() {
+        const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        std::ostringstream stream;
+        stream << std::put_time(&local, "%H:%M:%S");
+        return stream.str();
+    }
+
+    /// Command-line options for running the tool unattended, for example from a script.
+    struct Automation {
+        std::optional<std::string> outputDirectory;
+        std::optional<std::string> sourceDirectory;
+        /// Missions to queue once the scan finishes, by name or part of the scene path.
+        std::vector<std::string> queue;
+        bool start = false;
+        bool closeWhenDone = false;
+        bool keepSceneFiles = false;
+    };
+
+    /// Where a mission is, as a fraction of its work, when each phase starts; from the measured average phase times.
+    double phaseStart(const Phase phase) {
+        switch (phase) {
+        case Phase::FindingResources:
+            return 0.0;
+        case Phase::LoadingScene:
+            return 0.01;
+        case Phase::BuildingGlb:
+            return 0.2;
+        case Phase::BuildingNavp:
+            return 0.47;
+        case Phase::BuildingAirg:
+            return 0.5;
+        case Phase::BuildingGfxf:
+            return 0.93;
+        case Phase::Saving:
+            return 0.97;
+        case Phase::BuildingCrmd:
+            return 0.98;
+        }
+        return 0.0;
+    }
+
+    /// A play triangle or two pause bars, drawn so no image files have to be shipped.
+    wxBitmap makeIcon(const bool play, const int size, const wxColour& colour) {
+        wxImage image(size, size);
+        image.InitAlpha();
+        std::fill_n(image.GetAlpha(), size * size, static_cast<unsigned char>(0));
+        {
+            const std::unique_ptr<wxGraphicsContext> context(wxGraphicsContext::Create(image));
+            context->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+            context->SetBrush(wxBrush(colour));
+            context->SetPen(*wxTRANSPARENT_PEN);
+            const double margin = size * 0.15;
+            if (play) {
+                wxGraphicsPath path = context->CreatePath();
+                path.MoveToPoint(margin * 1.4, margin);
+                path.AddLineToPoint(size - margin, size / 2.0);
+                path.AddLineToPoint(margin * 1.4, size - margin);
+                path.CloseSubpath();
+                context->FillPath(path);
+            } else {
+                const double barWidth = size * 0.25;
+                context->DrawRectangle(margin, margin, barWidth, size - 2 * margin);
+                context->DrawRectangle(size - margin - barWidth, margin, barWidth, size - 2 * margin);
+            }
+        }
+        return wxBitmap(image);
+    }
+
+    /// A progress bar with the percentage drawn in its centre.
+    class PercentBar final : public wxPanel {
+    public:
+        explicit PercentBar(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 26)) {
+            SetBackgroundStyle(wxBG_STYLE_PAINT);
+            Bind(wxEVT_PAINT, &PercentBar::onPaint, this);
+            Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
+                Refresh();
+                event.Skip();
+            });
+        }
+
+        void setFraction(const double value) {
+            const double clamped = std::clamp(value, 0.0, 1.0);
+            if (clamped != fraction) {
+                fraction = clamped;
+                Refresh();
+            }
+        }
+
+    private:
+        void onPaint(wxPaintEvent&) {
+            wxAutoBufferedPaintDC dc(this);
+            const wxSize size = GetClientSize();
+            dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW)));
+            dc.SetPen(wxPen(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW)));
+            dc.DrawRectangle(0, 0, size.x, size.y);
+            const int filled = static_cast<int>((size.x - 2) * fraction);
+            if (filled > 0) {
+                dc.SetBrush(wxBrush(wxColour(6, 176, 37)));
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.DrawRectangle(1, 1, filled, size.y - 2);
+            }
+            const wxString text = wxString::Format("%d%%", static_cast<int>(fraction * 100.0 + 0.5));
+            dc.SetFont(GetFont().Bold());
+            dc.SetTextForeground(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
+            const wxSize textSize = dc.GetTextExtent(text);
+            dc.DrawText(text, (size.x - textSize.x) / 2, (size.y - textSize.y) / 2);
+        }
+
+        double fraction = 0.0;
+    };
+
+    class BulkGenerationFrame final : public wxFrame {
+    public:
+        explicit BulkGenerationFrame(Automation automation) :
+            wxFrame(nullptr, wxID_ANY, toolTitle, wxDefaultPosition, wxSize(980, 920)),
+            automation(std::move(automation)) {
+#ifdef _WIN32
+            // NavKit's icon, which NavKit.rc builds into the tool as resource 101 (IDI_NAVKIT), in every size it has.
+            if (const wxIconBundle icons("#101", GetModuleHandleW(nullptr)); icons.GetIconCount() > 0) {
+                SetIcons(icons);
+            }
+#endif
+            buildMenuBar();
+            buildLayout();
+            NavKit::LivePipeline::setLogSink([this](const LogLevel level, const std::string& message) {
+                // Detail is step-by-step progress; the operations themselves are shown at every level.
+                if (level == LogLevel::Detail && logLevel.load() == 0) {
+                    return;
+                }
+                appendLog(level, message);
+            });
+            Logger::setListener([this](const LogCategory category, const std::string& message) {
+                const int level = logLevel.load();
+                if (level == 0 || (category == NK_DEBUG && level < 2)) {
+                    return;
+                }
+                appendLog(category == NK_ERROR ? LogLevel::Error
+                        : category == NK_WARN  ? LogLevel::Warning
+                                               : LogLevel::Detail,
+                    (category == NK_DEBUG ? "[NavKit debug] " : "[NavKit] ") + message);
+            });
+            Bind(wxEVT_CLOSE_WINDOW, &BulkGenerationFrame::onClose, this);
+            statusText->ChangeValue("Loading...");
+            updateButtons();
+            // The settings and the mission list load once the window is on screen.
+            CallAfter([this] {
+                loadSettings();
+                loaded = true;
+                updateButtons();
+                loadMissionsOrScan();
+                missionList->SetFocus();
+            });
+        }
+
+        ~BulkGenerationFrame() override {
+            Logger::setListener({});
+            NavKit::LivePipeline::setLogSink({});
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+
+    private:
+        // ------------------------------------------------------------------------------------------------- layout
+
+        void buildLayout() {
+            // A menu bar needs a frame, and a frame needs a panel for tab navigation and the dialog background.
+            auto* panel = new wxPanel(this);
+            auto* root = new wxBoxSizer(wxVERTICAL);
+
+            // Top: file types.
+            auto* typesBox = new wxStaticBoxSizer(wxHORIZONTAL, panel, "File types");
+            navpCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "NAVP");
+            airgCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "AIRG");
+            crmdCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "CRMD");
+            gfxfCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "GFXF");
+            gfxfCheck->SetToolTip("Builds the mission's map from the scene. Needs Java, which FFDec runs on.");
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck}) {
+                typesBox->Add(check, 0, wxALL, 6);
+            }
+            typesBox->AddStretchSpacer();
+            keepSceneFilesCheck = new wxCheckBox(
+                typesBox->GetStaticBox(), wxID_ANY, "Keep .nav.json, .glb, .gfx and .blend source files");
+            keepSceneFilesCheck->SetToolTip("Also saves each mission's scene, geometry, map (when GFXF is built) and "
+                                            "Blender file to the source files directory.");
+            typesBox->Add(keepSceneFilesCheck, 0, wxALL, 6);
+            root->Add(typesBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+
+            // Middle: mission selector, buttons, queue.
+            auto* middle = new wxBoxSizer(wxHORIZONTAL);
+            auto* missionsBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Mission Selector");
+            missionList = new wxListBox(missionsBox->GetStaticBox(), wxID_ANY, wxDefaultPosition, wxSize(-1, 260), 0,
+                nullptr, wxLB_EXTENDED | wxLB_NEEDED_SB | wxLB_HSCROLL);
+            missionsBox->Add(missionList, 1, wxEXPAND | wxALL, 4);
+            scanButton = new wxButton(missionsBox->GetStaticBox(), wxID_ANY, "Scan RPKG files for missions");
+            scanButton->SetToolTip("Scans the game's RPKG files for every mission that uses a NAVP or AIRG and saves "
+                                   "the list, which the tool loads when it opens. Scan again after a game update.");
+            missionsBox->Add(scanButton, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+            scanButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { startScan(); });
+            middle->Add(missionsBox, 1, wxEXPAND | wxRIGHT, 8);
+
+            auto* buttons = new wxBoxSizer(wxVERTICAL);
+            auto* selectAllButton = new wxButton(panel, wxID_ANY, "Select All");
+            auto* deselectAllButton = new wxButton(panel, wxID_ANY, "Deselect All");
+            auto* addButton = new wxButton(panel, wxID_ANY, "Add to Queue >");
+            auto* removeButton = new wxButton(panel, wxID_ANY, "Remove from Queue <");
+            auto* moveUpButton = new wxButton(panel, wxID_ANY, "Move Up");
+            auto* moveDownButton = new wxButton(panel, wxID_ANY, "Move Down");
+            moveUpButton->SetToolTip("Moves the selected queued missions one place earlier.");
+            moveDownButton->SetToolTip("Moves the selected queued missions one place later.");
+            selectAllButton->SetToolTip("Selects every mission in the list you last clicked.");
+            deselectAllButton->SetToolTip("Clears the selection in the list you last clicked.");
+            buttons->AddStretchSpacer();
+            for (wxButton* button :
+                {selectAllButton, deselectAllButton, addButton, removeButton, moveUpButton, moveDownButton}) {
+                buttons->Add(button, 0, wxEXPAND | wxBOTTOM, 6);
+            }
+            buttons->AddStretchSpacer();
+            middle->Add(buttons, 0, wxEXPAND | wxRIGHT, 8);
+
+            auto* queueBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Queue");
+            queueList = new wxListBox(queueBox->GetStaticBox(), wxID_ANY, wxDefaultPosition, wxSize(-1, 260), 0,
+                nullptr, wxLB_EXTENDED | wxLB_NEEDED_SB | wxLB_HSCROLL);
+            queueBox->Add(queueList, 1, wxEXPAND | wxALL, 4);
+            middle->Add(queueBox, 1, wxEXPAND);
+            root->Add(middle, 1, wxEXPAND | wxALL, 10);
+
+            // Bottom: start and pause, progress, status, log level and log.
+            auto* controls = new wxBoxSizer(wxHORIZONTAL);
+            const wxColour iconColour = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+            startButton = new wxButton(panel, wxID_ANY, "Start", wxDefaultPosition, wxSize(-1, 48));
+            startButton->SetBitmap(makeIcon(true, 28, wxColour(6, 150, 37)));
+            startButton->SetFont(startButton->GetFont().Bold().Scaled(1.4f));
+            pauseButton = new wxButton(panel, wxID_ANY, "Pause", wxDefaultPosition, wxSize(-1, 48));
+            pauseButton->SetBitmap(makeIcon(false, 22, iconColour));
+            pauseButton->SetToolTip("Stops after the mission in progress; Start continues the queue.");
+            controls->Add(startButton, 3, wxEXPAND | wxRIGHT, 8);
+            controls->Add(pauseButton, 1, wxEXPAND);
+            root->Add(controls, 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
+
+            progressBar = new PercentBar(panel);
+            root->Add(progressBar, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+            statusText =
+                new wxTextCtrl(panel, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxTE_READONLY | wxTE_CENTRE);
+            root->Add(statusText, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+
+            const wxString levels[] = {"Basic", "Full", "Debug"};
+            logLevelChoice = new wxRadioBox(
+                panel, wxID_ANY, "Log level", wxDefaultPosition, wxDefaultSize, 3, levels, 1, wxRA_SPECIFY_ROWS);
+            logLevelChoice->SetItemToolTip(0, "The operations for each mission and their results.");
+            logLevelChoice->SetItemToolTip(1, "Everything NavKit normally logs.");
+            logLevelChoice->SetItemToolTip(2, "Everything NavKit logs with debug logging enabled.");
+            root->Add(logLevelChoice, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+            logText = new wxTextCtrl(panel, wxID_ANY, "", wxDefaultPosition, wxSize(-1, 220),
+                wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxHSCROLL);
+            logText->SetFont(wxFont(9, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL));
+            root->Add(logText, 1, wxEXPAND | wxALL, 10);
+            panel->SetSizer(root);
+            SetMinSize(wxSize(760, 800));
+
+            selectAllButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { selectAll(true); });
+            deselectAllButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { selectAll(false); });
+            addButton->Bind(wxEVT_BUTTON, &BulkGenerationFrame::onAddToQueue, this);
+            removeButton->Bind(wxEVT_BUTTON, &BulkGenerationFrame::onRemoveFromQueue, this);
+            moveUpButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { moveQueueSelection(true); });
+            moveDownButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { moveQueueSelection(false); });
+            startButton->Bind(wxEVT_BUTTON, &BulkGenerationFrame::onStart, this);
+            pauseButton->Bind(wxEVT_BUTTON, &BulkGenerationFrame::onPause, this);
+            missionList->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& event) {
+                lastFocusedList = missionList;
+                event.Skip();
+            });
+            queueList->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& event) {
+                lastFocusedList = queueList;
+                event.Skip();
+            });
+            missionList->Bind(wxEVT_LISTBOX_DCLICK, &BulkGenerationFrame::onAddToQueue, this);
+            queueList->Bind(wxEVT_LISTBOX_DCLICK, &BulkGenerationFrame::onRemoveFromQueue, this);
+            logLevelChoice->Bind(wxEVT_RADIOBOX, [this](wxCommandEvent&) {
+                logLevel = logLevelChoice->GetSelection();
+                saveSettings();
+            });
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, keepSceneFilesCheck}) {
+                check->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { saveSettings(); });
+            }
+        }
+
+        void buildMenuBar() {
+            auto* bar = new wxMenuBar();
+            auto* file = new wxMenu();
+            file->Append(wxID_EXIT, "E&xit");
+            bar->Append(file, "&File");
+            auto* settings = new wxMenu();
+            settings->Append(ID_MENU_NAVKIT_SETTINGS, "&NavKit Settings");
+            settings->Append(ID_MENU_BULK_TOOL_SETTINGS, "&Bulk Tool Settings");
+            bar->Append(settings, "&Settings");
+            auto* tools = new wxMenu();
+            tools->Append(ID_MENU_OPEN_NAVKIT, "Open &NavKit");
+            bar->Append(tools, "&Tools");
+            auto* help = new wxMenu();
+            help->Append(ID_MENU_HELP, "&Help Contents");
+            help->AppendSeparator();
+            help->Append(ID_MENU_ABOUT, "&About NavKit Bulk Generation Tool");
+            bar->Append(help, "&Help");
+            SetMenuBar(bar);
+
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { showHelp(); }, ID_MENU_HELP);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { showAbout(); }, ID_MENU_ABOUT);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openNavKitSettings(); }, ID_MENU_NAVKIT_SETTINGS);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openBulkToolSettings(); }, ID_MENU_BULK_TOOL_SETTINGS);
+            Bind(
+                wxEVT_MENU, [this](wxCommandEvent&) { Menu::openSiblingApplication("NavKit.exe", this); },
+                ID_MENU_OPEN_NAVKIT);
+        }
+
+        void showHelp() {
+            wxDialog dialog(this, wxID_ANY, "NavKit Bulk Generation Tool Help", wxDefaultPosition, wxSize(760, 620),
+                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+            auto* layout = new wxBoxSizer(wxVERTICAL);
+            layout->Add(new wxTextCtrl(&dialog, wxID_ANY, wxString::FromUTF8(helpText), wxDefaultPosition,
+                            wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY),
+                1, wxEXPAND | wxALL, 10);
+            auto* close = new wxButton(&dialog, wxID_OK, "Close");
+            layout->Add(close, 0, wxALIGN_RIGHT | wxRIGHT | wxBOTTOM, 10);
+            dialog.SetSizer(layout);
+            dialog.SetEscapeId(wxID_OK);
+            close->SetDefault();
+            close->SetFocus();
+            dialog.CentreOnParent();
+            dialog.ShowModal();
+        }
+
+        void showAbout() {
+            wxMessageBox(wxString::Format("NavKit Bulk Generation Tool\nVersion %s.%s.%s", NavKit_VERSION_MAJOR,
+                             NavKit_VERSION_MINOR, NavKit_VERSION_PATCH),
+                "About NavKit Bulk Generation Tool", wxOK | wxICON_INFORMATION, this);
+        }
+
+        /// Opens NavKit's settings dialog. It shares NavKit's settings object, which a scan or run points at its work
+        /// folder, so it is refreshed from NavKit.ini first and the tool waits until the dialog is closed.
+        void openNavKitSettings() {
+            if (scanning || running) {
+                return;
+            }
+            PersistedSettings& settings = PersistedSettings::getInstance();
+            settings.load(false);
+            NavKitSettings& navKit = NavKitSettings::getInstance();
+            navKit.outputFolder = settings.getValue("NavKit", "output", navKit.outputFolder);
+            navKit.showNavKitSettingsDialog(this);
+            wxDialog* dialog = NavKitSettings::hSettingsDialog;
+            if (dialog == nullptr) {
+                return;
+            }
+            Disable();
+            dialog->Bind(wxEVT_DESTROY, [this, dialog](wxWindowDestroyEvent& event) {
+                event.Skip();
+                if (event.GetEventObject() == dialog) {
+                    CallAfter([this] { onNavKitSettingsClosed(); });
+                }
+            });
+        }
+
+        void onNavKitSettingsClosed() {
+            Enable();
+            Raise();
+            const PersistedSettings& settings = PersistedSettings::getInstance();
+            const std::filesystem::path newHitman = std::filesystem::u8path(settings.getValue("NavKit", "hitman", ""));
+            const bool hitmanChanged = newHitman != hitmanDirectory;
+            hitmanDirectory = newHitman;
+            blenderExecutable = std::filesystem::u8path(settings.getValue("NavKit", "blender", ""));
+            if (hitmanChanged) {
+                std::lock_guard lock(queueMutex);
+                queue.clear();
+            }
+            if (hitmanChanged || missions.empty()) {
+                refreshQueueList();
+                loadMissionsOrScan();
+            }
+        }
+
+        /// The output directories, which are saved when the dialog is closed with OK.
+        void openBulkToolSettings() {
+            if (scanning || running || !loaded) {
+                return;
+            }
+            wxDialog dialog(this, wxID_ANY, "Bulk Tool Settings", wxDefaultPosition, wxSize(760, -1),
+                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+            auto* grid = new wxFlexGridSizer(2, 3, 8, 8);
+            grid->AddGrowableCol(1, 1);
+            const auto addDirectoryRow = [&](const char* label, const char* tooltip, const char* browseTitle,
+                                             const wxString& path) {
+                grid->Add(new wxStaticText(&dialog, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+                auto* box = new wxTextCtrl(&dialog, wxID_ANY, path);
+                box->SetToolTip(tooltip);
+                grid->Add(box, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL);
+                auto* browse = new wxButton(&dialog, wxID_ANY, "Browse...");
+                grid->Add(browse, 0, wxALIGN_CENTER_VERTICAL);
+                browse->Bind(wxEVT_BUTTON, [&dialog, box, browseTitle](wxCommandEvent&) {
+                    wxDirDialog chooser(
+                        &dialog, browseTitle, box->GetValue(), wxDD_DEFAULT_STYLE | wxDD_NEW_DIR_BUTTON);
+                    if (chooser.ShowModal() == wxID_OK) {
+                        box->ChangeValue(chooser.GetPath());
+                        showPathStart(box);
+                    }
+                });
+                box->Bind(wxEVT_KILL_FOCUS, [box](wxFocusEvent& event) {
+                    showPathStart(box);
+                    event.Skip();
+                });
+                box->Bind(wxEVT_SIZE, [box](wxSizeEvent& event) {
+                    showPathStart(box);
+                    event.Skip();
+                });
+                return box;
+            };
+            wxTextCtrl* gameBox = addDirectoryRow("Game files output directory",
+                "Files are written as <directory>\\<chunk>\\<mission>\\<hash>.<type>. When this is a Simple Mod "
+                "Framework mod's content folder, the mod is deployed and checked once the queue is finished.",
+                "Choose the game files output directory", outputDirectory);
+            wxTextCtrl* sourceBox = addDirectoryRow("Source files directory",
+                "With Keep .nav.json, .glb, .gfx and .blend source files ticked, each mission's files are saved "
+                "to <directory>\\<mission>. It cannot be inside the game files output directory.",
+                "Choose the source files directory", sourceDirectory);
+            auto* layout = new wxBoxSizer(wxVERTICAL);
+            layout->Add(grid, 0, wxEXPAND | wxALL, 12);
+            layout->Add(dialog.CreateButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+            dialog.SetSizerAndFit(layout);
+            // Wide enough for long paths, as far as the screen allows.
+            const int displayIndex = wxDisplay::GetFromWindow(this);
+            const int screenWidth =
+                wxDisplay(displayIndex == wxNOT_FOUND ? 0u : static_cast<unsigned>(displayIndex)).GetClientArea().width;
+            dialog.SetSize(wxSize(std::min(FromDIP(1400), screenWidth - FromDIP(40)), dialog.GetSize().y));
+            dialog.SetMinSize(wxSize(520, dialog.GetSize().y));
+            dialog.CentreOnParent();
+            // Otherwise the first box starts with the focus, which selects its path and scrolls to the end.
+            if (wxWindow* ok = dialog.FindWindow(wxID_OK)) {
+                ok->SetFocus();
+            }
+            if (dialog.ShowModal() != wxID_OK) {
+                return;
+            }
+            outputDirectory = gameBox->GetValue();
+            sourceDirectory = sourceBox->GetValue();
+            saveSettings();
+        }
+
+        // ------------------------------------------------------------------------------------------------- settings
+
+        /// The tool keeps its settings in its own file: NavKit and this tool can be open together, and each rewrites
+        /// all of NavKit.ini from its memory when it saves.
+        static std::filesystem::path toolSettingsPath() {
+            return std::filesystem::path(wxStandardPaths::Get().GetExecutablePath().ToStdWstring()).parent_path() /
+                "NavKitBulkGeneration.ini";
+        }
+
+        void loadToolSettings(const PersistedSettings& shared) {
+            toolSettings.SetUnicode();
+            const std::filesystem::path path = toolSettingsPath();
+            if (std::filesystem::exists(path)) {
+                toolSettings.LoadFile(path.c_str());
+                return;
+            }
+            // Earlier versions kept these in NavKit.ini.
+            for (const char* key : {"outputDirectory", "navp", "airg", "crmd", "keepSceneFiles", "logLevel"}) {
+                if (const std::string value = shared.getValue(settingsSection, key, ""); !value.empty()) {
+                    toolSettings.SetValue(settingsSection, key, value.c_str());
+                }
+            }
+        }
+
+        void loadSettings() {
+            PersistedSettings& settings = PersistedSettings::getInstance();
+            // NavKit's own RPKG scan is not needed: a run scans the RPKGs it uses.
+            settings.load(false);
+            loadToolSettings(settings);
+            hitmanDirectory = std::filesystem::u8path(settings.getValue("NavKit", "hitman", ""));
+            blenderExecutable = std::filesystem::u8path(settings.getValue("NavKit", "blender", ""));
+            std::string output = toolSettings.GetValue(settingsSection, "outputDirectory", "");
+            if (output.empty() && !hitmanDirectory.empty()) {
+                if (const std::filesystem::path demoMod =
+                        hitmanDirectory / "Simple Mod Framework" / "Mods" / "NavKitDemoMod" / "content";
+                    std::filesystem::is_directory(demoMod)) {
+                    output = utf8(demoMod);
+                }
+            }
+            outputDirectory = wxString::FromUTF8(output);
+            std::string source = toolSettings.GetValue(settingsSection, "sourceDirectory", "");
+            if (source.empty() && !output.empty()) {
+                source = utf8(NavKit::Bulk::defaultSourceDirectory(std::filesystem::u8path(output)));
+            }
+            sourceDirectory = wxString::FromUTF8(source);
+            const auto flag = [this](const char* key) {
+                return std::string(toolSettings.GetValue(settingsSection, key, "true")) == "true";
+            };
+            navpCheck->SetValue(flag("navp"));
+            airgCheck->SetValue(flag("airg"));
+            crmdCheck->SetValue(flag("crmd"));
+            gfxfCheck->SetValue(flag("gfxf"));
+            keepSceneFilesCheck->SetValue(
+                std::string(toolSettings.GetValue(settingsSection, "keepSceneFiles", "false")) == "true");
+            const int level = std::clamp(std::atoi(toolSettings.GetValue(settingsSection, "logLevel", "0")), 0, 2);
+            logLevelChoice->SetSelection(level);
+            logLevel = level;
+        }
+
+        void saveSettings() {
+            // Saving before the settings are loaded would replace them with the empty controls.
+            if (!loaded) {
+                return;
+            }
+            const auto setValue = [this](const char* key, const std::string& value) {
+                toolSettings.SetValue(settingsSection, key, value.c_str());
+            };
+            setValue("outputDirectory", outputDirectory.utf8_string());
+            setValue("sourceDirectory", sourceDirectory.utf8_string());
+            setValue("navp", navpCheck->GetValue() ? "true" : "false");
+            setValue("airg", airgCheck->GetValue() ? "true" : "false");
+            setValue("crmd", crmdCheck->GetValue() ? "true" : "false");
+            setValue("gfxf", gfxfCheck->GetValue() ? "true" : "false");
+            setValue("keepSceneFiles", keepSceneFilesCheck->GetValue() ? "true" : "false");
+            setValue("logLevel", std::to_string(logLevelChoice->GetSelection()));
+            if (toolSettings.SaveFile(toolSettingsPath().c_str()) < 0) {
+                Logger::log(NK_ERROR, "Could not save %s.", toolSettingsPath().string().c_str());
+            }
+        }
+
+        // ------------------------------------------------------------------------------------------------- UI updates
+
+        /// Adds a timestamped line to the log; may be called from any thread.
+        void appendLog(const LogLevel level, const std::string& message) {
+            const std::string prefix = level == LogLevel::Error ? "[error] "
+                : level == LogLevel::Warning                    ? "[warning] "
+                                                                : "";
+            const wxString line = wxString::FromUTF8("[" + timestamp() + "] " + prefix + message + "\n");
+            CallAfter([this, line, level] {
+                const long end = logText->GetLastPosition();
+                logText->AppendText(line);
+                if (level == LogLevel::Error || level == LogLevel::Warning) {
+                    logText->SetStyle(end, logText->GetLastPosition(),
+                        wxTextAttr(level == LogLevel::Error ? *wxRED : wxColour(190, 120, 0)));
+                }
+            });
+        }
+
+        /// Logs @p message as an operation, shown at every log level; may be called from any thread.
+        void logOperation(const std::string& message) {
+            appendLog(LogLevel::Info, message);
+        }
+
+        void setStatus(const std::string& message) {
+            const wxString text = wxString::FromUTF8(message);
+            CallAfter([this, text] { statusText->ChangeValue(text); });
+        }
+
+        void setProgress(const double fraction) {
+            CallAfter([this, fraction] { progressBar->setFraction(fraction); });
+        }
+
+        void updateButtons() {
+            const bool busy = scanning || running || !loaded;
+            startButton->Enable(!busy);
+            scanButton->Enable(!busy);
+            pauseButton->Enable(running && !pauseRequested);
+            GetMenuBar()->Enable(ID_MENU_NAVKIT_SETTINGS, !busy);
+            GetMenuBar()->Enable(ID_MENU_BULK_TOOL_SETTINGS, !busy);
+        }
+
+        void refreshQueueList() {
+            std::vector<wxString> names;
+            {
+                std::lock_guard lock(queueMutex);
+                for (const Mission& mission : queue) {
+                    names.push_back(wxString::FromUTF8(mission.scene));
+                }
+            }
+            queueList->Freeze();
+            queueList->Clear();
+            for (const wxString& name : names) {
+                queueList->Append(name);
+            }
+            queueList->Thaw();
+        }
+
+        // ------------------------------------------------------------------------------------------------- events
+
+        void selectAll(const bool select) {
+            wxListBox* list = lastFocusedList != nullptr ? lastFocusedList : missionList;
+            for (unsigned int index = 0; index < list->GetCount(); ++index) {
+                if (select) {
+                    list->SetSelection(static_cast<int>(index));
+                } else {
+                    list->Deselect(static_cast<int>(index));
+                }
+            }
+        }
+
+        void onAddToQueue(wxCommandEvent&) {
+            wxArrayInt selections;
+            missionList->GetSelections(selections);
+            std::vector<Mission> selected;
+            for (const int index : selections) {
+                selected.push_back(missions[static_cast<size_t>(index)]);
+            }
+            addToQueue(selected);
+        }
+
+        /// Appends @p toAdd to the queue in order, skipping missions already queued.
+        void addToQueue(const std::vector<Mission>& toAdd) {
+            size_t added = 0;
+            {
+                std::lock_guard lock(queueMutex);
+                added = NavKit::Bulk::appendToQueue(queue, toAdd);
+            }
+            refreshQueueList();
+            if (added > 0) {
+                logOperation("Added " + std::to_string(added) + " missions to the queue.");
+            }
+        }
+
+        void onRemoveFromQueue(wxCommandEvent&) {
+            wxArrayInt selections;
+            queueList->GetSelections(selections);
+            std::set<std::string> removedScenes;
+            {
+                std::lock_guard lock(queueMutex);
+                for (const int index : selections) {
+                    if (static_cast<size_t>(index) < queue.size()) {
+                        removedScenes.insert(queue[static_cast<size_t>(index)].scene);
+                    }
+                }
+                std::erase_if(
+                    queue, [&removedScenes](const Mission& mission) { return removedScenes.contains(mission.scene); });
+            }
+            refreshQueueList();
+        }
+
+        /// Moves the selected queued missions one place earlier (@p up) or later, keeping them selected. A selected
+        /// mission already at the end it moves towards stays there, and the others stop behind it.
+        void moveQueueSelection(bool up) {
+            wxArrayInt selections;
+            queueList->GetSelections(selections);
+            std::set<std::string> selectedScenes;
+            for (const int index : selections) {
+                selectedScenes.insert(queueList->GetString(static_cast<unsigned>(index)).utf8_string());
+            }
+            if (selectedScenes.empty()) {
+                return;
+            }
+            {
+                std::lock_guard lock(queueMutex);
+                NavKit::Bulk::moveQueued(queue, selectedScenes, up);
+            }
+            refreshQueueList();
+            for (unsigned index = 0; index < queueList->GetCount(); ++index) {
+                if (selectedScenes.contains(queueList->GetString(index).utf8_string())) {
+                    queueList->SetSelection(static_cast<int>(index));
+                }
+            }
+            queueList->SetFocus();
+        }
+
+        void onStart(wxCommandEvent&) {
+            const std::filesystem::path output = std::filesystem::u8path(outputDirectory.utf8_string());
+            const bool keepSourceFiles = keepSceneFilesCheck->GetValue();
+            std::filesystem::path source = std::filesystem::u8path(sourceDirectory.utf8_string());
+            if (keepSourceFiles && source.empty() && !output.empty()) {
+                source = NavKit::Bulk::defaultSourceDirectory(output);
+                sourceDirectory = wxString::FromUTF8(utf8(source));
+            }
+            std::string problem;
+            if (output.empty()) {
+                problem = "Choose a game files output directory in Settings > Bulk Tool Settings.";
+            } else if (keepSourceFiles && NavKit::Bulk::isInsideDirectory(source, output)) {
+                problem = "In Settings > Bulk Tool Settings, choose a source files directory outside the game files "
+                          "output directory.";
+            } else if (!navpCheck->GetValue() && !airgCheck->GetValue() && !crmdCheck->GetValue() &&
+                !gfxfCheck->GetValue()) {
+                problem = "Select at least one file type.";
+            } else if (queueList->GetCount() == 0) {
+                problem = "Add missions to the queue.";
+            } else if (!std::filesystem::is_directory(hitmanDirectory / "Retail")) {
+                problem = "Set the Hitman folder in Settings > NavKit Settings first.";
+            } else if (!std::filesystem::is_regular_file(blenderExecutable)) {
+                problem = "Set the Blender executable in Settings > NavKit Settings first.";
+            }
+            if (!problem.empty()) {
+                wxMessageBox(problem, toolTitle, wxOK | wxICON_INFORMATION, this);
+                return;
+            }
+            std::error_code error;
+            std::filesystem::create_directories(output, error);
+            if (!error && keepSourceFiles) {
+                std::filesystem::create_directories(source, error);
+            }
+            if (error) {
+                wxMessageBox("Could not create the output directories: " + error.message(), toolTitle,
+                    wxOK | wxICON_ERROR, this);
+                return;
+            }
+            saveSettings();
+
+            options.hitmanDirectory = hitmanDirectory;
+            options.blenderExecutable = blenderExecutable;
+            options.contentDirectory = output;
+            options.types = {
+                navpCheck->GetValue(), airgCheck->GetValue(), crmdCheck->GetValue(), gfxfCheck->GetValue()};
+            options.keepSceneFiles = keepSourceFiles;
+            options.sourceDirectory = source;
+            if (workRoot.empty()) {
+                const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+                workRoot = std::filesystem::path(wxStandardPaths::Get().GetTempDir().ToStdWstring()) /
+                    "NavKitBulkGeneration" / ("run-" + std::to_string(stamp));
+            }
+            if (worker.joinable()) {
+                worker.join();
+            }
+            running = true;
+            pauseRequested = false;
+            updateButtons();
+            worker = std::thread([this] { runQueue(); });
+        }
+
+        void onPause(wxCommandEvent&) {
+            pauseRequested = true;
+            updateButtons();
+            logOperation("Pausing after the current mission.");
+            setStatus(currentMissionName.empty() ? "Pausing..." : "Pausing after " + currentMissionName + "...");
+        }
+
+        void onClose(wxCloseEvent& event) {
+            if ((running || scanning) && event.CanVeto()) {
+                wxMessageBox(scanning ? "Wait for the mission scan to finish before closing."
+                                      : "Press Pause and wait for the current mission to finish before closing.",
+                    toolTitle, wxOK | wxICON_INFORMATION, this);
+                event.Veto();
+                return;
+            }
+            saveSettings();
+            Destroy();
+        }
+
+        // ------------------------------------------------------------------------------------------------- scan
+
+        void startScan() {
+            if (worker.joinable()) {
+                worker.join();
+            }
+            if (!std::filesystem::is_directory(hitmanDirectory / "Retail")) {
+                setStatus("Set the Hitman folder in Settings > NavKit Settings.");
+                logOperation("No Hitman folder is set in NavKit's settings.");
+                return;
+            }
+            scanning = true;
+            updateButtons();
+            setStatus("Scanning the RPKG files for missions...");
+            logOperation("Scanning the RPKG files in " + utf8(hitmanDirectory) + " for missions.");
+            worker = std::thread([this] {
+                std::vector<NavKit::Bulk::DiscoveredMission> found;
+                std::string error;
+                try {
+                    // Loading the settings starts NavKit's own RPKG scan, which must not overlap this one.
+                    Rpkg::backgroundWorker.reset();
+                    const std::filesystem::path scanDirectory =
+                        std::filesystem::path(wxStandardPaths::Get().GetTempDir().ToStdWstring()) /
+                        "NavKitBulkGeneration";
+                    NavKit::LivePipeline::initRpkg(hitmanDirectory, blenderExecutable, scanDirectory);
+                    found = NavKit::Bulk::discoverMissions(nullptr, [this](const size_t done, const size_t total) {
+                        setProgress(total == 0 ? 0.0 : static_cast<double>(done) / static_cast<double>(total));
+                    });
+                } catch (const std::exception& exception) {
+                    error = exception.what();
+                }
+                CallAfter([this, found = std::move(found), error] {
+                    scanning = false;
+                    if (worker.joinable()) {
+                        worker.join();
+                    }
+                    progressBar->setFraction(0.0);
+                    if (error.empty()) {
+                        std::vector<Mission> scanned;
+                        for (const auto& discovered : found) {
+                            scanned.push_back(discovered.mission);
+                        }
+                        showMissions(std::move(scanned));
+                        saveMissionScan();
+                        statusText->ChangeValue(wxString::Format("Found %zu missions. Add missions to the queue, then "
+                                                                 "press Start.",
+                            missions.size()));
+                        logOperation("Found " + std::to_string(missions.size()) + " missions with a NAVP or AIRG.");
+                    } else {
+                        // A failed rescan keeps the missions already listed.
+                        statusText->ChangeValue("The mission scan failed.");
+                        appendLog(LogLevel::Error, "The mission scan failed: " + error);
+                    }
+                    updateButtons();
+                    if (error.empty()) {
+                        applyAutomation();
+                    }
+                });
+            });
+        }
+
+        /// Lists @p found in the Mission Selector by scene IOI path, sorted by that path.
+        void showMissions(std::vector<Mission> found) {
+            NavKit::Bulk::sortMissionsByScene(found);
+            missions = std::move(found);
+            listedScenes.clear();
+            for (const Mission& mission : missions) {
+                listedScenes.insert(NavKit::Bulk::toLower(mission.scene));
+            }
+            missionList->Freeze();
+            missionList->Clear();
+            for (const Mission& mission : missions) {
+                missionList->Append(wxString::FromUTF8(mission.scene));
+            }
+            missionList->Thaw();
+            fitListsToPaths();
+        }
+
+        /// Widens the Mission Selector and the Queue, and the window with them, so the longest scene path fits
+        /// without a horizontal scrollbar, as far as the screen allows.
+        void fitListsToPaths() {
+            int textWidth = 0;
+            for (const Mission& mission : missions) {
+                textWidth = std::max(textWidth, missionList->GetTextExtent(wxString::FromUTF8(mission.scene)).x);
+            }
+            const int listWidth = textWidth + wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, missionList) + FromDIP(12);
+            missionList->SetMinSize(wxSize(listWidth, missionList->GetMinSize().y));
+            queueList->SetMinSize(wxSize(listWidth, queueList->GetMinSize().y));
+            wxWindow* panel = missionList->GetParent()->GetParent();
+            const wxSize needed = ClientToWindowSize(panel->GetSizer()->GetMinSize());
+            const int displayIndex = wxDisplay::GetFromWindow(this);
+            const wxRect screen =
+                wxDisplay(displayIndex == wxNOT_FOUND ? 0u : static_cast<unsigned>(displayIndex)).GetClientArea();
+            const int width = std::min(std::max(needed.x, FromDIP(760)), screen.width);
+            SetMinSize(wxSize(width, GetMinSize().y));
+            if (GetSize().x < width) {
+                wxRect frame = GetRect();
+                frame.width = width;
+                frame.x = std::max(screen.x, std::min(frame.x, screen.GetRight() - width + 1));
+                SetSize(frame);
+            }
+            panel->Layout();
+        }
+
+        /// The last scan's missions, kept beside the tool's settings as JSON: the format version, the Hitman folder
+        /// that was scanned, when, and each mission's scene IOI path.
+        static std::filesystem::path missionScanPath() {
+            return toolSettingsPath().parent_path() / "NavKitBulkGenerationMissions.json";
+        }
+
+        void saveMissionScan() {
+            const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+            std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local, &now);
+#else
+            localtime_r(&now, &local);
+#endif
+            std::ostringstream scanned;
+            scanned << std::put_time(&local, "%Y-%m-%d %H:%M");
+            NavKit::Bulk::MissionScan scan{utf8(hitmanDirectory), scanned.str(), {}};
+            for (const Mission& mission : missions) {
+                scan.scenes.push_back(mission.scene);
+            }
+            std::ofstream file(missionScanPath(), std::ios::binary | std::ios::trunc);
+            file << NavKit::Bulk::writeMissionScanJson(scan);
+            if (!file) {
+                appendLog(LogLevel::Warning, "Could not save the mission list to " + utf8(missionScanPath()) + ".");
+                return;
+            }
+            // The text file earlier versions of the tool saved.
+            std::error_code ignored;
+            std::filesystem::remove(missionScanPath().parent_path() / "NavKitBulkGenerationMissions.txt", ignored);
+        }
+
+        /// Lists the missions of the last scan of this Hitman folder; false when there is none, or it was saved in
+        /// another format version.
+        bool loadMissionScan() {
+            std::ifstream file(missionScanPath(), std::ios::binary);
+            if (!file) {
+                return false;
+            }
+            const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            const std::optional<NavKit::Bulk::MissionScan> scan = NavKit::Bulk::readMissionScanJson(json);
+            if (!scan || scan->hitmanDirectory != utf8(hitmanDirectory)) {
+                return false;
+            }
+            std::vector<Mission> found;
+            for (const std::string& scene : scan->scenes) {
+                // Only the work and output folder names still use a mission's name.
+                found.push_back({NavKit::Bulk::missionDisplayName(scene), scene});
+            }
+            showMissions(std::move(found));
+            setStatus("Loaded " + std::to_string(missions.size()) + " missions from the scan on " + scan->scanned +
+                ". Press Scan RPKG files for missions to scan again.");
+            logOperation("Loaded " + std::to_string(missions.size()) + " missions from the scan on " + scan->scanned +
+                " (" + utf8(missionScanPath()) + ").");
+            return true;
+        }
+
+        /// Lists the saved missions of this Hitman folder, or scans for them when there are none.
+        void loadMissionsOrScan() {
+            if (!std::filesystem::is_directory(hitmanDirectory / "Retail") || !loadMissionScan()) {
+                startScan();
+                return;
+            }
+            // After the frame is shown, so a message from --start has a window to sit over.
+            CallAfter([this] { applyAutomation(); });
+        }
+
+        /// Fills in the options given on the command line once the missions are known.
+        void applyAutomation() {
+            if (automationApplied) {
+                return;
+            }
+            automationApplied = true;
+            if (automation.outputDirectory) {
+                outputDirectory = wxString::FromUTF8(*automation.outputDirectory);
+            }
+            if (automation.sourceDirectory) {
+                sourceDirectory = wxString::FromUTF8(*automation.sourceDirectory);
+            }
+            if (automation.keepSceneFiles) {
+                keepSceneFilesCheck->SetValue(true);
+            }
+            // Missions are queued in the order of the --queue arguments.
+            std::vector<std::string> unmatched;
+            const std::vector<Mission> toQueue =
+                NavKit::Bulk::missionsForQueueArguments(missions, automation.queue, unmatched);
+            for (const std::string& argument : unmatched) {
+                appendLog(LogLevel::Warning, "No mission matches --queue " + argument + ".");
+            }
+            if (!toQueue.empty()) {
+                addToQueue(toQueue);
+            }
+            if (automation.start) {
+                wxCommandEvent event;
+                onStart(event);
+            }
+        }
+
+        // ------------------------------------------------------------------------------------------------- queue
+
+        void runQueue() {
+            size_t completedThisRun = 0;
+            const auto overallFraction = [this, &completedThisRun](const double missionFraction) {
+                size_t remaining = 0;
+                {
+                    std::lock_guard lock(queueMutex);
+                    remaining = queue.size();
+                }
+                const double total = static_cast<double>(completedThisRun + 1 + remaining);
+                return (static_cast<double>(completedThisRun) + missionFraction) / total;
+            };
+
+            try {
+                NavKit::LivePipeline::initRpkg(options.hitmanDirectory, options.blenderExecutable, workRoot);
+            } catch (const std::exception& error) {
+                appendLog(LogLevel::Error, std::string("Could not scan the RPKG files: ") + error.what());
+                finishRun("Could not scan the RPKG files.");
+                return;
+            }
+
+            while (!pauseRequested) {
+                std::optional<Mission> next;
+                {
+                    std::lock_guard lock(queueMutex);
+                    if (!queue.empty()) {
+                        next = queue.front();
+                        queue.erase(queue.begin());
+                    }
+                }
+                if (!next) {
+                    break;
+                }
+                CallAfter([this] { refreshQueueList(); });
+                const Mission mission = *next;
+                currentMissionName = mission.scene;
+                logOperation("Starting " + mission.scene + ".");
+                setProgress(overallFraction(0.0));
+
+                MissionResult result;
+                const std::filesystem::path workDirectory = workRoot / NavKit::Bulk::slugify(mission.name);
+                try {
+                    NavKit::Bulk::clearMissionFolders(options.contentDirectory, mission);
+                    NavKit::Bulk::generateMission(options, mission, listedScenes, workDirectory, result,
+                        [&](const Phase phase, const std::string& description) {
+                            logOperation(mission.scene + ": " + description + ".");
+                            setStatus(mission.scene + ": " + description + "...");
+                            setProgress(overallFraction(phaseStart(phase)));
+                        });
+                    std::map<std::string, size_t> counts;
+                    for (const auto& file : result.files) {
+                        ++counts[file.type];
+                    }
+                    logOperation("Finished " + mission.scene + ": " + std::to_string(counts["NAVP"]) + " NAVP, " +
+                        std::to_string(counts["AIRG"]) + " AIRG, " + std::to_string(counts["CRMD"]) + " CRMD, " +
+                        std::to_string(counts["GFXF"]) + " GFXF.");
+                    for (const std::string& warning : result.warnings) {
+                        appendLog(LogLevel::Warning, mission.scene + ": " + warning);
+                    }
+                    std::error_code ignored;
+                    std::filesystem::remove_all(workDirectory, ignored);
+                } catch (const std::exception& error) {
+                    result.error = error.what();
+                    appendLog(LogLevel::Error,
+                        mission.scene + " failed: " + result.error + " Its work files are in " + utf8(workDirectory) +
+                            ".");
+                    try {
+                        NavKit::Bulk::ensureHitmanClosed(options.hitmanDirectory);
+                    } catch (const std::exception& closeError) {
+                        appendLog(LogLevel::Error, std::string("Could not close HITMAN: ") + closeError.what());
+                    }
+                    NavKit::Bulk::clearMissionFolders(options.contentDirectory, mission);
+                    result.files.clear();
+                }
+                pendingResults.push_back(std::move(result));
+                ++completedThisRun;
+                setProgress(overallFraction(0.0));
+            }
+            currentMissionName.clear();
+
+            if (pauseRequested) {
+                size_t remaining = 0;
+                {
+                    std::lock_guard lock(queueMutex);
+                    remaining = queue.size();
+                }
+                logOperation("Paused with " + std::to_string(remaining) + " missions in the queue.");
+                finishRun("Paused. " + std::to_string(remaining) + " missions are left in the queue.");
+                return;
+            }
+            deployAndVerify();
+        }
+
+        void deployAndVerify() {
+            const size_t generated = static_cast<size_t>(std::ranges::count_if(
+                pendingResults, [](const MissionResult& result) { return result.error.empty(); }));
+            const size_t failed = pendingResults.size() - generated;
+            const std::optional<std::filesystem::path> smfDirectory =
+                NavKit::Bulk::smfDirectoryForContent(options.contentDirectory);
+            bool deployedAndChecked = false;
+            if (generated > 0 && smfDirectory) {
+                try {
+                    setStatus("Deploying the mod with Simple Mod Framework...");
+                    const NavKit::Bulk::SmfMod mod = NavKit::Bulk::smfModForContent(options.contentDirectory);
+                    if (NavKit::Bulk::enableSmfMod(*smfDirectory, mod)) {
+                        logOperation(
+                            "Enabled " + mod.name + " (" + mod.id + ") in Simple Mod Framework's config.json.");
+                    }
+                    logOperation("Deploying the mod with Simple Mod Framework.");
+                    NavKit::Bulk::deployWithSmf(options.hitmanDirectory, *smfDirectory, workRoot / "deploy.log");
+                    setStatus("Verifying the deployed files...");
+                    logOperation("Verifying the deployed files.");
+                    NavKit::Bulk::verifyDeployedFiles(options, pendingResults, workRoot);
+                    deployedAndChecked = true;
+                } catch (const std::exception& error) {
+                    appendLog(LogLevel::Error, std::string("Deploying or verifying failed: ") + error.what());
+                }
+            } else if (generated > 0) {
+                logOperation(
+                    "The game files output directory is not a Simple Mod Framework mod's content folder, so nothing "
+                    "was deployed.");
+            }
+            size_t verifiedFailures = 0;
+            for (const MissionResult& result : pendingResults) {
+                if (result.error.empty()) {
+                    continue;
+                }
+                ++verifiedFailures;
+                appendLog(LogLevel::Error, result.mission.scene + ": " + result.error);
+            }
+            // Without a finished check, a mission is only known to be generated, not deployed.
+            const std::string checked = !smfDirectory || generated == 0 ? "."
+                : deployedAndChecked                                    ? " and verified."
+                                                                        : ", but deploying or verifying failed.";
+            const std::string summary = "Done: " + std::to_string(pendingResults.size() - verifiedFailures) + " of " +
+                std::to_string(pendingResults.size()) + " missions generated" + checked;
+            logOperation(summary);
+            (void)failed;
+            pendingResults.clear();
+            workRoot.clear();
+            setProgress(1.0);
+            finishRun(summary);
+        }
+
+        void finishRun(const std::string& status) {
+            setStatus(status);
+            CallAfter([this] {
+                const bool paused = pauseRequested;
+                running = false;
+                pauseRequested = false;
+                updateButtons();
+                if (automation.closeWhenDone && !paused) {
+                    Close(true);
+                }
+            });
+        }
+
+        // ------------------------------------------------------------------------------------------------- state
+
+        Automation automation;
+        bool automationApplied = false;
+        wxString outputDirectory;
+        wxString sourceDirectory;
+        /// Set once the settings are loaded, after the window is shown.
+        bool loaded = false;
+        CSimpleIniA toolSettings;
+        wxCheckBox* navpCheck = nullptr;
+        wxCheckBox* airgCheck = nullptr;
+        wxCheckBox* crmdCheck = nullptr;
+        wxCheckBox* gfxfCheck = nullptr;
+        wxCheckBox* keepSceneFilesCheck = nullptr;
+        wxListBox* missionList = nullptr;
+        wxButton* scanButton = nullptr;
+        wxListBox* queueList = nullptr;
+        wxListBox* lastFocusedList = nullptr;
+        wxButton* startButton = nullptr;
+        wxButton* pauseButton = nullptr;
+        PercentBar* progressBar = nullptr;
+        wxTextCtrl* statusText = nullptr;
+        wxRadioBox* logLevelChoice = nullptr;
+        wxTextCtrl* logText = nullptr;
+
+        std::filesystem::path hitmanDirectory;
+        std::filesystem::path blenderExecutable;
+        std::vector<Mission> missions;
+        std::set<std::string> listedScenes;
+        std::mutex queueMutex;
+        std::vector<Mission> queue;
+
+        NavKit::Bulk::GenerationOptions options;
+        std::filesystem::path workRoot;
+        std::vector<MissionResult> pendingResults;
+        std::string currentMissionName;
+        std::thread worker;
+        std::atomic<bool> scanning = false;
+        std::atomic<bool> running = false;
+        std::atomic<bool> pauseRequested = false;
+        std::atomic<int> logLevel = 0;
+    };
+
+    class BulkGenerationApp final : public wxApp {
+    public:
+        // wxApp::OnInit would reject this tool's own command-line options, which are parsed below instead.
+        bool OnInit() override {
+            Logger::getInstance().start();
+#ifdef __WXMSW__
+            // Like NavKit: windows, menus and dialogs take the theme chosen before the first window is created.
+            PersistedSettings& settings = PersistedSettings::getInstance();
+            settings.loadFile();
+            if (std::string(settings.getValue("NavKit", "darkMode", "true")) == "true") {
+                MSWEnableDarkMode(DarkMode_Always);
+            }
+#endif
+            Automation automation;
+            for (int index = 1; index < argc; ++index) {
+                const std::string argument = argv[index].utf8_string();
+                const auto value = [&]() -> std::string {
+                    return index + 1 < argc ? argv[++index].utf8_string() : std::string{};
+                };
+                if (argument == "--output") {
+                    automation.outputDirectory = value();
+                } else if (argument == "--source-output") {
+                    automation.sourceDirectory = value();
+                } else if (argument == "--queue") {
+                    automation.queue.push_back(value());
+                } else if (argument == "--start") {
+                    automation.start = true;
+                } else if (argument == "--close-when-done") {
+                    automation.closeWhenDone = true;
+                } else if (argument == "--keep-scene-files") {
+                    automation.keepSceneFiles = true;
+                }
+            }
+            auto* frame = new BulkGenerationFrame(std::move(automation));
+            frame->Show();
+            SetTopWindow(frame);
+            return true;
+        }
+
+        int OnExit() override {
+            Logger::getInstance().stop();
+            return wxApp::OnExit();
+        }
+    };
+} // namespace
+
+// NavKitLib registers NavKit's own wxApp, so this tool installs its app before wxEntry instead of using
+// wxIMPLEMENT_APP.
+#ifdef _WIN32
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
+    wxApp::SetInstance(new BulkGenerationApp());
+    return wxEntry(instance, nullptr, nullptr, show);
+}
+#else
+int main(int argc, char** argv) {
+    wxApp::SetInstance(new BulkGenerationApp());
+    return wxEntry(argc, argv);
+}
+#endif

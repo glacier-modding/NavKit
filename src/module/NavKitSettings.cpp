@@ -77,12 +77,13 @@ NavKitSettings::NavKitSettings() :
     backgroundColor(0.30f), hitmanSet(false), outputSet(false), blenderSet(false), showDebugLogs(false), darkMode(true),
     shouldOpenSettingsDialog(false) {}
 
-void NavKitSettings::showNavKitSettingsDialog() {
+void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
     if (hSettingsDialog) {
         hSettingsDialog->Raise();
         return;
     }
-    auto* dialog = new wxDialog(getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(640, 380));
+    auto* dialog = new wxDialog(
+        parent != nullptr ? parent : getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(640, 380));
     hSettingsDialog = dialog;
     auto settings = std::make_shared<DialogSettings>(DialogSettings{
         backgroundColor, hitmanFolder, outputFolder, blenderPath, showDebugLogs, Threading::getMaxThreads(), darkMode});
@@ -200,7 +201,7 @@ void NavKitSettings::showNavKitSettingsDialog() {
     dialog->Show();
 }
 
-void NavKitSettings::loadSettings() {
+void NavKitSettings::loadSettings(const bool scanRpkgFiles) {
     const PersistedSettings& persistedSettings = PersistedSettings::getInstance();
     const std::string threadSetting = persistedSettings.getValue("NavKit", "maxThreads", "");
     unsigned int threadCount = Threading::defaultMaxThreads();
@@ -214,14 +215,14 @@ void NavKitSettings::loadSettings() {
     const std::string hitmanFolder = persistedSettings.getValue("NavKit", "hitman", "");
     const std::string outputFolder = persistedSettings.getValue("NavKit", "output", defaultOutputFolder());
     const std::string blenderPath = persistedSettings.getValue("NavKit", "blender", "");
-    setHitmanFolder(hitmanFolder);
+    setHitmanFolder(hitmanFolder, scanRpkgFiles);
     setOutputFolder(outputFolder);
     setBlenderFile(blenderPath);
     showDebugLogs = strcmp(persistedSettings.getValue("NavKit", "showDebugLogs", "false"), "true") == 0;
     darkMode = strcmp(persistedSettings.getValue("NavKit", "darkMode", "true"), "true") == 0;
 }
 
-void NavKitSettings::setHitmanFolder(const std::string& folderName) {
+void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool scanRpkgFiles) {
     if (std::filesystem::exists(folderName) && std::filesystem::is_directory(folderName)) {
         hitmanSet = true;
         bool shouldReinitExtractionData = false;
@@ -230,7 +231,7 @@ void NavKitSettings::setHitmanFolder(const std::string& folderName) {
         }
         hitmanFolder = folderName;
         Logger::log(NK_INFO, ("Setting Hitman folder to: " + hitmanFolder).c_str());
-        if (shouldReinitExtractionData) {
+        if (shouldReinitExtractionData && scanRpkgFiles) {
             Rpkg::extractionDataInitInProgress = true;
             Rpkg::backgroundWorker.emplace(&Rpkg::initExtractionData);
         }

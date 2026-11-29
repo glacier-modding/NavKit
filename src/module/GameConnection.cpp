@@ -35,7 +35,7 @@ GameConnection::~GameConnection() {
 #endif
 }
 
-int GameConnection::connectToGame() {
+int GameConnection::connectToGame(const bool logFailure) {
 #ifdef _WIN32
     if (!winsockInitialized) {
         if (WSAStartup(MAKEWORD(2, 2), &wsaData)) {
@@ -47,7 +47,9 @@ int GameConnection::connectToGame() {
 #endif
     ws.reset(WebSocket::from_url("ws://localhost:46735/socket"));
     if (!ws) {
-        Logger::log(NK_ERROR, "GameConnection: Could not connect to game. Is the game running?");
+        if (logFailure) {
+            Logger::log(NK_ERROR, "GameConnection: Could not connect to game. Is the game running?");
+        }
         return 1;
     }
     sendHelloMessage();
@@ -198,9 +200,21 @@ int GameConnection::listNavKitSceneEntities() const {
 
     bool done = false;
     int messagesReceived = 0;
+    // A game that stops answering would otherwise leave this waiting forever.
+    constexpr auto idleTimeout = std::chrono::minutes(5);
+    auto lastMessageTime = std::chrono::steady_clock::now();
     while (!done) {
         if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
             Logger::log(NK_ERROR, "GameConnection: Editor connection closed unexpectedly.");
+            file_write_queue->push(SENTINEL_MESSAGE);
+            if (writer_thread.joinable()) {
+                writer_thread.join();
+            }
+            return 1;
+        }
+        if (std::chrono::steady_clock::now() - lastMessageTime > idleTimeout) {
+            Logger::log(NK_ERROR, "GameConnection: The game sent nothing for 5 minutes after %d entities; giving up.",
+                messagesReceived);
             file_write_queue->push(SENTINEL_MESSAGE);
             if (writer_thread.joinable()) {
                 writer_thread.join();
@@ -215,6 +229,7 @@ int GameConnection::listNavKitSceneEntities() const {
 
         ws->dispatch([&](const std::string& message) {
             messagesReceived++;
+            lastMessageTime = std::chrono::steady_clock::now();
             if (message == "Done sending entities.") {
                 done = true;
                 return;
@@ -227,7 +242,8 @@ int GameConnection::listNavKitSceneEntities() const {
                 Logger::log(NK_INFO, "Rebuilding Entity Tree...");
                 return;
             }
-            if (message == R"({"type":"welcome"})") {
+            // Editor events, such as sceneLoading, and replies to other requests are not part of the scene.
+            if (message.starts_with(R"({"type":")") || message.starts_with(R"({"msgId":)")) {
                 return;
             }
             if (message.find("Unknown editor message type: listAlocPfBoxAndSeedPointEntities") != -1) {
@@ -254,6 +270,27 @@ int GameConnection::listNavKitSceneEntities() const {
         return 1;
     }
     Logger::log(NK_INFO, "Saved entities to file.");
+    return 0;
+}
+
+int GameConnection::sendMessage(const std::string& message) const {
+    if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
+        return 1;
+    }
+    ws->send(message);
+    return 0;
+}
+
+int GameConnection::pollMessages(
+    const std::chrono::milliseconds timeout, const std::function<void(const std::string&)>& onMessage) const {
+    if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
+        return 1;
+    }
+    ws->poll(static_cast<int>(timeout.count()));
+    if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
+        return 1;
+    }
+    ws->dispatch([&onMessage](const std::string& message) { onMessage(message); });
     return 0;
 }
 

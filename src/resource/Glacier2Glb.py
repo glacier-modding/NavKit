@@ -2530,6 +2530,37 @@ def create_volume(name, col_name, pos, rot, scale, shape='CUBE'):
     o.show_name = True  # Good idea to show names? Or makes viewport too busy?
 
 
+def create_volume_shape(name, col_name, shape):
+    """An extruded polygon volume: its outline, in the entity's local frame, raised by its extrusion height."""
+    points = shape.get("points", [])
+    height = float(shape.get("extrusionHeight", 0.0))
+    verts = [(p["x"], p["y"], p["z"]) for p in points] + [(p["x"], p["y"], p["z"] + height) for p in points]
+    count = len(points)
+    faces = []
+    if count >= 3:
+        faces.append(list(range(count - 1, -1, -1)))
+        faces.append([count + i for i in range(count)])
+        last = count if shape.get("closed", True) else count - 1
+        for i in range(last):
+            j = (i + 1) % count
+            faces.append([i, j, count + j, count + i])
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    o = bpy.data.objects.new(name, mesh)
+    bpy.data.collections.get(col_name).objects.link(o)
+    t = shape["transform"]
+    x, y, z, origin = t["x"], t["y"], t["z"], t["t"]
+    o.matrix_world = mathutils.Matrix((
+        (x["x"], y["x"], z["x"], origin["x"]),
+        (x["y"], y["y"], z["y"], origin["y"]),
+        (x["z"], y["z"], z["z"], origin["z"]),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+    o.display_type = 'WIRE'
+    o.show_name = True
+
+
 def load_volume_boxes(json_data, volume_types):
     volume_boxes_coll = bpy.data.collections.new("Volume boxes")
     bpy.context.scene.collection.children.link(volume_boxes_coll)
@@ -2616,6 +2647,7 @@ def load_volume_boxes(json_data, volume_types):
                 id_to_trigger_volume[vol["id"]] = vol
             for vol in json_data["volumeSpheres"]:
                 id_to_trigger_volume[vol["id"]] = vol
+            id_to_volume_shape = {vol["id"]: vol for vol in json_data.get("volumeShapes", [])}
             for ai_area in json_data[volt]:
                 area_coll = bpy.data.collections.new(ai_area["name"])
                 prev_coll = area_coll
@@ -2635,7 +2667,14 @@ def load_volume_boxes(json_data, volume_types):
                     prev_coll = parent_coll
                 for vol_name in ai_area['areaVolumeNames']:
                     id = vol_name.split("(")[1].split(")")[0]  # name ex: VolumeBox_AIArea_02 (729b0d862bef84a2)
-                    vol = id_to_trigger_volume[id]
+                    if id in id_to_volume_shape:
+                        create_volume_shape(vol_name, area_coll.name, id_to_volume_shape[id])
+                        continue
+                    vol = id_to_trigger_volume.get(id)
+                    if vol is None:
+                        log("WARNING", "AI area " + ai_area["name"] + " uses volume " + vol_name +
+                            ", which the scene does not contain; it was left out.", "load_volume_boxes")
+                        continue
                     coords = ["w", "x", "y", "z"]
                     pos, rot = [
                         mathutils.Vector([vol["position"][coord] for coord in coords[1:]]),

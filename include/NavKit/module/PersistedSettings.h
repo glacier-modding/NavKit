@@ -22,7 +22,8 @@ public:
 
     bool save() const;
 
-    void load();
+    /// @p scanRpkgFiles: whether a newly set Hitman folder starts NavKit's background RPKG scan.
+    void load(bool scanRpkgFiles = true);
 
     void loadFile();
 };

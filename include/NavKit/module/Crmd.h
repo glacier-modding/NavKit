@@ -83,6 +83,21 @@ public:
     std::vector<CrmdSource> crowdMapSources() const;
     void setCrowdMapSource(size_t index, const FileSource& fileSource);
     const SCrowdMapData* crowdMapData(size_t index) const;
+    /// Builds the crowd map for @p crowd from the loaded scene, Navp and (when snapping heights) GLB on the calling
+    /// thread, and adds it to the loaded Crmds. Throws on failure; does not open dialogs.
+    CrowdMapBuilder::Report buildCrmdForCrowd(const Json::Crowd& crowd);
+
+    /// The loaded crowd map's dimensions, used to compare generated and official maps.
+    struct Summary {
+        uint32_t cellsX = 0;
+        uint32_t cellsY = 0;
+        float cellSize = 0;
+        glm::vec3 origin{};
+        size_t walkableCells = 0;
+    };
+
+    /// The dimensions of the loaded crowd map at @p index, or nothing when there is none.
+    std::optional<Summary> summary(size_t index = 0) const;
     void loadSettings();
     void saveSettings() const;
     void showCrmdSettingsDialog();

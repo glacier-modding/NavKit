@@ -1,4 +1,3 @@
-#include "../../include/NavKit/NavKitConfig.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
 #include "../../include/NavKit/module/Grid.h"
@@ -168,10 +167,8 @@ bool Renderer::initWindowAndRenderer() {
     handleResize();
     initFrameBuffer(width, height);
 
-    constexpr std::string_view navKitVersion = NavKit_VERSION_MAJOR "." NavKit_VERSION_MINOR "." NavKit_VERSION_PATCH;
-    std::string title = "NavKit ";
-    title += navKitVersion;
-    getMainFrame()->SetTitle(title);
+    // Help > About shows the version.
+    getMainFrame()->SetTitle("NavKit");
 
     const std::string fontPath = FileUtil::getApplicationResourcePath("DroidSans.ttf").string();
     if (!imguiRenderGLInit(fontPath.c_str())) {
