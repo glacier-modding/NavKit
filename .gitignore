@@ -400,3 +400,6 @@ FodyWeavers.xsd
 
 # Linux AppImage installer output
 *.AppImage
+
+# The help books' pages, whose names can match the patterns above (build.htm)
+!src/resource/help/**

@@ -1,0 +1,152 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>File</title>
+</head>
+<body>
+<h1>File</h1>
+<p>Load source data, save your work, or exit NavKit.</p>
+
+<h3><a name="new-project">New Project</a></h3>
+<p>Clears all open files and resets the generation settings.</p>
+<p>Starts an empty project: closes every open file and resets the Recast, Scene Mesh, Airg and Crmd settings to their defaults.</p>
+
+<h3><a name="open-project">Open Project</a></h3>
+<p>Opens a .nvproj.json project file.</p>
+<p>Restores the project's generation settings, then loads each file it lists from disk or from the game's resource packages.</p>
+<p><b>Requirement:</b> Files loaded from resource packages need the HITMAN game directory set in NavKit Settings.</p>
+
+<h3><a name="save-project">Save Project</a></h3>
+<p>Saves the open files and generation settings to the project file.</p>
+<p>Records where each open file came from (disk, resource packages, or generated) along with the generation settings. Asks for a file name if the project has not been saved yet.</p>
+
+<h3><a name="save-project-as">Save Project As</a></h3>
+<p>Saves the project to a new .nvproj.json file.</p>
+<p>Saves the project under a new name and location.</p>
+
+<h3><a name="export-project">Export Project</a></h3>
+<p>Writes every generated or edited file next to the project file.</p>
+<p>Saves the scene, GLB, Blend, Navp, Airg, Crmds and Gfxf next to the project file, named after the project, then saves the project so it points at the exported files. Files loaded from resource packages are left as resource package references.</p>
+<p><b>Requirement:</b> Asks for a project file name first if the project has not been saved yet.</p>
+
+<h3><a name="new-scene">New Scene</a></h3>
+<p>Clears the loaded NavKit scene file.</p>
+<p>Clears the loaded NavKit scene file.</p>
+
+<h3><a name="new-scene-mesh">New Scene Mesh</a></h3>
+<p>Clears the loaded GLB scene mesh.</p>
+<p>Removes the scene mesh from the viewport and from the inputs to a Navp build.</p>
+
+<h3><a name="new-navp">New Navp</a></h3>
+<p>Clears the loaded NavPower navigation mesh.</p>
+<p>Clears the loaded NavPower navigation mesh.</p>
+
+<h3><a name="new-airg">New Airg</a></h3>
+<p>Clears the loaded AIRG file.</p>
+<p>Clears the loaded AIRG file.</p>
+
+<h3><a name="new-crmd">New Crmd</a></h3>
+<p>Clears all loaded CRMD files.</p>
+<p>Clears the loaded crowd-map data.</p>
+
+<h3><a name="new-gfxf">New Gfxf</a></h3>
+<p>Clears the loaded Gfxf file.</p>
+<p>Clears the displayed SWF-backed map.</p>
+
+<h3><a name="open-scene">Open Scene</a></h3>
+<p>Loads a NavKit scene file.</p>
+<p>Provides scene geometry for inspection and as input to builds.</p>
+
+<h3><a name="open-glb">Open GLB</a></h3>
+<p>Loads a GLB scene mesh.</p>
+<p>Provides mesh geometry to inspect or use as input for a Navp build.</p>
+<p><b>Requirement:</b> Another GLB load must not be in progress.</p>
+
+<h3><a name="open-navp">Open Navp</a></h3>
+<p>Loads a NavPower navigation mesh.</p>
+<p>Provides an existing navigation mesh to inspect or edit.</p>
+
+<h3><a name="open-navp-from-rpkg">Open Navp from Rpkg</a></h3>
+<p>Opens a picker to extract and load a Navp from game resource packages.</p>
+<p>Loads a Navp from game resource packages without a separate manual extraction step.</p>
+<p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version so the package index is ready.</p>
+
+<h3><a name="open-airg">Open Airg</a></h3>
+<p>Loads an AIRG file.</p>
+<p>Provides existing AIRG data to inspect or edit.</p>
+<p><b>Requirement:</b> An AIRG load or save must not be in progress.</p>
+
+<h3><a name="open-airg-from-rpkg">Open Airg from Rpkg</a></h3>
+<p>Opens a picker to extract and load an AIRG from game resource packages.</p>
+<p>Loads game-packaged AIRG data directly, without a separate extraction step.</p>
+<p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version so the package index is ready.</p>
+
+<h3><a name="open-crmd">Open Crmd</a></h3>
+<p>Loads one or more CRMD crowd-map files, adding them to those already loaded.</p>
+<p>Provides crowd-map cells, group data, and flow directions for viewport inspection.</p>
+
+<h3><a name="open-crmd-from-rpkg">Open Crmd from Rpkg</a></h3>
+<p>Opens a picker to extract one or more CRMDs from game resource packages and add them to those loaded.</p>
+<p>Loads game-packaged crowd-map data directly, without a separate manual extraction step.</p>
+<p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version so the package index is ready.</p>
+
+<h3><a name="open-gfxf">Open Gfxf</a></h3>
+<p>Loads a Gfxf/GFX/SWF file and displays its map layer.</p>
+<p>FFDec CLI exports named ZMapView sprites when available, otherwise the first SWF frame.</p>
+<p><b>Requirement:</b> FFDec is bundled with NavKit. Java 8 or newer is required at runtime, from JAVA_HOME, the PATH or a Java installer; set FFDEC_PATH to override.</p>
+
+<h3><a name="open-gfxf-from-rpkg">Open Gfxf from Rpkg</a></h3>
+<p>Extracts a Gfxf resource from game packages and displays its map layer.</p>
+<p>NavKit extracts the Gfxf payload as SWF, then uses FFDec CLI to export its map layer.</p>
+<p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version.</p>
+
+<h3><a name="open-gfx">Open Gfx</a></h3>
+<p>Loads a raw GFX file and displays its map layers.</p>
+<p>Opens a map outside its Gfxf container, and makes it available to Save Gfx and Save Gfxf.</p>
+<p><b>Requirement:</b> FFDec is bundled with NavKit. Java 8 or newer is required at runtime, from JAVA_HOME, the PATH or a Java installer; set FFDEC_PATH to override.</p>
+
+<h3><a name="save-scene">Save Scene</a></h3>
+<p>Saves the currently loaded scene.</p>
+<p>Preserves changes made to the scene.</p>
+<p><b>Requirement:</b> Load a scene.</p>
+
+<h3><a name="save-glb">Save GLB</a></h3>
+<p>Saves the loaded scene mesh as a GLB file with embedded materials and textures.</p>
+<p>Exports mesh geometry for use in other tools or as input to a Navp build.</p>
+<p><b>Requirement:</b> Load a scene mesh.</p>
+
+<h3><a name="save-blend">Save Blend</a></h3>
+<p>Saves the generated Blender scene.</p>
+<p>Preserves a completed Blender export for later use.</p>
+<p><b>Requirement:</b> Complete a Blender scene build.</p>
+
+<h3><a name="save-navp">Save Navp</a></h3>
+<p>Saves the loaded Navp navigation mesh.</p>
+<p>Preserves Navp edits or creates a file for use in game.</p>
+<p><b>Requirement:</b> Load a Navp.</p>
+
+<h3><a name="save-airg">Save Airg</a></h3>
+<p>Saves the loaded Airg data.</p>
+<p>Preserves changes made to AIRG data.</p>
+<p><b>Requirement:</b> Load an AIRG and make sure no AIRG save is in progress.</p>
+
+<h3><a name="save-crmd">Save Crmd</a></h3>
+<p>Saves a loaded CRMD.</p>
+<p>Preserves changes made to CRMD data.</p>
+<p><b>Requirement:</b> Load a CRMD, select it in the View menu, and make sure no CRMD save is in progress.</p>
+
+<h3><a name="save-gfxf">Save Gfxf</a></h3>
+<p>Packs the current GFX into a Gfxf file.</p>
+<p>Creates a Gfxf map resource for use in game.</p>
+<p><b>Requirement:</b> Build a GFX from a scene or open a Gfx or Gfxf, and make sure no save is in progress.</p>
+
+<h3><a name="save-gfx">Save Gfx</a></h3>
+<p>Saves the current map as a raw GFX file.</p>
+<p>Writes the GFX without its Gfxf container, for inspection or editing in other tools.</p>
+<p><b>Requirement:</b> Build a GFX from a scene or open a Gfx or Gfxf, and make sure no save is in progress.</p>
+
+<h3><a name="exit">Exit</a></h3>
+<p>Closes NavKit.</p>
+<p>Ends the current NavKit session.</p>
+</body>
+</html>

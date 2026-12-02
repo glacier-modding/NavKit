@@ -1,0 +1,20 @@
+<html>
+<body>
+<ul>
+<li><object type="text/sitemap"><param name="Name" value="NavKit Bulk Generation Tool"><param name="Local" value="overview.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Before you start"><param name="Local" value="before-you-start.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Game files output directory"><param name="Local" value="game-files-output-directory.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Source files directory"><param name="Local" value="source-files-directory.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="SMF v3"><param name="Local" value="smf-v3.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="File types"><param name="Local" value="file-types.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Mission Selector and Queue"><param name="Local" value="mission-selector-and-queue.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Start and Pause"><param name="Local" value="start-and-pause.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Deploying and checking"><param name="Local" value="deploying-and-checking.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Variant missions"><param name="Local" value="variant-missions.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Log, warnings and work files"><param name="Local" value="log-warnings-and-work-files.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Saved settings"><param name="Local" value="saved-settings.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Menus"><param name="Local" value="menus.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Command line"><param name="Local" value="command-line.htm"></object>
+</ul>
+</body>
+</html>

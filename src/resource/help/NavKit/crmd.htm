@@ -1,0 +1,30 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>CRMD</title>
+</head>
+<body>
+<h1>CRMD</h1>
+<p>CRMD overlays show crowd-map grid data. Open or build CRMDs, turn on View &gt; Show Crmd, and choose which are shown in Settings &gt; Crmd Settings. Colors identify different data layers; they do not represent height or confidence.</p>
+
+<h3><a name="blue-cells">Blue cells</a></h3>
+<p>Show the CRMD map grid.</p>
+<p>Brighter blue marks map points flagged as on the navigation grid; darker blue marks points not flagged on it.</p>
+
+<h3><a name="green-cells">Green cells</a></h3>
+<p>Show walkable cell flags.</p>
+<p>Green marks cells with the WALKABLE flag. Red marks restricted cells, pink marks teleport entrance/exit flags, and amber marks other flagged cells.</p>
+
+<h3><a name="purple-and-other-inset-squares">Purple and other inset squares</a></h3>
+<p>Show crowd-group membership.</p>
+<p>Each inset square is colored from its cell-group value. The palette repeats, so colors identify groups visually but are not unique group labels. They are drawn slightly above the base cells to keep the group overlay distinct.</p>
+
+<h3><a name="flow-arrows">Flow arrows</a></h3>
+<p>Show the crowd-flow directions, colored by channel.</p>
+<p>Each flow channel uses a distinct repeating color. Arrow length is a fixed visual scale, not speed or flow cost. Arrows are hidden where the cell is not walkable; overlapping channels can draw multiple differently colored arrows in one walkable cell. Arrows are drawn above the cell-group squares.</p>
+
+<h3><a name="arrow-orientation">Arrow orientation</a></h3>
+<p>Shows the corrected direction.</p>
+<p>NavKit offsets each 8-bit flow-vector index by half a turn before drawing it. This reverses the encoded vector and matches the verified direction in the yacht CRMD reference image.</p>
+</body>
+</html>

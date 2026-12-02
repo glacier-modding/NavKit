@@ -99,6 +99,7 @@ set(THIRD_PARTY_DLL_PATHS
         "$<TARGET_FILE:SDL2::SDL2>"
         "$<TARGET_FILE:wx::core>"
         "$<TARGET_FILE:wx::gl>"
+        "$<TARGET_FILE:wx::html>"
         "$<TARGET_FILE:wx::base>"
         "$<IF:$<CONFIG:Debug>,$<TARGET_FILE_DIR:wx::core>/pcre2-16d.dll,$<TARGET_FILE_DIR:wx::core>/pcre2-16.dll>"
         "$<TARGET_FILE_DIR:wx::core>/jpeg62.dll"

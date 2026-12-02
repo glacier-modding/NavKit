@@ -1,0 +1,24 @@
+[OPTIONS]
+Compatibility=1.1 or later
+Contents file=BulkGeneration.hhc
+Index file=BulkGeneration.hhk
+Default topic=overview.htm
+Title=NavKit Bulk Generation Tool Help
+Language=0x409 English (United States)
+Charset=UTF-8
+
+[FILES]
+overview.htm
+before-you-start.htm
+game-files-output-directory.htm
+source-files-directory.htm
+smf-v3.htm
+file-types.htm
+mission-selector-and-queue.htm
+start-and-pause.htm
+deploying-and-checking.htm
+variant-missions.htm
+log-warnings-and-work-files.htm
+saved-settings.htm
+menus.htm
+command-line.htm

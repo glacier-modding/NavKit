@@ -1,0 +1,104 @@
+<html>
+<body>
+<ul>
+<li><object type="text/sitemap"><param name="Name" value="About"><param name="Local" value="help.htm#about"></object>
+<li><object type="text/sitemap"><param name="Name" value="Airg Cell: Area Bitmap"><param name="Local" value="view.htm#airg-cell-area-bitmap"></object>
+<li><object type="text/sitemap"><param name="Name" value="Airg Cell: Dead End"><param name="Local" value="view.htm#airg-cell-dead-end"></object>
+<li><object type="text/sitemap"><param name="Name" value="Airg Cell: Layer"><param name="Local" value="view.htm#airg-cell-layer"></object>
+<li><object type="text/sitemap"><param name="Name" value="Airg Cell: None"><param name="Local" value="view.htm#airg-cell-none"></object>
+<li><object type="text/sitemap"><param name="Name" value="Airg Cell: Vision Data"><param name="Local" value="view.htm#airg-cell-vision-data"></object>
+<li><object type="text/sitemap"><param name="Name" value="Airg Settings"><param name="Local" value="settings.htm#airg-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Arrow orientation"><param name="Local" value="crmd.htm#arrow-orientation"></object>
+<li><object type="text/sitemap"><param name="Name" value="Blue cells"><param name="Local" value="crmd.htm#blue-cells"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build"><param name="Local" value="build.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build Airg from Navp and GLB"><param name="Local" value="build.htm#build-airg-from-navp-and-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build All Crmds from Scene, Navp and GLB"><param name="Local" value="build.htm#build-all-crmds-from-scene-navp-and-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build Blend from Scene"><param name="Local" value="build.htm#build-blend-from-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build GFX from Scene, Navp and GLB"><param name="Local" value="build.htm#build-gfx-from-scene-navp-and-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build GLB and Blend from Scene"><param name="Local" value="build.htm#build-glb-and-blend-from-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build GLB from Navp"><param name="Local" value="build.htm#build-glb-from-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build GLB from Scene"><param name="Local" value="build.htm#build-glb-from-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build Navp from GLB and Scene"><param name="Local" value="build.htm#build-navp-from-glb-and-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build SCDAs from Scene and GLB"><param name="Local" value="build.htm#build-scdas-from-scene-and-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Connect Airg Waypoint Mode"><param name="Local" value="edit.htm#connect-airg-waypoint-mode"></object>
+<li><object type="text/sitemap"><param name="Name" value="CRMD"><param name="Local" value="crmd.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Crmd Settings"><param name="Local" value="settings.htm#crmd-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Disconnect Airg Waypoint Mode"><param name="Local" value="edit.htm#disconnect-airg-waypoint-mode"></object>
+<li><object type="text/sitemap"><param name="Name" value="Edit"><param name="Local" value="edit.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Exit"><param name="Local" value="file.htm#exit"></object>
+<li><object type="text/sitemap"><param name="Name" value="Export Project"><param name="Local" value="file.htm#export-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="Extract"><param name="Local" value="extract.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Extract Scene from game"><param name="Local" value="extract.htm#extract-scene-from-game"></object>
+<li><object type="text/sitemap"><param name="Name" value="Extract Scene from game and build GLB"><param name="Local" value="extract.htm#extract-scene-from-game-and-build-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Extract Scene, build navp and airg"><param name="Local" value="extract.htm#extract-scene-build-navp-and-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="File"><param name="Local" value="file.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Flow arrows"><param name="Local" value="crmd.htm#flow-arrows"></object>
+<li><object type="text/sitemap"><param name="Name" value="General"><param name="Local" value="general.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Gfxf Settings"><param name="Local" value="settings.htm#gfxf-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Gfxf Settings: Map Style"><param name="Local" value="settings.htm#gfxf-settings-map-style"></object>
+<li><object type="text/sitemap"><param name="Name" value="Green cells"><param name="Local" value="crmd.htm#green-cells"></object>
+<li><object type="text/sitemap"><param name="Name" value="Help"><param name="Local" value="help.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Help Contents"><param name="Local" value="help.htm#help-contents"></object>
+<li><object type="text/sitemap"><param name="Name" value="NavKit Settings"><param name="Local" value="settings.htm#navkit-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Airg"><param name="Local" value="file.htm#new-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Crmd"><param name="Local" value="file.htm#new-crmd"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Gfxf"><param name="Local" value="file.htm#new-gfxf"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Navp"><param name="Local" value="file.htm#new-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Project"><param name="Local" value="file.htm#new-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Scene"><param name="Local" value="file.htm#new-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Scene Mesh"><param name="Local" value="file.htm#new-scene-mesh"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Airg"><param name="Local" value="file.htm#open-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Airg from Rpkg"><param name="Local" value="file.htm#open-airg-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Bulk Generation Tool"><param name="Local" value="tools.htm#open-bulk-generation-tool"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Crmd"><param name="Local" value="file.htm#open-crmd"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Crmd from Rpkg"><param name="Local" value="file.htm#open-crmd-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Gfx"><param name="Local" value="file.htm#open-gfx"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Gfxf"><param name="Local" value="file.htm#open-gfxf"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Gfxf from Rpkg"><param name="Local" value="file.htm#open-gfxf-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open GLB"><param name="Local" value="file.htm#open-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Navp"><param name="Local" value="file.htm#open-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Navp from Rpkg"><param name="Local" value="file.htm#open-navp-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Project"><param name="Local" value="file.htm#open-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Scene"><param name="Local" value="file.htm#open-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Orthographic Top View"><param name="Local" value="view.htm#orthographic-top-view"></object>
+<li><object type="text/sitemap"><param name="Name" value="Planner Excluded Area"><param name="Local" value="edit.htm#planner-excluded-area"></object>
+<li><object type="text/sitemap"><param name="Name" value="Purple and other inset squares"><param name="Local" value="crmd.htm#purple-and-other-inset-squares"></object>
+<li><object type="text/sitemap"><param name="Name" value="Recast Settings"><param name="Local" value="settings.htm#recast-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Airg"><param name="Local" value="file.htm#save-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Blend"><param name="Local" value="file.htm#save-blend"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Crmd"><param name="Local" value="file.htm#save-crmd"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Gfx"><param name="Local" value="file.htm#save-gfx"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Gfxf"><param name="Local" value="file.htm#save-gfxf"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save GLB"><param name="Local" value="file.htm#save-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Navp"><param name="Local" value="file.htm#save-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Project"><param name="Local" value="file.htm#save-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Project As"><param name="Local" value="file.htm#save-project-as"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Scene"><param name="Local" value="file.htm#save-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Scda Settings"><param name="Local" value="settings.htm#scda-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Scene Mesh Settings"><param name="Local" value="settings.htm#scene-mesh-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Scene Settings"><param name="Local" value="settings.htm#scene-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Settings"><param name="Local" value="settings.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Airg"><param name="Local" value="view.htm#show-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Airg Indices"><param name="Local" value="view.htm#show-airg-indices"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Axes"><param name="Local" value="view.htm#show-axes"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Bounding Box"><param name="Local" value="view.htm#show-bounding-box"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Crmd"><param name="Local" value="view.htm#show-crmd"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Exclusion Boxes"><param name="Local" value="view.htm#show-exclusion-boxes"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show GFXF"><param name="Local" value="view.htm#show-gfxf"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show GLB"><param name="Local" value="view.htm#show-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Grid"><param name="Local" value="view.htm#show-grid"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show KD Tree"><param name="Local" value="view.htm#show-kd-tree"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Log"><param name="Local" value="view.htm#show-log"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Navp"><param name="Local" value="view.htm#show-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Navp Indices"><param name="Local" value="view.htm#show-navp-indices"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Planner Excluded Bridge Boxes"><param name="Local" value="view.htm#show-planner-excluded-bridge-boxes"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Airg)"><param name="Local" value="view.htm#show-recast-debug-info-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Navp)"><param name="Local" value="view.htm#show-recast-debug-info-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Seed Points"><param name="Local" value="view.htm#show-seed-points"></object>
+<li><object type="text/sitemap"><param name="Name" value="Stairs Area"><param name="Local" value="edit.htm#stairs-area"></object>
+<li><object type="text/sitemap"><param name="Name" value="Tools"><param name="Local" value="tools.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="View"><param name="Local" value="view.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Z Render Offset"><param name="Local" value="view.htm#z-render-offset"></object>
+</ul>
+</body>
+</html>

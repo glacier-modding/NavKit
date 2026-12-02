@@ -1,0 +1,17 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Start and Pause</title>
+</head>
+<body>
+<h1>Start and Pause</h1>
+<p>Start works through the queue in order. Each mission leaves the queue when it starts. For each mission the tool:</p>
+<ul>
+<li>sets auto_load_scene in HITMAN's Retail\mods.ini to the mission, and puts your own setting back afterwards;</li>
+<li>launches HITMAN, checking once a second until the mission is running (the log says it is still waiting every 5 seconds), and makes sure HITMAN loaded that mission and not another scene;</li>
+<li>extracts the scene through the Editor mod and closes the game;</li>
+<li>builds the GLB with Blender, then the selected file types, and saves them.</li>
+</ul>
+<p>If launching or extracting fails, the mission is tried once more in a new game, which waits 120 seconds before asking for the scene. Pause stops after the mission in progress, and Start continues the queue. Closing the window while a mission or a scan is running asks first, then stops the work: it closes HITMAN, stops Blender and the tool's other processes and discards the files of the mission in progress.</p>
+</body>
+</html>

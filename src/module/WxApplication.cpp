@@ -51,7 +51,8 @@ bool NavKitApp::OnInit() {
 MainFrame::MainFrame() :
     wxFrame(nullptr, wxID_ANY, "NavKit", wxDefaultPosition, wxSize(900, 600), wxDEFAULT_FRAME_STYLE),
     // wxWANTS_CHARS: the 3D view uses Tab, Enter and the arrow keys itself, so they must not be taken for navigation.
-    panel(new wxGLCanvas(this, wxID_ANY, renderCanvasAttributes, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS)) {
+    panel(new wxGLCanvas(this, wxID_ANY, renderCanvasAttributes, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS)),
+    helpViewer(this, HelpBooks::navKit) {
     SetMenuBar(Menu::createMenuBar());
     wxInitAllImageHandlers();
     const std::string iconFilePath = FileUtil::getApplicationResourcePath("NavKitLogo.png").string();
@@ -269,6 +270,16 @@ void shutdownWx() {
 
 wxFrame* getMainFrame() {
     return mainFrame;
+}
+
+void MainFrame::showHelpContents() {
+    helpViewer.displayContents();
+}
+
+void showHelpContents() {
+    if (mainFrame) {
+        mainFrame->showHelpContents();
+    }
 }
 
 wxGLCanvas* getRenderPanel() {

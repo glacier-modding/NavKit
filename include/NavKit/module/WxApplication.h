@@ -4,6 +4,8 @@
 #include <wx/frame.h>
 #include <wx/glcanvas.h>
 
+#include "HelpViewer.h"
+
 class NavKitApp final : public wxApp {
 public:
     bool OnInit() override;
@@ -14,6 +16,9 @@ public:
     MainFrame();
 
     wxGLCanvas* renderPanel() const;
+
+    /// Help > Help Contents: opens NavKit.htb in the help viewer.
+    void showHelpContents();
 
 private:
     void onMenu(wxCommandEvent& event);
@@ -31,6 +36,7 @@ private:
     void onCanvasSize(wxSizeEvent& event);
 
     wxGLCanvas* panel;
+    HelpViewer helpViewer;
 };
 
 bool initializeWx(int& argc, char** argv);
@@ -41,6 +47,7 @@ void showMainWindow();
 void processWxEvents();
 void shutdownWx();
 wxFrame* getMainFrame();
+void showHelpContents();
 wxGLCanvas* getRenderPanel();
 
 void* getRenderPanelNativeWindow();

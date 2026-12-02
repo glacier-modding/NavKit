@@ -1,0 +1,20 @@
+[OPTIONS]
+Compatibility=1.1 or later
+Contents file=NavKit.hhc
+Index file=NavKit.hhk
+Default topic=general.htm
+Title=NavKit Help
+Language=0x409 English (United States)
+Charset=UTF-8
+
+[FILES]
+general.htm
+file.htm
+edit.htm
+settings.htm
+view.htm
+extract.htm
+build.htm
+tools.htm
+crmd.htm
+help.htm

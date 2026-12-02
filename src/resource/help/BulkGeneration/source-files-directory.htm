@@ -1,0 +1,11 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Source files directory</title>
+</head>
+<body>
+<h1>Source files directory</h1>
+<p>Set in Settings &gt; Bulk Tool Settings.</p>
+<p>With Keep .nav.json, .glb, .gfx and .blend source files ticked, each mission's scene, geometry, map and Blender file are saved to &lt;directory&gt;\&lt;mission&gt;. The .gfx is the map before it is packed into the GFXF, and is kept when the map is built. Building the .blend adds a second Blender run per mission; if it fails, the other files are still kept, with Blender's log beside them. The directory defaults to a navkit-source folder beside the game files output directory, and it cannot be inside it, because SMF would pack these files.</p>
+</body>
+</html>

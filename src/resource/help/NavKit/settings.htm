@@ -1,0 +1,46 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Settings</title>
+</head>
+<body>
+<h1>Settings</h1>
+<p>Use these dialogs to set up NavKit and tune how it handles scene meshes, navigation, and AIRG data.</p>
+
+<h3><a name="navkit-settings">NavKit Settings</a></h3>
+<p>Sets the HITMAN installation, output folder, Blender executable, background color, and debug logging preference.</p>
+<p>Sets up game extraction and controls where generated files and Blender exports are stored.</p>
+
+<h3><a name="scene-settings">Scene Settings</a></h3>
+<p>Adjusts the scene bounding box position and scale.</p>
+<p>Sets scene bounds used to frame or filter scene geometry.</p>
+
+<h3><a name="recast-settings">Recast Settings</a></h3>
+<p>Configures Recast navigation mesh generation parameters.</p>
+<p>Controls navigation mesh detail and agent or region behavior during Navp generation.</p>
+
+<h3><a name="scene-mesh-settings">Scene Mesh Settings</a></h3>
+<p>Configures mesh type, level of detail, extraction, filtering, and Blender build options.</p>
+<p>Selects which game meshes are included and how the exported scene mesh is built.</p>
+
+<h3><a name="airg-settings">Airg Settings</a></h3>
+<p>Configures AIRG grid spacing and offsets.</p>
+<p>Controls the grid used to build AIRG data from a Navp.</p>
+
+<h3><a name="gfxf-settings">Gfxf Settings</a></h3>
+<p>Chooses the map layer shown, places the map in the viewport, and chooses how built maps look.</p>
+<p>On the View page, Map Layer picks which level of the loaded map is displayed; Hitman maps list their named ZMapView sprites by level. The project settings set the map's scale, opacity and X, Y and Z offsets. Align to Scene places the map on the loaded GLB's geometry, or without one on the scene's map space volumes, and the offsets move it from there. Reset Defaults puts the project settings back. The Map Style page is described below.</p>
+
+<h3><a name="gfxf-settings-map-style">Gfxf Settings: Map Style</a></h3>
+<p>Chooses how the next built map looks.</p>
+<p>The official maps differ in style: which tones floors, walls and land have, which other levels show, how thick walls are, whether roads stand out, and more. Pick an official map to use its style, then change any option. The style is kept between runs.</p>
+
+<h3><a name="crmd-settings">Crmd Settings</a></h3>
+<p>Chooses which loaded CRMDs are shown, and how CRMDs are built.</p>
+<p>Shown Crmds lists every loaded CRMD with a check box for each, so several crowd maps can be shown at once. Snap Navp heights to GLB, on by default and saved with the project, snaps the grid heights of built CRMDs to the GLB; turned off, the heights come from the Navp and no GLB is needed.</p>
+
+<h3><a name="scda-settings">Scda Settings</a></h3>
+<p>Chooses which scatter boxes get SCDAs, and how the scatter is spread.</p>
+<p>Scatter boxes to build lists the scene's NavKit scatter boxes with a check box for each. The project settings set the steepest ground, in degrees, that scatter is placed on, and Nothing on water keeps it off water. Build SCDAs builds them, as Build &gt; Build SCDAs from Scene and GLB does, and Reset Defaults puts the project settings back.</p>
+</body>
+</html>

@@ -28,7 +28,7 @@ set(MODULE_SOURCES
         module/Gfxf.cpp
         module/Grid.cpp
         module/Gui.cpp
-        module/HelpDialog.cpp
+        module/HelpViewer.cpp
         module/InputHandler.cpp
         module/Logger.cpp
         module/Menu.cpp
@@ -130,12 +130,43 @@ target_link_libraries(NavKitLib PUBLIC
         simpleini
         wx::core
         wx::gl
+        wx::html
         wx::base
 )
+
+# The help books: each folder in resource/help is zipped into a .htb file that wxHtmlHelpController opens.
+set(NAVKIT_HELP_BOOKS
+        "NavKit|NavKit"
+        "BulkGeneration|NavKitBulkGeneration"
+)
+set(NAVKIT_HELP_FILES)
+foreach(book ${NAVKIT_HELP_BOOKS})
+    string(REPLACE "|" ";" book "${book}")
+    list(GET book 0 bookSource)
+    list(GET book 1 bookName)
+    set(bookDirectory "${CMAKE_CURRENT_SOURCE_DIR}/resource/help/${bookSource}")
+    file(GLOB bookFiles RELATIVE "${bookDirectory}" CONFIGURE_DEPENDS "${bookDirectory}/*")
+    list(SORT bookFiles)
+    list(TRANSFORM bookFiles PREPEND "${bookDirectory}/" OUTPUT_VARIABLE bookFilePaths)
+    set(bookFile "${PROJECT_BINARY_DIR}/help/${bookName}.htb")
+    add_custom_command(
+            OUTPUT "${bookFile}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/help"
+            COMMAND ${CMAKE_COMMAND} -E tar cf "${bookFile}" --format=zip ${bookFiles}
+            WORKING_DIRECTORY "${bookDirectory}"
+            DEPENDS ${bookFilePaths}
+            COMMENT "Packing help book ${bookName}.htb..."
+            VERBATIM
+    )
+    list(APPEND NAVKIT_HELP_FILES "${bookFile}")
+endforeach()
+add_custom_target(navkit-help DEPENDS ${NAVKIT_HELP_FILES})
+set(NAVKIT_HELP_FILES ${NAVKIT_HELP_FILES} PARENT_SCOPE)
 
 add_executable(NavKit
         NavKit.cpp
 )
+add_dependencies(NavKit navkit-help)
 if (WIN32)
     target_sources(NavKit PRIVATE NavKit.rc)
 elseif (APPLE)
@@ -154,6 +185,7 @@ elseif (APPLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/fragment.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/tile.bmp"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/NavKitLogo.png"
+            ${NAVKIT_HELP_FILES}
     )
     set_source_files_properties(
             ${NAVKIT_BUNDLE_RESOURCES}
@@ -192,6 +224,7 @@ set(RUNTIME_FILE_DEPENDENCIES
         "${NavKit_SOURCE_DIR}/src/resource/fragment.glsl"
         "${NavKit_SOURCE_DIR}/src/resource/tile.bmp"
         "${NavKit_SOURCE_DIR}/src/resource/NavKitLogo.png"
+        ${NAVKIT_HELP_FILES}
 )
 set(RUNTIME_FILE_DEPENDENCIES ${RUNTIME_FILE_DEPENDENCIES} PARENT_SCOPE)
 
@@ -293,6 +326,7 @@ add_library(NavKitBulk STATIC
         bulk/BulkGenerator.cpp
         bulk/LivePipeline.cpp
         bulk/MissionList.cpp
+        bulk/BulkToolMenu.cpp
 )
 target_link_libraries(NavKitBulk PUBLIC
         NavKitLib
@@ -305,6 +339,7 @@ if (WIN32)
             NavKit.rc
     )
     target_link_libraries(NavKitBulkGenerationTool PRIVATE NavKitBulk)
+    add_dependencies(NavKitBulkGenerationTool navkit-help)
     set_property(TARGET NavKitBulkGenerationTool PROPERTY CXX_STANDARD 20)
     # The tool reads NavKit's resources (Glacier2Glb.py, hash_list_filtered.txt, res.blend) and settings from its folder.
     add_custom_command(TARGET NavKitBulkGenerationTool POST_BUILD

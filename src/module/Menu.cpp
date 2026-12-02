@@ -8,7 +8,6 @@
 #include "../../include/NavKit/module/Grid.h"
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Gfxf.h"
-#include "../../include/NavKit/module/HelpDialog.h"
 #include "../../include/NavKit/module/InputHandler.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
@@ -621,7 +620,7 @@ int Menu::handleMenuClicked(const int menuId) {
         break;
     }
     case IDM_HELP_CONTENTS:
-        showHelpDialog();
+        showHelpContents();
         break;
 
     case IDM_SETTINGS_NAVKIT:

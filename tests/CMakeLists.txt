@@ -35,6 +35,25 @@ target_compile_definitions(BulkGenerationTests PRIVATE
         NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
+# The help books, the menus they document, and HelpViewer, which opens them. The books are copied beside the tests, as
+# they are beside NavKit and the tool.
+add_executable(HelpTests
+        help_tests.cpp
+)
+target_link_libraries(HelpTests PRIVATE
+        NavKitBulk
+)
+set_property(TARGET HelpTests PROPERTY CXX_STANDARD 20)
+add_dependencies(HelpTests navkit-help)
+add_custom_command(
+        TARGET HelpTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${NAVKIT_HELP_FILES}
+        $<TARGET_FILE_DIR:HelpTests>
+        COMMENT "Copying the help books for HelpTests..."
+        VERBATIM
+)
+
 add_executable(GfxBuilderTests
         gfx_map_layer_tests.cpp
         ../src/util/GfxMapAlignment.cpp
@@ -100,7 +119,7 @@ if (NAVKIT_BUILD_DEMO_MOD_GENERATOR)
 endif ()
 
 set(TEST_DLLS)
-set(TEST_TARGETS NavKitTests ReasoningGridTests BulkGenerationTests)
+set(TEST_TARGETS NavKitTests ReasoningGridTests BulkGenerationTests HelpTests)
 if (WIN32)
     set(TEST_DLLS
             ${THIRD_PARTY_DLL_PATHS}
@@ -131,6 +150,9 @@ set_tests_properties(NavKitTests PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_
 
 add_test(NAME BulkGenerationTests COMMAND BulkGenerationTests)
 set_tests_properties(BulkGenerationTests PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+
+add_test(NAME HelpTests COMMAND HelpTests)
+add_test(NAME HelpTestsDarkMode COMMAND HelpTests --dark-mode)
 
 add_test(NAME GfxBuilderTests COMMAND GfxBuilderTests)
 set_tests_properties(GfxBuilderTests PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

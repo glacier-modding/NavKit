@@ -1,0 +1,106 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>View</title>
+</head>
+<body>
+<h1>View</h1>
+<p>Toggle these options to focus on the scene details you need. Data-specific options are most useful when the corresponding scene, Navp, AIRG, or GLB is loaded.</p>
+
+<h3><a name="orthographic-top-view">Orthographic Top View</a></h3>
+<p>Switches the camera to look straight down on the scene, or back.</p>
+<p>Centres the top view on the point the camera was looking at. Turning it off puts the camera back where it was.</p>
+
+<h3><a name="show-bounding-box">Show Bounding Box</a></h3>
+<p>Shows or hides the scene bounding box.</p>
+<p>Makes it easier to check scene bounds in the viewport.</p>
+
+<h3><a name="show-axes">Show Axes</a></h3>
+<p>Shows or hides the scene axes.</p>
+<p>Provides an orientation reference in the 3D viewport.</p>
+
+<h3><a name="show-navp">Show Navp</a></h3>
+<p>Shows or hides the loaded Navp mesh.</p>
+<p>Makes it easier to compare the navigation mesh with the scene.</p>
+
+<h3><a name="show-navp-indices">Show Navp Indices</a></h3>
+<p>Shows or hides Navp area indices.</p>
+<p>Displays area indices to identify areas during inspection and editing.</p>
+
+<h3><a name="show-kd-tree">Show KD Tree</a></h3>
+<p>Shows or hides the selected Navp area's KD tree.</p>
+<p>Reveals the selected area's spatial subdivisions.</p>
+
+<h3><a name="show-exclusion-boxes">Show Exclusion Boxes</a></h3>
+<p>Shows or hides Navp pathfinding exclusion boxes.</p>
+<p>Displays the pathfinding regions excluded by the Navp.</p>
+
+<h3><a name="show-planner-excluded-bridge-boxes">Show Planner Excluded Bridge Boxes</a></h3>
+<p>Shows or hides planner-excluded bridge boxes.</p>
+<p>Displays the bridge boxes associated with planner-excluded areas.</p>
+
+<h3><a name="show-seed-points">Show Seed Points</a></h3>
+<p>Shows or hides Navp pathfinding seed points.</p>
+<p>Displays the seed point locations used by pathfinding.</p>
+
+<h3><a name="z-render-offset">Z Render Offset</a></h3>
+<p>Offsets Navp rendering in the Z direction.</p>
+<p>Separates overlapping geometry in the viewport.</p>
+
+<h3><a name="show-recast-debug-info-navp">Show Recast Debug Info (Navp)</a></h3>
+<p>Shows or hides Recast debug visualization for Navp data.</p>
+<p>Displays intermediate geometry used by Recast for the Navp.</p>
+
+<h3><a name="show-airg">Show Airg</a></h3>
+<p>Shows or hides loaded AIRG data.</p>
+<p>Displays AIRG cells and waypoints for inspection.</p>
+
+<h3><a name="show-crmd">Show Crmd</a></h3>
+<p>Shows or hides the loaded CRMD crowd maps.</p>
+<p>Displays the CRMD map and cell layers, with flow arrows only on walkable cells. Settings &gt; Crmd Settings chooses which loaded CRMDs are shown.</p>
+
+<h3><a name="show-airg-indices">Show Airg Indices</a></h3>
+<p>Shows or hides AIRG cell and waypoint indices.</p>
+<p>Displays indices to identify AIRG elements during inspection and editing.</p>
+
+<h3><a name="show-grid">Show Grid</a></h3>
+<p>Shows or hides the generated grid overlay.</p>
+<p>Makes it easier to compare AIRG grid placement with the scene.</p>
+
+<h3><a name="show-recast-debug-info-airg">Show Recast Debug Info (Airg)</a></h3>
+<p>Shows or hides Recast debug visualization for AIRG data.</p>
+<p>Displays intermediate geometry used by Recast for AIRG data.</p>
+
+<h3><a name="airg-cell-none">Airg Cell: None</a></h3>
+<p>Disables AIRG cell coloring.</p>
+<p>Displays cells without a data-coloring overlay.</p>
+
+<h3><a name="airg-cell-area-bitmap">Airg Cell: Area Bitmap</a></h3>
+<p>Colors AIRG cells using area bitmap data.</p>
+<p>Reveals area classifications across the grid.</p>
+
+<h3><a name="airg-cell-vision-data">Airg Cell: Vision Data</a></h3>
+<p>Colors AIRG cells using vision data.</p>
+<p>Visualizes vision information stored for the grid.</p>
+
+<h3><a name="airg-cell-layer">Airg Cell: Layer</a></h3>
+<p>Colors AIRG cells by layer.</p>
+<p>Reveals how cells are distributed across layers.</p>
+
+<h3><a name="airg-cell-dead-end">Airg Cell: Dead End</a></h3>
+<p>Colors AIRG cells by their dead-end flag.</p>
+<p>Red marks cells flagged as dead ends, and green marks the others.</p>
+
+<h3><a name="show-glb">Show GLB</a></h3>
+<p>Shows or hides the loaded GLB scene mesh.</p>
+<p>Makes it easier to compare scene mesh geometry with navigation data.</p>
+
+<h3><a name="show-gfxf">Show GFXF</a></h3>
+<p>Shows or hides the loaded Gfxf map layer.</p>
+<p>Displays the SWF-backed map as a 2D viewport overlay.</p>
+
+<h3><a name="show-log">Show Log</a></h3>
+<p>Shows or hides the application log panel.</p>
+<p>Displays operation progress, warnings, and errors.</p>
+</body>
+</html>

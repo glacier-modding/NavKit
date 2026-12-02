@@ -1,0 +1,17 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Deploying and checking</title>
+</head>
+<body>
+<h1>Deploying and checking</h1>
+<p>When the queue is empty and the game files output directory is an SMF mod's content folder (...\Simple Mod Framework\Mods\&lt;mod&gt;\content), the tool deploys and checks the generated files. Pausing does not deploy; the files from every mission since the last deploy are deployed when the queue is finished.</p>
+<ul>
+<li>If the mod is not enabled in SMF, the tool enables it in Simple Mod Framework\config.json, as SMF's Mod Manager does: the mod's ID from its manifest.json is added last in the load order, with the options the manifest turns on by default.</li>
+<li>It closes HITMAN and runs SMF's Deploy.exe, which deploys every enabled mod (log: deploy.log in the run's work folder).</li>
+<li>With SMF v3, the mod is added last in the deployOrder of SMF v3's config.json, SMF v3 deploys every enabled mod, and any error in its Deploy.log fails the deployment. SMF v3 refuses to deploy to a game version it does not know yet.</li>
+<li>It reads the deployed RPKG files and checks that the game will load each generated file. A mission whose file was replaced, for example by a mod later in SMF's load order, fails. When two missions share a file, one of them is deployed, and the other gets a warning.</li>
+</ul>
+<p>The last line says how many missions were generated and checked. When the directory is not an SMF mod's content folder, the files are only written.</p>
+</body>
+</html>

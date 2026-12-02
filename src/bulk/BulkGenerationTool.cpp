@@ -4,9 +4,11 @@
 // deploys the mod and verifies the deployed files once the queue is finished.
 
 #include "../../include/NavKit/bulk/BulkGenerator.h"
+#include "../../include/NavKit/bulk/BulkToolMenu.h"
 #include "../../include/NavKit/bulk/LivePipeline.h"
 #include "../../include/NavKit/bulk/MissionList.h"
 #include "../../include/NavKit/NavKitConfig.h"
+#include "../../include/NavKit/module/HelpViewer.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
@@ -61,129 +63,10 @@ namespace {
     using NavKit::Bulk::MissionResult;
     using NavKit::Bulk::Phase;
     using NavKit::LivePipeline::LogLevel;
+    namespace BulkToolMenu = NavKit::BulkToolMenu;
 
     constexpr const char* settingsSection = "BulkGeneration";
     constexpr const char* toolTitle = "NavKit Bulk Generation Tool";
-
-    enum MenuId {
-        ID_MENU_HELP = wxID_HIGHEST + 1,
-        ID_MENU_ABOUT,
-        ID_MENU_NAVKIT_SETTINGS,
-        ID_MENU_BULK_TOOL_SETTINGS,
-        ID_MENU_OPEN_NAVKIT
-    };
-
-    constexpr const char* helpText =
-        "The NavKit Bulk Generation Tool generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of vanilla "
-        "missions, and can deploy them with Simple Mod Framework (SMF) and check the result.\n"
-        "\n"
-        "Before you start\n"
-        "  Set the HITMAN folder and Blender in Settings > NavKit Settings, and install ZHMModSDK with the Editor "
-        "mod. GFXF also needs Java, which FFDec runs on. While the queue runs, the tool launches and closes "
-        "HITMAN itself, so don't play the game or run a second copy of the tool at the same time.\n"
-        "\n"
-        "Game files output directory (Settings > Bulk Tool Settings)\n"
-        "  Generated files are written as <directory>\\<chunk>\\<mission>\\<hash>.<type>, under the official "
-        "resource hashes, which is the layout SMF expects in a mod's content folder. Before a mission starts, "
-        "its old folders are removed, and a mission that fails is left with none, so it keeps its official "
-        "files.\n"
-        "\n"
-        "Source files directory (Settings > Bulk Tool Settings)\n"
-        "  With Keep .nav.json, .glb, .gfx and .blend source files ticked, each mission's scene, geometry, map "
-        "and Blender file are saved to <directory>\\<mission>. The .gfx is the map before it is packed into the "
-        "GFXF, and is kept when the map is built. Building the .blend adds a second Blender run per mission; if "
-        "it fails, the other files are still kept, with Blender's log beside them. The directory "
-        "defaults to a navkit-source folder beside the game files output directory, and it cannot be inside it, "
-        "because SMF would pack these files.\n"
-        "\n"
-        "SMF v3 (Settings > Bulk Tool Settings)\n"
-        "  With Deploy with SMF v3 ticked, the files are for a Simple Mod Framework v3 mod, and SMF v3 deploys it. Set "
-        "the SMF v3 folder, which holds Simple Mod Framework.exe, and make the game files output directory a "
-        "content folder of a mod there (...\\Mods\\<mod>\\content) that the mod's manifest.json lists. The chunk "
-        "folders are then named after the game's partitions, as SMF v3 expects: <directory>\\sheep\\nightcall.\n"
-        "\n"
-        "File types\n"
-        "  Only the ticked types are written. NAVP and AIRG replace the scene's navigation mesh and AI reasoning "
-        "grid. CRMD builds a crowd map for each of the scene's crowds and writes it over the official crowd map "
-        "it matches. GFXF builds the mission's map from the scene and replaces the scene's own map "
-        "(<location>\\maps\\<scene>); a scene without one gets no GFXF. If rendering the map fails, the other "
-        "files are still built and the mission keeps its official map. Maps have the style of the official map "
-        "(which tones it uses, and what it shows), as in NavKit's GFXF Settings, Map Style. SCDA builds the scatter "
-        "data (such as "
-        "tall grass) of the NavKit scatter boxes that a deployed mod adds to the scene, with a .meta.json for SMF; "
-        "a scene without any gets none. The log names the m_ScatterData that a new box needs.\n"
-        "\n"
-        "Mission Selector and Queue\n"
-        "  The tool scans the game's RPKG files for every mission that uses a NAVP or AIRG, saves the list and "
-        "loads it when it opens; Scan RPKG files for missions scans again, for example after a game update. "
-        "Each mission is listed by its scene's IOI path. Select missions (Ctrl and Shift select several), then "
-        "press Add to Queue. Remove from Queue takes them out, and Move Up and Move Down change the order of "
-        "the selected queued missions. Select All and Deselect All act on the list you last clicked. "
-        "Double-clicking a mission adds it to the queue or takes it out.\n"
-        "\n"
-        "Start and Pause\n"
-        "  Start works through the queue in order. Each mission leaves the queue when it starts. For each mission "
-        "the tool:\n"
-        "  - sets auto_load_scene in HITMAN's Retail\\mods.ini to the mission, and puts your own setting back "
-        "afterwards;\n"
-        "  - launches HITMAN, checking once a second until the mission is running (the log says it is still "
-        "waiting every 5 seconds), and makes sure HITMAN loaded that mission and not another scene;\n"
-        "  - extracts the scene through the Editor mod and closes the game;\n"
-        "  - builds the GLB with Blender, then the selected file types, and saves them.\n"
-        "  If launching or extracting fails, the mission is tried once more in a new game, which waits 120 "
-        "seconds before asking for the scene. Pause stops after the mission in progress, and Start continues "
-        "the queue. Closing the window while a mission or a scan is running asks first, then stops the work: it "
-        "closes HITMAN, stops Blender and the tool's other processes and discards the files of the mission in "
-        "progress.\n"
-        "\n"
-        "Deploying and checking\n"
-        "  When the queue is empty and the game files output directory is an SMF mod's content folder "
-        "(...\\Simple Mod Framework\\Mods\\<mod>\\content), the tool deploys and checks the generated files. "
-        "Pausing does not deploy; the files from every mission since the last deploy are deployed when the "
-        "queue is finished.\n"
-        "  - If the mod is not enabled in SMF, the tool enables it in Simple Mod Framework\\config.json, as SMF's "
-        "Mod Manager does: the mod's ID from its manifest.json is added last in the load order, with the "
-        "options the manifest turns on by default.\n"
-        "  - It closes HITMAN and runs SMF's Deploy.exe, which deploys every enabled mod (log: deploy.log in the "
-        "run's work folder).\n"
-        "  - With SMF v3, the mod is added last in the deployOrder of SMF v3's config.json, SMF v3 deploys every "
-        "enabled "
-        "mod, and any error in its Deploy.log fails the deployment. SMF v3 refuses to deploy to a game version it "
-        "does not know yet.\n"
-        "  - It reads the deployed RPKG files and checks that the game will load each generated file. A mission "
-        "whose file was replaced, for example by a mod later in SMF's load order, fails. When two missions "
-        "share a file, one of them is deployed, and the other gets a warning.\n"
-        "  The last line says how many missions were generated and checked. When the directory is not an SMF "
-        "mod's content folder, the files are only written.\n"
-        "\n"
-        "Variant missions\n"
-        "  A variant such as an escalation also uses its base mission's NAVP, AIRG or crowd maps. Those files are "
-        "left to the base mission, and only the variant's own files are written.\n"
-        "\n"
-        "Log, warnings and work files\n"
-        "  Basic lists the operations for each mission and their results. Full adds everything NavKit normally "
-        "logs. Debug adds NavKit's debug messages and slows the run down. Warnings (orange) mean a mission was "
-        "written with something left out; errors (red) mean it failed. Each run works in "
-        "%TEMP%\\NavKitBulkGeneration\\run-<number>: a mission's work folder is deleted when it succeeds and "
-        "kept when it fails, and the log names it.\n"
-        "\n"
-        "Saved settings\n"
-        "  The output directories, file types, the Keep source files option and the log level are saved in "
-        "NavKitBulkGeneration.ini beside the tool, and the mission list in NavKitBulkGenerationMissions.json. "
-        "The HITMAN folder and Blender are NavKit's own settings.\n"
-        "\n"
-        "Menus\n"
-        "  File > Exit closes the tool. Settings > NavKit Settings changes the paths NavKit and this tool share, "
-        "and Settings > Bulk Tool Settings sets the output directories; both are available while the tool is "
-        "idle. Tools > Open NavKit starts NavKit. Help > Help Contents shows this guide, and Help > About shows "
-        "the version.\n"
-        "\n"
-        "Command line\n"
-        "  NavKitBulkGenerationTool.exe [--output <game files folder>] [--source-output <source files folder>] "
-        "[--queue <scene path or part of one>]... [--keep-scene-files] [--start] [--close-when-done]\n"
-        "  Missions are queued in the order of the --queue arguments: a whole scene path queues that scene, and "
-        "part of one queues every scene whose path contains it. --start starts the queue, and --close-when-done "
-        "closes the tool when it is finished.";
 
     /// A native text box keeps the scroll offset it had when it was narrower, hiding the start of the path. This runs
     /// after the pending layout, and leaves the caret alone while the user is editing.
@@ -323,7 +206,7 @@ namespace {
     public:
         explicit BulkGenerationFrame(Automation automation) :
             wxFrame(nullptr, wxID_ANY, toolTitle, wxDefaultPosition, wxSize(980, 920)),
-            automation(std::move(automation)) {
+            automation(std::move(automation)), helpViewer(this, HelpBooks::bulkGeneration) {
 #ifdef _WIN32
             // NavKit's icon, which NavKit.rc builds into the tool as resource 101 (IDI_NAVKIT), in every size it has.
             if (const wxIconBundle icons("#101", GetModuleHandleW(nullptr)); icons.GetIconCount() > 0) {
@@ -500,49 +383,16 @@ namespace {
         }
 
         void buildMenuBar() {
-            auto* bar = new wxMenuBar();
-            auto* file = new wxMenu();
-            file->Append(wxID_EXIT, "E&xit");
-            bar->Append(file, "&File");
-            auto* settings = new wxMenu();
-            settings->Append(ID_MENU_NAVKIT_SETTINGS, "&NavKit Settings");
-            settings->Append(ID_MENU_BULK_TOOL_SETTINGS, "&Bulk Tool Settings");
-            bar->Append(settings, "&Settings");
-            auto* tools = new wxMenu();
-            tools->Append(ID_MENU_OPEN_NAVKIT, "Open &NavKit");
-            bar->Append(tools, "&Tools");
-            auto* help = new wxMenu();
-            help->Append(ID_MENU_HELP, "&Help Contents");
-            help->AppendSeparator();
-            help->Append(ID_MENU_ABOUT, "&About NavKit Bulk Generation Tool");
-            bar->Append(help, "&Help");
-            SetMenuBar(bar);
+            SetMenuBar(BulkToolMenu::create());
 
-            Bind(wxEVT_MENU, [this](wxCommandEvent&) { showHelp(); }, ID_MENU_HELP);
-            Bind(wxEVT_MENU, [this](wxCommandEvent&) { showAbout(); }, ID_MENU_ABOUT);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { helpViewer.displayContents(); }, BulkToolMenu::ID_HELP_CONTENTS);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { showAbout(); }, BulkToolMenu::ID_ABOUT);
             Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
-            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openNavKitSettings(); }, ID_MENU_NAVKIT_SETTINGS);
-            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openBulkToolSettings(); }, ID_MENU_BULK_TOOL_SETTINGS);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openNavKitSettings(); }, BulkToolMenu::ID_NAVKIT_SETTINGS);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openBulkToolSettings(); }, BulkToolMenu::ID_BULK_TOOL_SETTINGS);
             Bind(
                 wxEVT_MENU, [this](wxCommandEvent&) { Menu::openSiblingApplication("NavKit.exe", this); },
-                ID_MENU_OPEN_NAVKIT);
-        }
-
-        void showHelp() {
-            wxDialog dialog(this, wxID_ANY, "NavKit Bulk Generation Tool Help", wxDefaultPosition, wxSize(760, 620),
-                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
-            auto* layout = new wxBoxSizer(wxVERTICAL);
-            layout->Add(new wxTextCtrl(&dialog, wxID_ANY, wxString::FromUTF8(helpText), wxDefaultPosition,
-                            wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY),
-                1, wxEXPAND | wxALL, 10);
-            auto* close = new wxButton(&dialog, wxID_OK, "Close");
-            layout->Add(close, 0, wxALIGN_RIGHT | wxRIGHT | wxBOTTOM, 10);
-            dialog.SetSizer(layout);
-            dialog.SetEscapeId(wxID_OK);
-            close->SetDefault();
-            close->SetFocus();
-            dialog.CentreOnParent();
-            dialog.ShowModal();
+                BulkToolMenu::ID_OPEN_NAVKIT);
         }
 
         void showAbout() {
@@ -805,8 +655,8 @@ namespace {
             startButton->Enable(!busy);
             scanButton->Enable(!busy);
             pauseButton->Enable(running && !pauseRequested && !closing);
-            GetMenuBar()->Enable(ID_MENU_NAVKIT_SETTINGS, !busy);
-            GetMenuBar()->Enable(ID_MENU_BULK_TOOL_SETTINGS, !busy);
+            GetMenuBar()->Enable(BulkToolMenu::ID_NAVKIT_SETTINGS, !busy);
+            GetMenuBar()->Enable(BulkToolMenu::ID_BULK_TOOL_SETTINGS, !busy);
         }
 
         void refreshQueueList() {
@@ -1463,6 +1313,7 @@ namespace {
         // ------------------------------------------------------------------------------------------------- state
 
         Automation automation;
+        HelpViewer helpViewer;
         bool automationApplied = false;
         wxString outputDirectory;
         wxString sourceDirectory;
