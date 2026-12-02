@@ -51,5 +51,10 @@
 <p>Builds the scatter data (SCDA) of the scene's NavKit scatter boxes, such as tall grass.</p>
 <p>Spreads each box's mesh over the GLB's ground inside it and writes &lt;hash&gt;.SCDA and &lt;hash&gt;.SCDA.meta.json to the output folder's scda folder. The log names the m_ScatterData that a new box needs. Settings &gt; Scda Settings chooses the boxes, the steepest ground and whether water is skipped.</p>
 <p><b>Requirement:</b> Load a scene with a NavKit scatter box (see docs/scatter-box) and the GLB, and set the output folder in NavKit Settings.</p>
+
+<h3><a name="build-voxls-from-scene-and-glb">Build Voxls from Scene and GLB</a></h3>
+<p>Builds a VOXL for each of the scene's voxel spaces (ZVoxelSpaceEntity), replacing earlier builds of the same one.</p>
+<p>Blocks the voxels inside each box that the GLB's triangles touch, then builds the octree of the free air, its clearances and the links between neighbouring cells. Use File &gt; Save Voxl to write it out. See <a href="voxl.htm">VOXL</a>.</p>
+<p><b>Requirement:</b> Load a scene extracted with an Editor that exports voxel spaces, and the GLB, and make sure no VOXL load, save, or build is in progress.</p>
 </body>
 </html>

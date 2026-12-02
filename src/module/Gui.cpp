@@ -1,5 +1,6 @@
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Voxl.h"
 #include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/InputHandler.h"
@@ -67,6 +68,13 @@ void Gui::drawGui() {
             const std::string loadedCrmdText =
                 "Loaded Crmds: " + std::to_string(crowdMapCount) + ", shown: " + std::to_string(shownCount);
             imguiDrawText(10, resourceTextY, IMGUI_ALIGN_LEFT, loadedCrmdText.c_str(), imguiRGBA(255, 255, 255, 128));
+            resourceTextY -= 20;
+        }
+        const Voxl& voxl = Voxl::getInstance();
+        if (const size_t voxlCount = voxl.voxelSpaceCount(); voxlCount > 0) {
+            const std::string loadedVoxlText =
+                "Loaded Voxls: " + std::to_string(voxlCount) + (voxl.showVoxl ? "" : " (hidden)");
+            imguiDrawText(10, resourceTextY, IMGUI_ALIGN_LEFT, loadedVoxlText.c_str(), imguiRGBA(255, 255, 255, 128));
             resourceTextY -= 20;
         }
         const Gfxf& gfxf = Gfxf::getInstance();

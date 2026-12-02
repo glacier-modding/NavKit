@@ -10,6 +10,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Airg Settings"><param name="Local" value="settings.htm#airg-settings"></object>
 <li><object type="text/sitemap"><param name="Name" value="Arrow orientation"><param name="Local" value="crmd.htm#arrow-orientation"></object>
 <li><object type="text/sitemap"><param name="Name" value="Blue cells"><param name="Local" value="crmd.htm#blue-cells"></object>
+<li><object type="text/sitemap"><param name="Name" value="Box"><param name="Local" value="voxl.htm#voxl-box"></object>
 <li><object type="text/sitemap"><param name="Name" value="Build"><param name="Local" value="build.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Build Airg from Navp and GLB"><param name="Local" value="build.htm#build-airg-from-navp-and-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Build All Crmds from Scene, Navp and GLB"><param name="Local" value="build.htm#build-all-crmds-from-scene-navp-and-glb"></object>
@@ -20,6 +21,8 @@
 <li><object type="text/sitemap"><param name="Name" value="Build GLB from Scene"><param name="Local" value="build.htm#build-glb-from-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="Build Navp from GLB and Scene"><param name="Local" value="build.htm#build-navp-from-glb-and-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="Build SCDAs from Scene and GLB"><param name="Local" value="build.htm#build-scdas-from-scene-and-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Build Voxls from Scene and GLB"><param name="Local" value="build.htm#build-voxls-from-scene-and-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Building"><param name="Local" value="voxl.htm#voxl-building"></object>
 <li><object type="text/sitemap"><param name="Name" value="Connect Airg Waypoint Mode"><param name="Local" value="edit.htm#connect-airg-waypoint-mode"></object>
 <li><object type="text/sitemap"><param name="Name" value="CRMD"><param name="Local" value="crmd.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Crmd Settings"><param name="Local" value="settings.htm#crmd-settings"></object>
@@ -31,6 +34,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game"><param name="Local" value="extract.htm#extract-scene-from-game"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game and build GLB"><param name="Local" value="extract.htm#extract-scene-from-game-and-build-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene, build navp and airg"><param name="Local" value="extract.htm#extract-scene-build-navp-and-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Faces"><param name="Local" value="voxl.htm#voxl-faces"></object>
 <li><object type="text/sitemap"><param name="Name" value="File"><param name="Local" value="file.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Flow arrows"><param name="Local" value="crmd.htm#flow-arrows"></object>
 <li><object type="text/sitemap"><param name="Name" value="General"><param name="Local" value="general.htm"></object>
@@ -40,6 +44,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Help"><param name="Local" value="help.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Help Contents"><param name="Local" value="help.htm#help-contents"></object>
 <li><object type="text/sitemap"><param name="Name" value="NavKit Settings"><param name="Local" value="settings.htm#navkit-settings"></object>
+<li><object type="text/sitemap"><param name="Name" value="Neighbour links"><param name="Local" value="voxl.htm#voxl-links"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Airg"><param name="Local" value="file.htm#new-airg"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Crmd"><param name="Local" value="file.htm#new-crmd"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Gfxf"><param name="Local" value="file.htm#new-gfxf"></object>
@@ -47,6 +52,7 @@
 <li><object type="text/sitemap"><param name="Name" value="New Project"><param name="Local" value="file.htm#new-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Scene"><param name="Local" value="file.htm#new-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Scene Mesh"><param name="Local" value="file.htm#new-scene-mesh"></object>
+<li><object type="text/sitemap"><param name="Name" value="New Voxl"><param name="Local" value="file.htm#new-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg"><param name="Local" value="file.htm#open-airg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg from Rpkg"><param name="Local" value="file.htm#open-airg-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Bulk Generation Tool"><param name="Local" value="tools.htm#open-bulk-generation-tool"></object>
@@ -60,8 +66,11 @@
 <li><object type="text/sitemap"><param name="Name" value="Open Navp from Rpkg"><param name="Local" value="file.htm#open-navp-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Project"><param name="Local" value="file.htm#open-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Scene"><param name="Local" value="file.htm#open-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Voxl"><param name="Local" value="file.htm#open-voxl"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Voxl from Rpkg"><param name="Local" value="file.htm#open-voxl-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Orthographic Top View"><param name="Local" value="view.htm#orthographic-top-view"></object>
 <li><object type="text/sitemap"><param name="Name" value="Planner Excluded Area"><param name="Local" value="edit.htm#planner-excluded-area"></object>
+<li><object type="text/sitemap"><param name="Name" value="Projects"><param name="Local" value="voxl.htm#voxl-projects"></object>
 <li><object type="text/sitemap"><param name="Name" value="Purple and other inset squares"><param name="Local" value="crmd.htm#purple-and-other-inset-squares"></object>
 <li><object type="text/sitemap"><param name="Name" value="Recast Settings"><param name="Local" value="settings.htm#recast-settings"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Airg"><param name="Local" value="file.htm#save-airg"></object>
@@ -74,6 +83,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Save Project"><param name="Local" value="file.htm#save-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Project As"><param name="Local" value="file.htm#save-project-as"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Scene"><param name="Local" value="file.htm#save-scene"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Voxl"><param name="Local" value="file.htm#save-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Scda Settings"><param name="Local" value="settings.htm#scda-settings"></object>
 <li><object type="text/sitemap"><param name="Name" value="Scene Mesh Settings"><param name="Local" value="settings.htm#scene-mesh-settings"></object>
 <li><object type="text/sitemap"><param name="Name" value="Scene Settings"><param name="Local" value="settings.htm#scene-settings"></object>
@@ -95,9 +105,12 @@
 <li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Airg)"><param name="Local" value="view.htm#show-recast-debug-info-airg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Navp)"><param name="Local" value="view.htm#show-recast-debug-info-navp"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Seed Points"><param name="Local" value="view.htm#show-seed-points"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Voxl"><param name="Local" value="view.htm#show-voxl"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Voxl Neighbour Links"><param name="Local" value="view.htm#show-voxl-neighbour-links"></object>
 <li><object type="text/sitemap"><param name="Name" value="Stairs Area"><param name="Local" value="edit.htm#stairs-area"></object>
 <li><object type="text/sitemap"><param name="Name" value="Tools"><param name="Local" value="tools.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="View"><param name="Local" value="view.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="VOXL"><param name="Local" value="voxl.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Z Render Offset"><param name="Local" value="view.htm#z-render-offset"></object>
 </ul>
 </body>

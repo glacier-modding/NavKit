@@ -932,6 +932,49 @@ Json::Scatters::Scatters(simdjson::ondemand::array scattersJson) {
     }
 }
 
+void Json::VoxelSpace::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    readObject(json, "transform", transform);
+    readObject(json, "globalSize", globalSize);
+    if (std::string_view value; json["voxelData"].get_string().get(value) == simdjson::SUCCESS) {
+        voxelData = value;
+    }
+    if (double value; json["voxelSize"].get_double().get(value) == simdjson::SUCCESS) {
+        voxelSize = static_cast<float>(value);
+    }
+    if (simdjson::ondemand::object cellSize; json["svoCellSize"].get_object().get(cellSize) == simdjson::SUCCESS) {
+        if (double value; cellSize["x"].get_double().get(value) == simdjson::SUCCESS) {
+            svoCellSizeX = static_cast<float>(value);
+        }
+        if (double value; cellSize["y"].get_double().get(value) == simdjson::SUCCESS) {
+            svoCellSizeY = static_cast<float>(value);
+        }
+    }
+}
+
+void Json::VoxelSpace::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    transform.writeJson(f);
+    f << R"(,"globalSize":{"x":)" << globalSize.x << R"(,"y":)" << globalSize.y << R"(,"z":)" << globalSize.z
+      << R"(},"voxelData":")" << escaped(voxelData) << R"(")";
+    if (voxelSize) {
+        f << R"(,"voxelSize":)" << *voxelSize;
+    }
+    if (svoCellSizeX && svoCellSizeY) {
+        f << R"(,"svoCellSize":{"x":)" << *svoCellSizeX << R"(,"y":)" << *svoCellSizeY << "}";
+    }
+    f << "}";
+}
+
+Json::VoxelSpaces::VoxelSpaces(simdjson::ondemand::array voxelSpacesJson) {
+    for (auto voxelSpaceJsonResult : voxelSpacesJson) {
+        VoxelSpace voxelSpace;
+        voxelSpace.readJson(voxelSpaceJsonResult.get_object().value());
+        voxelSpaces.push_back(voxelSpace);
+    }
+}
+
 void Json::CrowdTeleport::readJson(simdjson::ondemand::object json) {
     CrowdEntityIdentity::readJson(json);
     exitZone = readNullableObject<Entity>(json, "exitZone");

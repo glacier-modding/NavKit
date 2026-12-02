@@ -6,6 +6,8 @@
 #include "../include/NavKit/model/Json.h"
 #include "../include/NavKit/model/ReasoningGrid.h"
 #include "../include/NavKit/model/VisionData.h"
+#include "../include/NavKit/model/VoxelSpace.h"
+#include "../include/NavKit/module/Voxl.h"
 #include "../include/NavKit/module/Airg.h"
 #include "../include/NavKit/module/Crmd.h"
 #include "../include/NavKit/module/Grid.h"
@@ -52,8 +54,10 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <vector>
+#include <glm/gtc/matrix_transform.hpp>
 
 namespace {
     void check(const bool condition, const std::string_view message) {
@@ -2254,6 +2258,87 @@ namespace {
         std::filesystem::remove_all(directory);
     }
 
+    void testProjectVoxlSourcesRoundTrip() {
+        const std::filesystem::path directory = makeProjectTestDirectory();
+        ProjectFile project;
+        project.voxls = {{FileSource::disk((directory / "built.VOXL").string()), {}, "3e1d1b3a8c2f0011"},
+            {FileSource::rpkg("00C30495ACD7992A"), "00C30495ACD7992A", {}},
+            {FileSource::disk((directory / "00C30495ACD7992A.VOXL").string()), "00C30495ACD7992A", {}},
+            {FileSource::generated(), {}, "0011"}};
+        const std::string json = Project::toJson(project, directory);
+        check(json.find(R"("voxls":[{"source":"disk","path":"built.VOXL","entity":"3e1d1b3a8c2f0011"})") !=
+                std::string::npos,
+            "A built Voxl is stored with the voxel space it was built for");
+        check(json.find(R"({"source":"rpkg","hash":"00C30495ACD7992A"})") != std::string::npos,
+            "An rpkg Voxl's resource hash is its source's hash");
+        const ProjectFile loaded = Project::fromJson(json, directory);
+        check(loaded.voxls.size() == 4, "All Voxl sources round trip");
+        check(loaded.voxls[0] ==
+                VoxlSource{
+                    FileSource::disk((directory / "built.VOXL").lexically_normal().string()), {}, "3e1d1b3a8c2f0011"},
+            "A disk Voxl and its voxel space round trip");
+        check(loaded.voxls[1] == project.voxls[1], "An rpkg Voxl round trips with its resource hash");
+        check(loaded.voxls[2].resourceHash == "00C30495ACD7992A", "A saved game Voxl keeps its resource hash");
+        check(loaded.voxls[3] == project.voxls[3], "A generated Voxl round trips");
+        check(Project::fromJson(Project::toJson(ProjectFile{}, directory), directory).voxls.empty(),
+            "A project without Voxls has none");
+        std::filesystem::remove_all(directory);
+    }
+
+    void testProjectSavesAndReopensVoxls() {
+        const std::filesystem::path directory = makeProjectTestDirectory();
+        Project& project = Project::getInstance();
+        project.newProject();
+        Voxl& voxl = Voxl::getInstance();
+        Json::VoxelSpace voxelSpace;
+        voxelSpace.id = "3e1d1b3a8c2f0011";
+        voxelSpace.name = "VoxelSpace";
+        voxelSpace.transform.x = {1, 0, 0};
+        voxelSpace.transform.y = {0, 1, 0};
+        voxelSpace.transform.z = {0, 0, 1};
+        voxelSpace.globalSize = {8, 4, 4};
+        const std::vector<std::array<glm::vec3, 3>> floor = {
+            {glm::vec3(-10, -10, -1.75f), glm::vec3(10, -10, -1.75f), glm::vec3(10, 10, -1.75f)},
+            {glm::vec3(-10, -10, -1.75f), glm::vec3(10, 10, -1.75f), glm::vec3(-10, 10, -1.75f)}};
+        voxl.buildForVoxelSpace(voxelSpace, floor);
+        check(voxl.voxelSpaceCount() == 1, "A Voxl is built for the voxel space");
+        const ProjectFile built = Project::captureCurrentProject();
+        check(built.voxls.size() == 1 && built.voxls[0].file == FileSource::generated() &&
+                built.voxls[0].entityId == voxelSpace.id,
+            "A built Voxl is captured as generated, with its voxel space");
+
+        const std::string voxlPath = (directory / "VoxelSpace.VOXL").string();
+        voxl.saveVoxl(voxlPath, 0);
+        voxl.setVoxelSpaceSource(0, FileSource::disk(voxlPath));
+        const std::optional<VoxelSpace::Summary> summary = voxl.summary();
+        const std::string projectPath = (directory / "Voxl.nvproj.json").string();
+        check(project.saveProject(projectPath), "A project with a Voxl saves");
+
+        project.newProject();
+        check(voxl.voxelSpaceCount() == 0, "New Project clears the Voxls");
+        check(project.openProject(projectPath), "A project with a Voxl opens");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (project.isBusy() && std::chrono::steady_clock::now() < deadline) {
+            project.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(!project.isBusy(), "Opening the project finishes loading the Voxl");
+        const std::vector<VoxlSource> sources = voxl.voxelSpaceSources();
+        check(sources.size() == 1 &&
+                sources[0].file == FileSource::disk(std::filesystem::u8path(voxlPath).lexically_normal().string()) &&
+                sources[0].entityId == voxelSpace.id,
+            "The Voxl reopens from its file, still belonging to its voxel space");
+        const std::optional<VoxelSpace::Summary> reopened = voxl.summary();
+        check(summary && reopened && reopened->leaves == summary->leaves && reopened->nodes == summary->nodes,
+            "The reopened Voxl is the one that was saved");
+
+        project.newProject();
+        if (voxl.backgroundWorker) {
+            voxl.backgroundWorker.reset();
+        }
+        std::filesystem::remove_all(directory);
+    }
+
     void testProjectSettingsApplyAndReset() {
         ProjectSettings& projectSettings = ProjectSettings::getInstance();
         projectSettings.replaceValues({{"Crmd", {{"snapHeightsToGlb", "false"}}}, {"Airg", {{"spacing", "1.5"}}},
@@ -2598,6 +2683,287 @@ namespace {
             "same-polygon waypoints connect without a cost budget");
     }
 
+    // The leaves that each leaf of a VOXL lists as its neighbours, in order.
+    std::vector<std::vector<uint32_t>> voxlNeighbourLeaves(const VoxelSpace::Data& data) {
+        std::vector<std::vector<uint32_t>> lists(data.leaves.size());
+        for (size_t i = 0; i < data.leaves.size(); ++i) {
+            const VoxelSpace::Leaf& leaf = data.leaves[i];
+            for (uint32_t n = 0; n < leaf.neighbourCount; ++n) {
+                const std::optional<uint32_t> other = data.neighbourLeaf(static_cast<size_t>(leaf.firstNeighbour) + n);
+                check(other.has_value(), "every VOXL neighbour should be a leaf");
+                lists[i].push_back(*other);
+            }
+        }
+        return lists;
+    }
+
+    bool voxlLeavesTouch(const VoxelSpace::Leaf& a, const VoxelSpace::Leaf& b) {
+        const std::array<int, 3> lowerA = {a.x, a.y, a.z};
+        const std::array<int, 3> lowerB = {b.x, b.y, b.z};
+        int overlapping = 0;
+        int touching = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            const int lower = std::max(lowerA[axis], lowerB[axis]);
+            const int upper =
+                std::min(lowerA[axis] + static_cast<int>(a.size()), lowerB[axis] + static_cast<int>(b.size()));
+            if (upper > lower) {
+                ++overlapping;
+            } else if (upper == lower) {
+                ++touching;
+            } else {
+                return false;
+            }
+        }
+        return overlapping == 2 && touching == 1;
+    }
+
+    // A floor, a pillar standing on it and a closed box, in a grid that is not a power of two.
+    VoxelSpace::Grid syntheticVoxelGrid() {
+        VoxelSpace::Grid grid(glm::uvec3(20, 12, 6));
+        for (uint32_t y = 0; y < 12; ++y) {
+            for (uint32_t x = 0; x < 20; ++x) {
+                grid.setBlocked(x, y, 0);
+            }
+        }
+        for (uint32_t z = 1; z < 6; ++z) {
+            grid.setBlocked(5, 5, z);
+            grid.setBlocked(6, 5, z);
+        }
+        for (uint32_t z = 1; z <= 3; ++z) {
+            for (uint32_t y = 7; y <= 9; ++y) {
+                for (uint32_t x = 13; x <= 15; ++x) {
+                    if (x == 14 && y == 8 && z == 2) {
+                        continue;
+                    }
+                    grid.setBlocked(x, y, z);
+                }
+            }
+        }
+        return grid;
+    }
+
+    void testVoxlBuildFromSyntheticGrid() {
+        const VoxelSpace::Grid grid = syntheticVoxelGrid();
+        const VoxelSpace::Data data = VoxelSpace::build(grid);
+        VoxelSpace::validate(data);
+        const VoxelSpace::Summary summary = VoxelSpace::summarize(data);
+        check(summary.rootSize == 32, "a 20 x 12 x 6 voxel space should have a root of 32 voxels");
+        check(
+            summary.freeVoxels == grid.cells.size() - grid.blockedCount(), "the leaves should cover every free voxel");
+        check(VoxelSpace::gridFromData(data, grid.size).cells == grid.cells,
+            "the blocked voxels should be those that no leaf covers");
+        check(data.nodes[0] == 1, "the root's children should follow it");
+
+        const std::vector<std::vector<uint32_t>> neighbours = voxlNeighbourLeaves(data);
+        size_t links = 0;
+        for (size_t i = 0; i < neighbours.size(); ++i) {
+            for (const uint32_t other : neighbours[i]) {
+                check(voxlLeavesTouch(data.leaves[i], data.leaves[other]), "VOXL neighbours should share a face");
+                check(std::ranges::count(neighbours[other], static_cast<uint32_t>(i)) == 1,
+                    "VOXL neighbours should list each other once");
+                ++links;
+            }
+        }
+        check(links == data.neighbourCount && data.neighbourClearance.size() == links,
+            "every neighbour should have a clearance");
+        std::vector<VoxelSpace::Leaf> byList = data.leaves;
+        std::ranges::sort(byList, {},
+            [](const VoxelSpace::Leaf& leaf) { return std::pair(leaf.firstNeighbour, leaf.neighbourCount); });
+        uint32_t listEnd = 0;
+        for (const VoxelSpace::Leaf& leaf : byList) {
+            check(leaf.firstNeighbour == listEnd, "each leaf's neighbours should follow the last's");
+            listEnd += leaf.neighbourCount;
+        }
+
+        // The air inside the closed box touches nothing else.
+        const auto inside = std::ranges::find_if(
+            data.leaves, [](const VoxelSpace::Leaf& leaf) { return leaf.x == 14 && leaf.y == 8 && leaf.z == 2; });
+        check(inside != data.leaves.end() && inside->size() == 1 && inside->neighbourCount == 0,
+            "the air inside a closed box should be a leaf with no neighbours");
+        check(inside->clearanceVoxels == 1, "air with blocked voxels beside it should have a clearance of one voxel");
+        for (const VoxelSpace::Leaf& leaf : data.leaves) {
+            check(leaf.clearanceVoxels >= 1 && leaf.clearanceDir != VoxelSpace::noDirection,
+                "every leaf should have a clearance and a direction");
+            if (leaf.z == 1 && leaf.size() == 1 && !(leaf.x >= 11 && leaf.x <= 17 && leaf.y >= 5 && leaf.y <= 11) &&
+                !(leaf.x >= 3 && leaf.x <= 8 && leaf.y >= 3 && leaf.y <= 7)) {
+                check(glm::dot(VoxelSpace::decodeDirection(leaf.clearanceDir), glm::vec3(0, 0, 1)) > 0.9f,
+                    "air just above the floor should point up, away from it");
+            }
+        }
+
+        const std::vector<uint8_t> bytes = VoxelSpace::write(data);
+        check(VoxelSpace::read(bytes) == data, "a VOXL should read back as it was written");
+        check(VoxelSpace::write(VoxelSpace::read(bytes)) == bytes, "a VOXL should write back byte for byte");
+    }
+
+    void testVoxlEmptyAndFullGrids() {
+        const VoxelSpace::Grid open(glm::uvec3(8, 8, 8));
+        const VoxelSpace::Data openData = VoxelSpace::build(open);
+        check(openData.nodes.size() == 1 && openData.leaves.size() == 1 && openData.leaves[0].cellSizePow2 == 3,
+            "a cube of free air should be one leaf");
+        check(openData.leaves[0].clearanceVoxels == 255, "air with nothing blocked should have the most clearance");
+        VoxelSpace::validate(openData);
+        VoxelSpace::Grid full(glm::uvec3(3, 3, 3));
+        std::ranges::fill(full.cells, uint8_t{1});
+        const VoxelSpace::Data fullData = VoxelSpace::build(full);
+        check(fullData.nodes == std::vector<uint32_t>{VoxelSpace::blockedFlag} && fullData.leaves.empty(),
+            "a voxel space with no free air should be one blocked node");
+        check(VoxelSpace::read(VoxelSpace::write(fullData)) == fullData, "an empty VOXL should round trip");
+        bool rejected = false;
+        try {
+            static_cast<void>(VoxelSpace::read(std::vector<uint8_t>{'B', 'I', 'N', '1'}));
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        check(rejected, "a truncated VOXL should be rejected");
+    }
+
+    void testVoxlVoxelize() {
+        VoxelSpace::Grid grid(glm::uvec3(10, 10, 10));
+        // A floor through the middle of the third layer of voxels, and a wall across x = 7.2.
+        const std::vector<std::array<glm::vec3, 3>> triangles = {
+            {glm::vec3(-5, -5, 2.5f), glm::vec3(15, -5, 2.5f), glm::vec3(15, 15, 2.5f)},
+            {glm::vec3(-5, -5, 2.5f), glm::vec3(15, 15, 2.5f), glm::vec3(-5, 15, 2.5f)},
+            {glm::vec3(7.2f, 0.5f, 3.5f), glm::vec3(7.2f, 9.5f, 3.5f), glm::vec3(7.2f, 0.5f, 9.5f)},
+        };
+        VoxelSpace::voxelize(grid, triangles);
+        check(grid.blocked(0, 0, 2) && grid.blocked(9, 9, 2) && !grid.blocked(4, 4, 1) && !grid.blocked(4, 4, 3),
+            "a floor should block one layer of voxels");
+        check(grid.blocked(7, 1, 4) && !grid.blocked(6, 1, 4) && !grid.blocked(8, 1, 4),
+            "a wall should block the voxels it passes through");
+        check(!grid.blocked(7, 8, 8), "a triangle should not block voxels outside it");
+    }
+
+    void testVoxlDirectionsAndPlacement() {
+        check(VoxelSpace::encodeDirection(glm::vec3(0, 0, 1)) == 0x8080, "up should encode to the octahedron's centre");
+        check(VoxelSpace::encodeDirection(glm::vec3(0, 1, 0)) == 0xff80, "+y should encode as in the game's VOXL");
+        check(VoxelSpace::encodeDirection(glm::vec3(1, 0, 0)) == 0x80ff, "+x should encode as in the game's VOXL");
+        check(VoxelSpace::encodeDirection(glm::vec3(0, -1, 0)) == 0x0080, "-y should encode as in the game's VOXL");
+        check(
+            VoxelSpace::encodeDirection(glm::vec3(0)) == VoxelSpace::noDirection, "no direction should encode as none");
+        for (const glm::vec3& direction : {glm::vec3(1, 2, 3), glm::vec3(-1, 0.5f, -2), glm::vec3(0, 0, -1)}) {
+            check(glm::dot(VoxelSpace::decodeDirection(VoxelSpace::encodeDirection(direction)),
+                      glm::normalize(direction)) > 0.99f,
+                "a direction should decode to about what was encoded");
+        }
+
+        // The size of the game's opulent voxel space: a 75 x 57.5 x 15 m box of 0.5 m voxels.
+        VoxelSpace::Placement placement;
+        placement.objectToWorld = glm::translate(glm::mat4(1.0f), glm::vec3(-3.5f, -6.0f, 5.8f));
+        placement.globalSize = glm::vec3(75.0f, 57.5f, 15.0f);
+        check(placement.gridSize() == glm::uvec3(150, 115, 30), "the box should be 150 x 115 x 30 voxels");
+        const glm::vec3 corner = glm::vec3(placement.voxelToWorld() * glm::vec4(0, 0, 0, 1));
+        const glm::vec3 farCorner = glm::vec3(placement.voxelToWorld() * glm::vec4(150, 115, 30, 1));
+        check(glm::length(corner - glm::vec3(-41.0f, -34.75f, -1.7f)) < 1e-3f &&
+                glm::length(farCorner - glm::vec3(34.0f, 22.75f, 13.3f)) < 1e-3f,
+            "voxel coordinates should start at the box's lowest corner");
+        const std::vector<std::array<glm::vec3, 3>> triangles = {
+            {corner, corner + glm::vec3(1, 0, 0), corner + glm::vec3(0, 1, 0)},
+            {glm::vec3(500), glm::vec3(501), glm::vec3(502, 500, 500)}};
+        const std::vector<std::array<glm::vec3, 3>> inside = VoxelSpace::trianglesInVoxels(triangles, placement);
+        check(inside.size() == 1 && glm::length(inside[0][1] - glm::vec3(2, 0, 0)) < 1e-3f,
+            "triangles should move into voxel coordinates, without those far from the box");
+    }
+
+    void testVoxelSpacesLoadAndSave() {
+        Scene& scene = Scene::getInstance();
+        const std::vector<Json::VoxelSpace> original = scene.voxelSpaces;
+        const auto load = [&scene](const std::string& field) {
+            const std::string json =
+                R"({"gates":[],"rooms":[],"aiAreaWorld":[],"aiArea":[],"volumeBoxes":[],"volumeSpheres":[])" + field +
+                "}";
+            const simdjson::padded_string input(json);
+            simdjson::ondemand::parser parser;
+            auto document = parser.iterate(input);
+            const size_t errorsBefore = scene.getLoadErrors().size();
+            scene.loadRoomsAndVolumes([] {}, document);
+            return scene.getLoadErrors().size() - errorsBefore;
+        };
+        const std::string drones =
+            R"({"id":"3e1d1b3a8c2f0011","name":"VoxelSpace","tblu":"00ABCDEF",)"
+            R"("transform":{"x":{"x":1,"y":0,"z":0},"y":{"x":0,"y":1,"z":0},"z":{"x":0,"y":0,"z":1},)"
+            R"("t":{"x":-3.5,"y":-6,"z":5.8}},"globalSize":{"x":75,"y":57.5,"z":15},)"
+            R"("voxelData":"00C30495ACD7992A","voxelSize":0.5,"svoCellSize":{"x":4,"y":2}})";
+        check(load(R"(,"voxelSpaces":[)" + drones + "]") == 0 && scene.voxelSpaces.size() == 1,
+            "a scene with voxel spaces should load without errors");
+        const Json::VoxelSpace& voxelSpace = scene.voxelSpaces[0];
+        check(voxelSpace.name == "VoxelSpace" && voxelSpace.voxelData == "00C30495ACD7992A" &&
+                voxelSpace.globalSize.y == 57.5f && voxelSpace.transform.t.z == 5.8f && voxelSpace.voxelSize == 0.5f &&
+                voxelSpace.svoCellSizeX == 4.0f && voxelSpace.svoCellSizeY == 2.0f,
+            "a voxel space's box, VOXL and bake options should be read");
+        check(Voxl::findVoxelSpace(scene.voxelSpaces, "00c30495acd7992a", {}) == &scene.voxelSpaces[0] &&
+                Voxl::placementOf(voxelSpace).gridSize() == glm::uvec3(150, 115, 30),
+            "a VOXL should be placed in the voxel space that uses it");
+        std::ostringstream written;
+        voxelSpace.writeJson(written);
+        check(load(R"(,"voxelSpaces":[)" + written.str() + "]") == 0 && scene.voxelSpaces.size() == 1 &&
+                scene.voxelSpaces[0].id == "3e1d1b3a8c2f0011" && scene.voxelSpaces[0].globalSize.x == 75.0f &&
+                scene.voxelSpaces[0].voxelSize == 0.5f && scene.voxelSpaces[0].svoCellSizeY == 2.0f,
+            "a voxel space should round trip through the scene file");
+        check(load(R"(,"voxelSpaces":[{"id":"01","name":"Old","transform":{"x":{"x":1,"y":0,"z":0},)"
+                   R"("y":{"x":0,"y":1,"z":0},"z":{"x":0,"y":0,"z":1},"t":{"x":0,"y":0,"z":0}},)"
+                   R"("globalSize":{"x":4,"y":4,"z":4},"voxelData":""}])") == 0 &&
+                !scene.voxelSpaces[0].voxelSize && Voxl::placementOf(scene.voxelSpaces[0]).voxelSize == 0.5f,
+            "a voxel space without bake options should use 0.5 m voxels");
+        check(load("") == 0 && scene.voxelSpaces.empty(), "a scene without voxel spaces should still load");
+        scene.voxelSpaces = original;
+    }
+
+    // The game's only VOXL, opulent's scene_greentini_underground.voxelspace.
+    const std::filesystem::path gameVoxl = "tests/resources/00C30495ACD7992A.VOXL";
+
+    void testVoxlGameFileRoundTrip() {
+        std::ifstream stream(gameVoxl, std::ios::binary);
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+        const VoxelSpace::Data data = VoxelSpace::read(bytes);
+        VoxelSpace::validate(data);
+        const VoxelSpace::Summary summary = VoxelSpace::summarize(data);
+        check(summary.nodes == 155537 && summary.leaves == 68786, "the game's VOXL should have its nodes and leaves");
+        check(summary.rootSize == 256 && summary.extent == glm::uvec3(150, 115, 30),
+            "the game's VOXL should span its 150 x 115 x 30 voxel box");
+        check(VoxelSpace::write(data) == bytes, "the game's VOXL should write back byte for byte");
+        const std::vector<std::vector<uint32_t>> neighbours = voxlNeighbourLeaves(data);
+        for (size_t i = 0; i < data.leaves.size(); ++i) {
+            for (const uint32_t other : neighbours[i]) {
+                check(voxlLeavesTouch(data.leaves[i], data.leaves[other]), "the game's VOXL neighbours share a face");
+            }
+        }
+    }
+
+    void testVoxlBuildMatchesGameOctree() {
+        const VoxelSpace::Data game = VoxelSpace::readFile(gameVoxl);
+        const VoxelSpace::Data built = VoxelSpace::build(VoxelSpace::gridFromData(game, glm::uvec3(150, 115, 30)));
+        // The game's grid runs past the top of the box, so it split two cubes there for air outside the box that the
+        // VOXL doesn't keep, giving them eight blocked children each. The leaves and neighbours are the same.
+        size_t allBlockedSplits = 0;
+        for (const uint32_t node : game.nodes) {
+            if ((node & (VoxelSpace::leafFlag | VoxelSpace::blockedFlag)) == 0 &&
+                std::all_of(game.nodes.begin() + node, game.nodes.begin() + node + 8,
+                    [](const uint32_t child) { return (child & VoxelSpace::blockedFlag) != 0; })) {
+                ++allBlockedSplits;
+            }
+        }
+        check(allBlockedSplits == 2 && built.nodes.size() + 8 * allBlockedSplits == game.nodes.size(),
+            "a VOXL built from the game's voxels should have the game's octree but for cubes with no air in the box");
+        check(built.leaves.size() == game.leaves.size() && built.neighbourBitWidth == game.neighbourBitWidth &&
+                built.neighbourCount == game.neighbourCount,
+            "a VOXL built from the game's voxels should have the game's leaves and neighbours");
+        check(voxlNeighbourLeaves(built) == voxlNeighbourLeaves(game),
+            "a VOXL built from the game's voxels should list the game's neighbours in the game's order");
+        size_t sameClearance = 0;
+        for (size_t i = 0; i < game.leaves.size(); ++i) {
+            const VoxelSpace::Leaf& a = built.leaves[i];
+            const VoxelSpace::Leaf& b = game.leaves[i];
+            check(a.x == b.x && a.y == b.y && a.z == b.z && a.cellSizePow2 == b.cellSizePow2 &&
+                    a.neighbourCount == b.neighbourCount && a.firstNeighbour == b.firstNeighbour,
+                "a built leaf should match the game's");
+            sameClearance += a.clearanceVoxels == b.clearanceVoxels ? 1 : 0;
+        }
+        std::cout << "  built clearances matching the game's: " << sameClearance << " of " << game.leaves.size()
+                  << std::endl;
+        check(sameClearance * 10 >= game.leaves.size() * 8, "most built clearances should match the game's");
+    }
+
     void run(const std::string_view name, const auto& test) {
         test();
         std::cout << "[pass] " << name << std::endl;
@@ -2630,6 +2996,13 @@ void runDomainTests() {
     run("Scatter data round trip", testScatterDataRoundTrip);
     run("Scatter placement", testScatterPlacement);
     run("SCDA options", testScdaOptions);
+    run("VOXL build from a synthetic grid", testVoxlBuildFromSyntheticGrid);
+    run("VOXL empty and full grids", testVoxlEmptyAndFullGrids);
+    run("VOXL voxelization", testVoxlVoxelize);
+    run("VOXL directions and placement", testVoxlDirectionsAndPlacement);
+    run("Voxel spaces load and save", testVoxelSpacesLoadAndSave);
+    runWithGameFile("VOXL game file round trip", gameVoxl, testVoxlGameFileRoundTrip);
+    runWithGameFile("VOXL build matches the game's octree", gameVoxl, testVoxlBuildMatchesGameOctree);
     run("Planner-excluded bridge box parsing", testPlannerExcludedBridgeBoxParsing);
     run("Planner-excluded area usage", testPlannerExcludedAreaUsage);
     run("Unpartitioned bridge area region assignment", testUnpartitionedAreaRegionAssignment);
@@ -2671,6 +3044,8 @@ void runDomainTests() {
     run("Module state and capability predicates", testModuleStateAndCapabilities);
     run("Clear and New Project file menu options", testClearAndNewProjectOptions);
     run("Project JSON round trip", testProjectJsonRoundTrip);
+    run("Project Voxl sources round trip", testProjectVoxlSourcesRoundTrip);
+    run("Project saves and reopens Voxls", testProjectSavesAndReopensVoxls);
     run("Project settings apply and reset", testProjectSettingsApplyAndReset);
     run("Project settings only store changes", testProjectSettingsOnlyStoreChanges);
     run("Project rejects invalid Airg spacing", testProjectRejectsInvalidAirgSpacing);

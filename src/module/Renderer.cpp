@@ -1,5 +1,6 @@
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Voxl.h"
 #include "../../include/NavKit/module/Grid.h"
 #include "../../include/NavKit/module/InputHandler.h"
 #include "../../include/NavKit/module/Logger.h"
@@ -437,6 +438,7 @@ void Renderer::renderFrame() {
         recastAirgAdapter.renderRecastNavmesh(true);
     }
     Crmd::getInstance().renderCrowdMapData();
+    Voxl::getInstance().render();
 
     const Grid grid = Grid::getInstance();
     if (grid.showGrid) {

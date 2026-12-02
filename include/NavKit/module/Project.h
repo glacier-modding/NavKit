@@ -9,6 +9,7 @@
 
 #include "../model/CrmdSource.h"
 #include "../model/FileSource.h"
+#include "../model/VoxlSource.h"
 #include "ProjectSettings.h"
 
 struct ProjectFile {
@@ -18,6 +19,7 @@ struct ProjectFile {
     FileSource airg;
     FileSource gfxf;
     std::vector<CrmdSource> crmds;
+    std::vector<VoxlSource> voxls;
     ProjectSettings::SectionValues settings;
 };
 

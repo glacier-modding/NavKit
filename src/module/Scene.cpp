@@ -135,6 +135,7 @@ void Scene::loadRoomsAndVolumes(
     mapSpaceConfigs.clear();
     uiControls.clear();
     scatters.clear();
+    voxelSpaces.clear();
     backdrops.clear();
     std::string section = "Gates";
     try {
@@ -181,6 +182,15 @@ void Scene::loadRoomsAndVolumes(
             scatters = Json::Scatters(scattersJson).scatters;
         } else {
             Logger::log(NK_INFO, "No Scatters found in scene file.");
+        }
+        section = "Voxel Spaces";
+        Logger::log(NK_INFO, "Loading Voxel Spaces.");
+        // Optional: scenes extracted before this field existed don't have it.
+        if (simdjson::ondemand::array voxelSpacesJson;
+            jsonDocument["voxelSpaces"].get_array().get(voxelSpacesJson) == simdjson::SUCCESS) {
+            voxelSpaces = Json::VoxelSpaces(voxelSpacesJson).voxelSpaces;
+        } else {
+            Logger::log(NK_INFO, "No Voxel Spaces found in scene file.");
         }
         section = "Backdrops";
         Logger::log(NK_INFO, "Loading Backdrops.");
@@ -456,6 +466,14 @@ bool Scene::saveScene(const std::string& fileName) const {
         separator = ",";
     }
 
+    ss << R"(],"voxelSpaces":[)";
+    separator = "";
+    for (const auto& voxelSpace : voxelSpaces) {
+        ss << separator;
+        voxelSpace.writeJson(ss);
+        separator = ",";
+    }
+
     ss << R"(],"backdrops":[)";
     separator = "";
     for (const auto& backdrop : backdrops) {
@@ -561,6 +579,7 @@ void Scene::clear() {
     crowds.clear();
     uiControls.clear();
     scatters.clear();
+    voxelSpaces.clear();
     backdrops.clear();
     meshes.clear();
     prims.clear();

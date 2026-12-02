@@ -613,6 +613,32 @@ namespace Json {
         std::vector<Scatter> scatters{};
     };
 
+    // A ZVoxelSpaceEntity: a box of air that flying agents such as drones find their way through. The VOXL resource
+    // holds the octree of that air.
+    class VoxelSpace : public CrowdEntityIdentity {
+    public:
+        Transform transform{};
+        Vec3 globalSize{};
+        std::string voxelData; // VOXL hash, empty when it has none
+        // From the entity's bake options; scenes extracted before they were exported don't have them.
+        std::optional<float> voxelSize;
+        std::optional<float> svoCellSizeX;
+        std::optional<float> svoCellSizeY;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class VoxelSpaces {
+    public:
+        VoxelSpaces() = default;
+
+        explicit VoxelSpaces(simdjson::ondemand::array voxelSpacesJson);
+
+        std::vector<VoxelSpace> voxelSpaces{};
+    };
+
     class CrowdTeleport : public CrowdEntityIdentity {
     public:
         std::optional<Entity> exitZone{};

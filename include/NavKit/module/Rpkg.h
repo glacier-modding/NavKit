@@ -11,7 +11,7 @@
 struct PartitionManager;
 struct HashList;
 
-enum ResourceType { NAVP, AIRG, TEXT, CRMD, GFXF, PRIM_RESOURCE };
+enum ResourceType { NAVP, AIRG, TEXT, CRMD, GFXF, PRIM_RESOURCE, VOXL };
 
 class HashListEntry {
 public:

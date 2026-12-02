@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -12,6 +13,7 @@
 #include "../../include/NavKit/model/Json.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Voxl.h"
 #include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Logger.h"
@@ -52,16 +54,19 @@ namespace {
         return (path.is_absolute() ? path : projectDirectory / path).lexically_normal().string();
     }
 
+    // A source and the fields that go with it, such as a Crmd's crowd; empty fields are left out.
     void writeSource(std::ostream& out, const FileSource& source, const std::filesystem::path& projectDirectory,
-        const std::string& crowdKey = {}) {
+        const std::initializer_list<std::pair<std::string_view, std::string_view>> fields = {}) {
         out << R"({"source":")" << sourceKindName(source.kind) << '"';
         if (source.kind == FileSource::Kind::Disk) {
             out << R"(,"path":")" << Json::escaped(toStoredPath(source.path, projectDirectory)) << '"';
         } else if (source.kind == FileSource::Kind::Rpkg) {
             out << R"(,"hash":")" << Json::escaped(source.hash) << '"';
         }
-        if (!crowdKey.empty()) {
-            out << R"(,"crowd":")" << Json::escaped(crowdKey) << '"';
+        for (const auto& [name, value] : fields) {
+            if (!value.empty()) {
+                out << ",\"" << name << R"(":")" << Json::escaped(std::string(value)) << '"';
+            }
         }
         out << '}';
     }
@@ -86,28 +91,47 @@ namespace {
         throw std::runtime_error("Unknown source type: '" + kind + "'.");
     }
 
-    CrmdSource readCrmdSource(simdjson::ondemand::value value, const std::filesystem::path& projectDirectory) {
-        std::string kind;
-        std::string path;
-        std::string hash;
-        std::string crowdKey;
+    using SourceFields = std::map<std::string, std::string, std::less<>>;
+
+    // A source's string fields, by name.
+    SourceFields readSourceFields(simdjson::ondemand::value value) {
+        SourceFields fields;
         for (auto field : value.get_object()) {
-            const std::string_view key = field.unescaped_key().value();
-            if (key == "source") {
-                kind = std::string(field.value().get_string().value());
-            } else if (key == "path") {
-                path = std::string(field.value().get_string().value());
-            } else if (key == "hash") {
-                hash = std::string(field.value().get_string().value());
-            } else if (key == "crowd") {
-                crowdKey = std::string(field.value().get_string().value());
+            const std::string key(field.unescaped_key().value());
+            if (std::string_view text; field.value().get_string().get(text) == simdjson::SUCCESS) {
+                fields[key] = std::string(text);
             }
         }
-        return {toFileSource(kind, path, hash, projectDirectory), crowdKey};
+        return fields;
+    }
+
+    std::string fieldOf(const SourceFields& fields, const std::string_view name) {
+        const auto found = fields.find(name);
+        return found == fields.end() ? std::string() : found->second;
+    }
+
+    FileSource toFileSource(const SourceFields& fields, const std::filesystem::path& projectDirectory) {
+        return toFileSource(
+            fieldOf(fields, "source"), fieldOf(fields, "path"), fieldOf(fields, "hash"), projectDirectory);
+    }
+
+    CrmdSource readCrmdSource(simdjson::ondemand::value value, const std::filesystem::path& projectDirectory) {
+        const SourceFields fields = readSourceFields(value);
+        return {toFileSource(fields, projectDirectory), fieldOf(fields, "crowd")};
+    }
+
+    VoxlSource readVoxlSource(simdjson::ondemand::value value, const std::filesystem::path& projectDirectory) {
+        const SourceFields fields = readSourceFields(value);
+        VoxlSource source{
+            toFileSource(fields, projectDirectory), fieldOf(fields, "resource"), fieldOf(fields, "entity")};
+        if (source.resourceHash.empty() && source.file.kind == FileSource::Kind::Rpkg) {
+            source.resourceHash = source.file.hash;
+        }
+        return source;
     }
 
     FileSource readSource(simdjson::ondemand::value value, const std::filesystem::path& projectDirectory) {
-        return readCrmdSource(value, projectDirectory).file;
+        return toFileSource(readSourceFields(value), projectDirectory);
     }
 
     std::string sanitizeFileName(std::string name) {
@@ -117,6 +141,17 @@ namespace {
         std::ranges::replace_if(
             name, [](const char c) { return std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos; }, '_');
         return name.empty() ? "crowd" : name;
+    }
+
+    // A file name in the export folder that no other export of the same kind uses.
+    std::string uniqueFileName(const std::string& name, std::set<std::string>& used) {
+        const std::string baseName = sanitizeFileName(name);
+        std::string fileName = baseName;
+        for (int suffix = 2; used.contains(fileName); ++suffix) {
+            fileName = baseName + "_" + std::to_string(suffix);
+        }
+        used.insert(fileName);
+        return fileName;
     }
 
     bool fileExists(const std::string& path) {
@@ -159,6 +194,7 @@ void Project::clearModules() {
     Airg::getInstance().clear();
     Crmd::getInstance().clear();
     Scda::getInstance().clear();
+    Voxl::getInstance().clear();
 }
 
 void Project::closeGenerationSettingsDialogs() {
@@ -275,6 +311,10 @@ ProjectFile Project::captureCurrentProject() {
     for (const auto& [file, crowdKey] : Crmd::getInstance().crowdMapSources()) {
         project.crmds.push_back({loadedSource(true, file), crowdKey});
     }
+    for (VoxlSource source : Voxl::getInstance().voxelSpaceSources()) {
+        source.file = loadedSource(true, source.file);
+        project.voxls.push_back(std::move(source));
+    }
     project.settings = ProjectSettings::getInstance().getValues();
     return project;
 }
@@ -301,10 +341,26 @@ std::string Project::toJson(const ProjectFile& project, const std::filesystem::p
         const char* crmdSeparator = "";
         for (const auto& [file, crowdKey] : project.crmds) {
             out << crmdSeparator;
-            writeSource(out, file, projectDirectory, crowdKey);
+            writeSource(out, file, projectDirectory, {{"crowd", crowdKey}});
             crmdSeparator = ",";
         }
         out << ']';
+        separator = ",";
+    }
+    if (!project.voxls.empty()) {
+        out << separator << R"("voxls":[)";
+        const char* voxlSeparator = "";
+        for (const auto& [file, resourceHash, entityId] : project.voxls) {
+            out << voxlSeparator;
+            // An rpkg source's hash is its resource's.
+            const bool resourceInHash = file.kind == FileSource::Kind::Rpkg && file.hash == resourceHash;
+            writeSource(out, file, projectDirectory,
+                {{"resource", resourceInHash ? std::string_view() : std::string_view(resourceHash)},
+                    {"entity", entityId}});
+            voxlSeparator = ",";
+        }
+        out << ']';
+        separator = ",";
     }
     out << R"(},"settings":{)";
     const char* sectionSeparator = "";
@@ -350,6 +406,10 @@ ProjectFile Project::fromJson(const std::string& json, const std::filesystem::pa
                 } else if (fileKey == "crmds") {
                     for (auto crmdResult : fileField.value().get_array()) {
                         project.crmds.push_back(readCrmdSource(crmdResult.value(), projectDirectory));
+                    }
+                } else if (fileKey == "voxls") {
+                    for (auto voxlResult : fileField.value().get_array()) {
+                        project.voxls.push_back(readVoxlSource(voxlResult.value(), projectDirectory));
                     }
                 }
             }
@@ -529,6 +589,26 @@ void Project::queueLoadSteps(const ProjectFile& project) {
             [&crmd, countBeforeLoad] { return crmd.crowdMapCount() > *countBeforeLoad; });
     }
 
+    // After the scene, so that each VOXL is placed in its voxel space's box as it loads.
+    Voxl& voxl = Voxl::getInstance();
+    for (const VoxlSource& source : project.voxls) {
+        auto countBeforeLoad = std::make_shared<size_t>(0);
+        addStep(
+            "Voxl", source.file,
+            [&voxl, countBeforeLoad, source](const std::string& path) {
+                *countBeforeLoad = voxl.loadedTotal();
+                return voxl.loadVoxlFromFiles({{path, std::filesystem::u8path(path).filename().string(),
+                    FileSource::disk(path), source.resourceHash, source.entityId}});
+            },
+            [&voxl, countBeforeLoad](const std::string& hash) {
+                *countBeforeLoad = voxl.loadedTotal();
+                return Voxl::extractVoxlsFromRpkgs({{hash,
+                    Rpkg::displayNameForHash(Voxl::voxlHashIoiStringMap, Voxl::voxlHashIoiStringMapMutex, hash)}});
+            },
+            [&voxl] { return voxl.loading.load(); },
+            [&voxl, countBeforeLoad] { return voxl.loadedTotal() > *countBeforeLoad; });
+    }
+
     Gfxf& gfxf = Gfxf::getInstance();
     addStep(
         "Gfxf", project.gfxf, [&gfxf](const std::string& path) { return gfxf.loadGfxfFromFile(path); },
@@ -639,13 +719,7 @@ void Project::exportProject() {
         if (crowdMapSources[index].file.kind == FileSource::Kind::Rpkg) {
             continue;
         }
-        const std::string baseName = sanitizeFileName(crowdMapNames[index]);
-        std::string fileName = baseName;
-        for (int suffix = 2; usedCrmdNames.contains(fileName); ++suffix) {
-            fileName = baseName + "_" + std::to_string(suffix);
-        }
-        usedCrmdNames.insert(fileName);
-        const std::string path = target(fileName + ".CRMD");
+        const std::string path = target(uniqueFileName(crowdMapNames[index], usedCrmdNames) + ".CRMD");
         exportTasks.push_back({"Crmd " + crowdMapNames[index], path,
             [&crmd, path, index] {
                 try {
@@ -657,6 +731,28 @@ void Project::exportProject() {
                 }
             },
             [&crmd, path, index] { crmd.setCrowdMapSource(index, FileSource::disk(path)); }});
+    }
+
+    Voxl& voxl = Voxl::getInstance();
+    const std::vector<std::string> voxelSpaceNames = voxl.voxelSpaceNames();
+    const std::vector<VoxlSource> voxelSpaceSources = voxl.voxelSpaceSources();
+    std::set<std::string> usedVoxlNames;
+    for (size_t index = 0; index < voxelSpaceSources.size() && index < voxelSpaceNames.size(); ++index) {
+        if (voxelSpaceSources[index].file.kind == FileSource::Kind::Rpkg) {
+            continue;
+        }
+        const std::string path = target(uniqueFileName(voxelSpaceNames[index], usedVoxlNames) + ".VOXL");
+        exportTasks.push_back({"Voxl " + voxelSpaceNames[index], path,
+            [&voxl, path, index] {
+                try {
+                    voxl.saveVoxl(path, index);
+                    return true;
+                } catch (const std::exception& error) {
+                    Logger::log(NK_ERROR, "Failed to export Voxl to '%s': %s", path.c_str(), error.what());
+                    return false;
+                }
+            },
+            [&voxl, path, index] { voxl.setVoxelSpaceSource(index, FileSource::disk(path)); }});
     }
 
     Gfxf& gfxf = Gfxf::getInstance();

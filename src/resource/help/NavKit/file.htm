@@ -26,7 +26,7 @@
 
 <h3><a name="export-project">Export Project</a></h3>
 <p>Writes every generated or edited file next to the project file.</p>
-<p>Saves the scene, GLB, Blend, Navp, Airg, Crmds and Gfxf next to the project file, named after the project, then saves the project so it points at the exported files. Files loaded from resource packages are left as resource package references.</p>
+<p>Saves the scene, GLB, Blend, Navp, Airg, Crmds, Voxls and Gfxf next to the project file, named after the project, then saves the project so it points at the exported files. Files loaded from resource packages are left as resource package references.</p>
 <p><b>Requirement:</b> Asks for a project file name first if the project has not been saved yet.</p>
 
 <h3><a name="new-scene">New Scene</a></h3>
@@ -52,6 +52,9 @@
 <h3><a name="new-gfxf">New Gfxf</a></h3>
 <p>Clears the loaded Gfxf file.</p>
 <p>Clears the displayed SWF-backed map.</p>
+
+<h3><a name="new-voxl">New Voxl</a></h3>
+<p>Clears all loaded VOXL files.</p>
 
 <h3><a name="open-scene">Open Scene</a></h3>
 <p>Loads a NavKit scene file.</p>
@@ -105,6 +108,14 @@
 <p>Opens a map outside its Gfxf container, and makes it available to Save Gfx and Save Gfxf.</p>
 <p><b>Requirement:</b> FFDec is bundled with NavKit. Java 8 or newer is required at runtime, from JAVA_HOME, the PATH or a Java installer; set FFDEC_PATH to override.</p>
 
+<h3><a name="open-voxl">Open Voxl</a></h3>
+<p>Loads one or more VOXL voxel-space files, adding them to those already loaded. See <a href="voxl.htm">VOXL</a>.</p>
+<p>A VOXL holds no position: NavKit draws it in the box of the loaded scene's ZVoxelSpaceEntity that uses it (a file named by its hash, such as 00C30495ACD7992A.VOXL, is matched by that hash), or in the scene's only voxel space. Otherwise it is drawn at the origin.</p>
+
+<h3><a name="open-voxl-from-rpkg">Open Voxl from Rpkg</a></h3>
+<p>Opens a picker to extract one or more VOXLs from game resource packages and add them to those loaded.</p>
+<p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version.</p>
+
 <h3><a name="save-scene">Save Scene</a></h3>
 <p>Saves the currently loaded scene.</p>
 <p>Preserves changes made to the scene.</p>
@@ -144,6 +155,10 @@
 <p>Saves the current map as a raw GFX file.</p>
 <p>Writes the GFX without its Gfxf container, for inspection or editing in other tools.</p>
 <p><b>Requirement:</b> Build a GFX from a scene or open a Gfx or Gfxf, and make sure no save is in progress.</p>
+
+<h3><a name="save-voxl">Save Voxl</a></h3>
+<p>Saves a loaded or built VOXL.</p>
+<p><b>Requirement:</b> Load or build a VOXL, and make sure no VOXL load, save, or build is in progress.</p>
 
 <h3><a name="exit">Exit</a></h3>
 <p>Closes NavKit.</p>

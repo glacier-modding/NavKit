@@ -1,0 +1,29 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>VOXL</title>
+</head>
+<body>
+<h1>VOXL</h1>
+<p>A VOXL is the voxel space of a ZVoxelSpaceEntity: a sparse voxel octree of the free air in the entity's box, which flying agents such as drones find their way through. Open, extract or build VOXLs, and turn on View &gt; Show Voxl.</p>
+
+<h3><a name="voxl-box">Box</a></h3>
+<p>Shows the voxel space's box.</p>
+<p>The box is the ZVoxelSpaceEntity's m_vGlobalSize, cut into voxels of its bake options' voxel size (0.5 m when the scene does not say). The octree starts at the box's lowest corner.</p>
+
+<h3><a name="voxl-faces">Faces</a></h3>
+<p>Show where the free air meets blocked voxels.</p>
+<p>Each face belongs to a cell of free air and is colored by that cell's clearance, how far its centre is from the nearest blocked voxel: red for one voxel, through yellow, to green for eight or more. Faces are shaded by the way they face. Faces on the box's sides are not drawn.</p>
+
+<h3><a name="voxl-links">Neighbour links</a></h3>
+<p>Show which cells of free air touch.</p>
+<p>View &gt; Show Voxl Neighbour Links draws a line between the centres of each pair of touching cells: the graph flying agents plan their routes on.</p>
+
+<h3><a name="voxl-building">Building</a></h3>
+<p>Explains what a built VOXL holds.</p>
+<p>NavKit blocks the voxels the GLB's triangles touch, like the game's own VOXL, so free air inside closed meshes stays as cells that cannot be reached. The octree, cells, clearances and neighbours are laid out as in the game's VOXL. The clearance of each link and each cell's second direction are not known from the game's file; NavKit writes the smaller of the two cells' clearances for each link, and no second direction.</p>
+<h3><a name="voxl-projects">Projects</a></h3>
+<p>Explains how projects keep VOXLs.</p>
+<p>Saving a project records each loaded VOXL: its file, or its hash for one extracted from the resource packages, along with the voxel space it belongs to, so opening the project loads it into the same box. A built VOXL is not kept until it is saved with File &gt; Save Voxl or File &gt; Export Project, which writes it next to the project file.</p>
+</body>
+</html>

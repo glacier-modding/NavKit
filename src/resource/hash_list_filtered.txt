@@ -259,3 +259,4 @@
 007C8C7677C66AE3.GFXF,[assembly:/ui/fonts/fonts_jap.swf].pc_swf
 00EF73B690BFA55E.GFXF,[assembly:/ui/fonts/fonts_rus.swf].pc_swf
 009C996CA355060F.GFXF,[assembly:/ui/fonts/fonts_tra_chi.swf].pc_swf
+00C30495ACD7992A.VOXL,[assembly:/_pro/scenes/missions/opulent/scene_greentini_underground.voxelspace].pc_voxl

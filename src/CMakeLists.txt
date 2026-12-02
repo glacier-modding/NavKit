@@ -16,6 +16,7 @@ set(MODEL_SOURCES
         model/ReasoningGrid.cpp
         model/VisionData.cpp
         model/Json.cpp
+        model/VoxelSpace.cpp
 )
 set(NAVWEAKNESS_SOURCES
         extern/NavWeakness/NavPower.cpp
@@ -43,6 +44,7 @@ set(MODULE_SOURCES
         module/Scene.cpp
         module/SceneExtract.cpp
         module/SceneMesh.cpp
+        module/Voxl.cpp
         module/WxApplication.cpp
 )
 set(RENDER_SOURCES

@@ -5,6 +5,7 @@
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
 #include "../../include/NavKit/module/Scda.h"
+#include "../../include/NavKit/module/Voxl.h"
 #include "../../include/NavKit/module/Grid.h"
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Gfxf.h"
@@ -42,6 +43,7 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_NEW_AIRG, "New &Airg");
     file->Append(IDM_FILE_NEW_CRMD, "New &Crmd");
     file->Append(IDM_FILE_NEW_GFXF, "New Gfxf");
+    file->Append(IDM_FILE_NEW_VOXL, "New &Voxl");
     file->AppendSeparator();
     file->Append(IDM_FILE_OPEN_SCENE, "Open &Scene");
     file->Append(IDM_FILE_OPEN_GLB, "Open &GLB");
@@ -54,6 +56,8 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_OPEN_GFXF, "Open Gfxf");
     file->Append(IDM_FILE_OPEN_GFXF_FROM_RPKG, "Open Gfxf from &Rpkg");
     file->Append(IDM_FILE_OPEN_GFX, "Open Gfx");
+    file->Append(IDM_FILE_OPEN_VOXL, "Open &Voxl");
+    file->Append(IDM_FILE_OPEN_VOXL_FROM_RPKG, "Open Voxl from &Rpkg");
     file->AppendSeparator();
     file->Append(IDM_FILE_SAVE_SCENE, "Save &Scene");
     file->Append(IDM_FILE_SAVE_GLB, "Save &GLB");
@@ -63,6 +67,7 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_SAVE_CRMD, "Save &Crmd");
     file->Append(IDM_FILE_SAVE_GFXF, "Save Gfxf");
     file->Append(IDM_FILE_SAVE_GFX, "Save Gfx");
+    file->Append(IDM_FILE_SAVE_VOXL, "Save &Voxl");
     file->AppendSeparator();
     file->Append(IDM_FILE_EXIT, "E&xit");
     bar->Append(file, "&File");
@@ -113,6 +118,9 @@ wxMenuBar* Menu::createMenuBar() {
     view->AppendSeparator();
     view->AppendCheckItem(IDM_VIEW_CRMD_SHOW_CRMD, "Show &Crmd")->Check();
     view->AppendSeparator();
+    view->AppendCheckItem(IDM_VIEW_VOXL_SHOW_VOXL, "Show &Voxl")->Check();
+    view->AppendCheckItem(IDM_VIEW_VOXL_SHOW_LINKS, "Show Voxl &Neighbour Links");
+    view->AppendSeparator();
     view->AppendCheckItem(IDM_VIEW_GLB_SHOW_GLB, "Show &GLB")->Check();
     view->AppendCheckItem(IDM_VIEW_GFXF_SHOW_GFXF, "Show GFX&F")->Check();
     view->AppendSeparator();
@@ -140,6 +148,8 @@ wxMenuBar* Menu::createMenuBar() {
     build->Append(IDM_BUILD_GFX, "Build G&FX from Scene, Navp and GLB");
     build->AppendSeparator();
     build->Append(IDM_BUILD_SCDAS, "Build S&CDAs from Scene and GLB");
+    build->AppendSeparator();
+    build->Append(IDM_BUILD_VOXLS, "Build &Voxls from Scene and GLB");
     bar->Append(build, "&Build");
 
 #ifdef _WIN32
@@ -271,6 +281,18 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_SAVE_GFXF, gfxf.canSave());
     setMenuItemEnabled(IDM_FILE_SAVE_GFX, gfxf.canSave());
     setMenuItemEnabled(IDM_FILE_SAVE_GLB, isGlbLoaded);
+    const Voxl& voxl = Voxl::getInstance();
+    const bool voxlBusy = voxl.loading || voxl.saving || voxl.building;
+    bool hasVoxlResources = false;
+    {
+        std::lock_guard lock(Voxl::voxlHashIoiStringMapMutex);
+        hasVoxlResources = !Voxl::voxlHashIoiStringMap.empty();
+    }
+    setMenuItemEnabled(IDM_FILE_NEW_VOXL, !voxlBusy);
+    setMenuItemEnabled(IDM_FILE_OPEN_VOXL, !voxlBusy);
+    setMenuItemEnabled(IDM_FILE_OPEN_VOXL_FROM_RPKG, Rpkg::canExtract() && !voxlBusy && hasVoxlResources);
+    setMenuItemEnabled(IDM_FILE_SAVE_VOXL, voxl.canSave());
+    setMenuItemEnabled(IDM_BUILD_VOXLS, voxl.canBuild());
     setMenuItemEnabled(IDM_FILE_SAVE_BLEND, obj.canSaveBlend());
 
     setMenuItemEnabled(IDM_EDIT_NAVP_STAIRS, isAreaSelected);
@@ -318,7 +340,8 @@ void Menu::updateMenuState() {
                  IDM_EXTRACT_SCENE, IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL,
                  IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE,
                  IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG,
-                 IDM_BUILD_ALL_CRMDS}) {
+                 IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL, IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG,
+                 IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS}) {
             setMenuItemEnabled(menuId, false);
         }
     }
@@ -382,6 +405,23 @@ int Menu::handleMenuClicked(const int menuId) {
         Crmd::getInstance().clear();
         updateMenuState();
         Logger::log(NK_DEBUG, "File -> New Crmd clicked");
+        break;
+    case IDM_FILE_NEW_VOXL:
+        Voxl::getInstance().clear();
+        updateMenuState();
+        Logger::log(NK_DEBUG, "File -> New Voxl clicked");
+        break;
+    case IDM_FILE_OPEN_VOXL:
+        Voxl::getInstance().handleOpenVoxlClicked();
+        Logger::log(NK_DEBUG, "File -> Open Voxl clicked");
+        break;
+    case IDM_FILE_OPEN_VOXL_FROM_RPKG:
+        Voxl::getInstance().showExtractVoxlDialog();
+        Logger::log(NK_DEBUG, "File -> Open Voxl from Rpkg clicked");
+        break;
+    case IDM_FILE_SAVE_VOXL:
+        Voxl::getInstance().handleSaveVoxlClicked();
+        Logger::log(NK_DEBUG, "File -> Save Voxl clicked");
         break;
     case IDM_FILE_NEW_GFXF:
         Gfxf::getInstance().clear();
@@ -543,6 +583,13 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_VIEW_CRMD_SHOW_CRMD:
         handleCheckboxMenuItem(IDM_VIEW_CRMD_SHOW_CRMD, Crmd::getInstance().showCrmd, "Show Crmd");
         break;
+    case IDM_VIEW_VOXL_SHOW_VOXL:
+        handleCheckboxMenuItem(IDM_VIEW_VOXL_SHOW_VOXL, Voxl::getInstance().showVoxl, "Show Voxl");
+        break;
+    case IDM_VIEW_VOXL_SHOW_LINKS:
+        handleCheckboxMenuItem(
+            IDM_VIEW_VOXL_SHOW_LINKS, Voxl::getInstance().showVoxlLinks, "Show Voxl Neighbour Links");
+        break;
     case IDM_VIEW_GFXF_SHOW_GFXF:
         handleCheckboxMenuItem(IDM_VIEW_GFXF_SHOW_GFXF, Gfxf::getInstance().showGfxf, "Show Gfxf");
         break;
@@ -584,6 +631,9 @@ int Menu::handleMenuClicked(const int menuId) {
         break;
     case IDM_BUILD_SCDAS:
         Scda::getInstance().handleBuildClicked();
+        break;
+    case IDM_BUILD_VOXLS:
+        Voxl::getInstance().handleBuildClicked();
         break;
     case IDM_BUILD_GLB_FROM_SCENE:
         obj.handleBuildGlbFromSceneClicked();
