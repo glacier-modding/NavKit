@@ -705,6 +705,41 @@ namespace {
         }
         check(ScatterData::encode(kinds) == ScatterData::encode(ScatterData::scatter(scatter, triangles)),
             "the same scene gives the same SCDA");
+
+        // What Open Scda shows: the decoded instances, back on the ground they were scattered on.
+        const std::vector<ScatterData::Kind> read = ScatterData::decode(ScatterData::encode(kinds));
+        for (const ScatterData::Kind& kind : read) {
+            for (const ScatterData::Instance& instance : kind.instances) {
+                const glm::vec3 position = ScatterData::worldPosition(scatter, instance);
+                check(position.x >= 90 && position.x <= 100.01f &&
+                        std::abs(position.z - (11 + (position.x - 100) / 5)) < 0.01f,
+                    "a loaded SCDA's plants stand on the ground in the world");
+                check(glm::dot(ScatterData::worldUp(scatter, instance), normal) > 0.99f,
+                    "a loaded SCDA's plants lean as they were scattered");
+            }
+        }
+        std::vector<Json::Scatter> scatters(2, scatter);
+        scatters[0].instanceId = "other";
+        const std::string hash = ScatterData::pathHash(ScatterData::scatterDataPath(scatter));
+        check(Scda::scatterForFile(scatters, "C:/out/scda/" + hash + ".SCDA") == 1,
+            "an SCDA built by NavKit is shown in the box it was built for");
+        scatters[0].scatterData = "00aabbccddeeff00";
+        check(Scda::scatterForFile(scatters, "00AABBCCDDEEFF00.SCDA") == 0, "an SCDA is shown in the box that uses it");
+        check(!Scda::scatterForFile(scatters, "0000000000000001.SCDA"), "an SCDA that no box uses has no box");
+        const std::vector<CoreProfileVertex> lines = Scda::instanceLines(scatter, read);
+        check(lines.size() == 24 + 2 * count, "the box's edges and a stalk for each plant are drawn");
+
+        scatters[1].scatterData = "00AABBCCDDEEFF00"; // the same SCDA as the first box
+        scatters[1].instanceName = "Meadow";
+        const std::vector<std::string> items =
+            Scda::rpkgPickerItems(scatters, {"0011111111111111", "00AABBCCDDEEFF00", "0099999999999999"});
+        check(items ==
+                std::vector<std::string>{
+                    "NavKitScatterContainer (00AABBCCDDEEFF00)", "0011111111111111", "0099999999999999"},
+            "the scene's SCDAs come first, once each, named after their box");
+        check(Scda::hashOfPickerItem(items[0]) == "00AABBCCDDEEFF00" &&
+                Scda::hashOfPickerItem("0011111111111111") == "0011111111111111",
+            "a picked item gives its SCDA's hash");
     }
 
     void testScdaOptions() {

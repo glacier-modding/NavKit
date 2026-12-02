@@ -5,6 +5,7 @@
 #include "../../include/NavKit/module/InputHandler.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Navp.h"
+#include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Renderer.h"
@@ -439,6 +440,7 @@ void Renderer::renderFrame() {
     }
     Crmd::getInstance().renderCrowdMapData();
     Voxl::getInstance().render();
+    Scda::getInstance().renderScatterData();
 
     const Grid grid = Grid::getInstance();
     if (grid.showGrid) {

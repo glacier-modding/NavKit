@@ -312,6 +312,20 @@ namespace ScatterData {
         return kinds;
     }
 
+    glm::vec3 worldPosition(const Json::Scatter& scatter, const Instance& instance) {
+        const glm::vec3 local = (instance.position * 2.0f - 1.0f) * toGlm(scatter.halfSize);
+        return toGlm(scatter.transform.t) + toGlm(scatter.transform.x) * local.x +
+            toGlm(scatter.transform.y) * local.y + toGlm(scatter.transform.z) * local.z;
+    }
+
+    glm::vec3 worldUp(const Json::Scatter& scatter, const Instance& instance) {
+        const glm::vec3 up = glm::cross(instance.xAxis, instance.yAxis);
+        const glm::vec3 world =
+            toGlm(scatter.transform.x) * up.x + toGlm(scatter.transform.y) * up.y + toGlm(scatter.transform.z) * up.z;
+        const float length = glm::length(world);
+        return length > 1e-6f ? world / length : glm::vec3(0, 0, 1);
+    }
+
     std::string scatterDataPath(const Json::Scatter& scatter) {
         const std::string& id = scatter.instanceId.empty() ? scatter.id : scatter.instanceId;
         return "[assembly:/navkit/scatter/" + id + ".scatterdata].pc_scatterdata";

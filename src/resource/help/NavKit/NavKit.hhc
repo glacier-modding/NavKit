@@ -29,6 +29,8 @@
 <li><object type="text/sitemap"><param name="Name" value="Open Gfx"><param name="Local" value="file.htm#open-gfx"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl"><param name="Local" value="file.htm#open-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl from Rpkg"><param name="Local" value="file.htm#open-voxl-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Scda"><param name="Local" value="file.htm#open-scda"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Scda from Rpkg"><param name="Local" value="file.htm#open-scda-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Scene"><param name="Local" value="file.htm#save-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save GLB"><param name="Local" value="file.htm#save-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Blend"><param name="Local" value="file.htm#save-blend"></object>
@@ -76,6 +78,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Show Crmd"><param name="Local" value="view.htm#show-crmd"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Voxl"><param name="Local" value="view.htm#show-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Voxl Neighbour Links"><param name="Local" value="view.htm#show-voxl-neighbour-links"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Scda"><param name="Local" value="view.htm#show-scda"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Airg Indices"><param name="Local" value="view.htm#show-airg-indices"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Grid"><param name="Local" value="view.htm#show-grid"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Airg)"><param name="Local" value="view.htm#show-recast-debug-info-airg"></object>

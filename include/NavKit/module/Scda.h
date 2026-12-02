@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -11,11 +13,14 @@
 #include <glm/glm.hpp>
 
 #include "../model/Json.h"
+#include "../render/CoreProfileDraw.h"
+#include "../util/ScatterData.h"
 
 class rcMeshLoaderGlb;
 class wxDialog;
 
-/// Builds the SCDAs of the scene's NavKit scatter boxes, which spread small meshes such as tall grass over the ground.
+/// Builds the SCDAs of the scene's NavKit scatter boxes, which spread small meshes such as tall grass over the ground,
+/// and shows loaded SCDAs in their scatter boxes.
 class Scda {
 public:
     static Scda& getInstance() {
@@ -64,7 +69,57 @@ public:
 
     static void updateSettingsDialogList();
 
+    /// The scene scatter whose box an SCDA file belongs in: the one whose m_ScatterData is the file's hash, or the
+    /// NavKit scatter box that it was built for. Nothing when no scatter matches.
+    [[nodiscard]] static std::optional<size_t> scatterForFile(
+        const std::vector<Json::Scatter>& scatters, const std::filesystem::path& file);
+
+    /// The lines that show @p kinds in the box of @p scatter, in render coordinates: the box's edges, and a stalk for
+    /// each instance that is as tall as its scale and leans as it does.
+    [[nodiscard]] static std::vector<CoreProfileVertex> instanceLines(
+        const Json::Scatter& scatter, const std::vector<ScatterData::Kind>& kinds);
+
+    /// Shows @p kinds in the box of @p scatter, in place of any SCDA shown in that box before.
+    void show(const Json::Scatter& scatter, const std::vector<ScatterData::Kind>& kinds, const std::string& name);
+
+    /// Loads SCDA files and shows them in their scatter boxes. When a file matches no scatter, asks which box to show
+    /// it in if @p askForBox, and otherwise skips it.
+    void loadFiles(const std::vector<std::filesystem::path>& files, bool askForBox);
+
+    void handleOpenScdaClicked();
+
+    /// The items of the Open Scda from Rpkg picker: the SCDAs in @p rpkgHashes that the scene's scatters use, as
+    /// "<box name> (<hash>)" in the scene's order, then every other one as its hash.
+    [[nodiscard]] static std::vector<std::string> rpkgPickerItems(
+        const std::vector<Json::Scatter>& scatters, const std::set<std::string>& rpkgHashes);
+
+    /// The hash of an item of the Open Scda from Rpkg picker.
+    [[nodiscard]] static std::string hashOfPickerItem(const std::string& item);
+
+    void showExtractScdaDialog();
+
+    /// Extracts SCDAs from the RPKG files and shows them in their scatter boxes, asking for the box of any that no
+    /// scatter uses. Returns whether they were extracted.
+    bool extractFromRpkgs(const std::vector<std::string>& hashes);
+
+    [[nodiscard]] bool canLoad() const;
+
+    [[nodiscard]] size_t loadedCount() const;
+
+    /// Draws the loaded SCDAs. Called on the thread with the GL context.
+    void renderScatterData();
+
+    /// Unloads the loaded SCDAs.
+    void clearLoaded();
+
     static wxDialog* hScdaSettingsDialog;
+    static wxDialog* hScdaDialog;
+
+    /// The hashes of the SCDAs in the game's RPKG files, found when they are scanned.
+    static std::set<std::string> rpkgHashes;
+    static std::mutex rpkgHashesMutex;
+
+    bool showScda = true;
 
     /// The folder in the output folder that SCDAs are built in.
     static constexpr const char* FOLDER_NAME = "scda";
@@ -81,5 +136,17 @@ public:
 private:
     Scda() = default;
 
+    struct Loaded {
+        std::string boxKey; // the box's SCDA path, which identifies it
+        std::string name;
+        size_t instanceCount = 0;
+        std::vector<CoreProfileVertex> lines;
+        bool uploaded = false;
+        CoreProfileVertexBuffer buffer;
+    };
+
     std::optional<std::jthread> backgroundWorker;
+    mutable std::mutex loadedMutex;
+    std::vector<std::unique_ptr<Loaded>> loaded;
+    std::vector<std::unique_ptr<Loaded>> loadedAwaitingRelease;
 };

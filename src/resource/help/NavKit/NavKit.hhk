@@ -65,6 +65,8 @@
 <li><object type="text/sitemap"><param name="Name" value="Open Navp"><param name="Local" value="file.htm#open-navp"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Navp from Rpkg"><param name="Local" value="file.htm#open-navp-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Project"><param name="Local" value="file.htm#open-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Scda"><param name="Local" value="file.htm#open-scda"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Scda from Rpkg"><param name="Local" value="file.htm#open-scda-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Scene"><param name="Local" value="file.htm#open-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl"><param name="Local" value="file.htm#open-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl from Rpkg"><param name="Local" value="file.htm#open-voxl-from-rpkg"></object>
@@ -104,6 +106,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Show Planner Excluded Bridge Boxes"><param name="Local" value="view.htm#show-planner-excluded-bridge-boxes"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Airg)"><param name="Local" value="view.htm#show-recast-debug-info-airg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Recast Debug Info (Navp)"><param name="Local" value="view.htm#show-recast-debug-info-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Show Scda"><param name="Local" value="view.htm#show-scda"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Seed Points"><param name="Local" value="view.htm#show-seed-points"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Voxl"><param name="Local" value="view.htm#show-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Voxl Neighbour Links"><param name="Local" value="view.htm#show-voxl-neighbour-links"></object>

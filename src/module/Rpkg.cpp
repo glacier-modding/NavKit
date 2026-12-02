@@ -16,6 +16,7 @@
 #include "../../include/NavKit/module/Menu.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/Navp.h"
+#include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 class NavKitSettings;
@@ -245,6 +246,12 @@ void Rpkg::initExtractionData() {
         }
     });
 
+    auto scdaThread = std::async(std::launch::deferred, []() {
+        std::set<std::string> hashes = resourceHashesInRpkgs("SCDA");
+        std::lock_guard lock(Scda::rpkgHashesMutex);
+        Scda::rpkgHashes = std::move(hashes);
+    });
+
     auto voxlThread = std::async(std::launch::deferred, []() {
         RustStringList* voxlFilesInRpkgsRustStringList =
             get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "VOXL", Logger::rustLogCallback);
@@ -279,6 +286,7 @@ void Rpkg::initExtractionData() {
     crmdThread.get();
     gfxfThread.get();
     voxlThread.get();
+    scdaThread.get();
     navpThread.get();
     // hashListThread.join();
 
@@ -392,33 +400,34 @@ bool Rpkg::canExtract() {
 }
 
 int Rpkg::extractResourcesFromRpkgs(const std::vector<std::string>& hashes, const ResourceType type) {
+    struct TypeInfo {
+        const char* rpkgType;
+        std::filesystem::path folder; // in the output folder
+    };
+    const TypeInfo info = type == NAVP ? TypeInfo{"NAVP", "navp"}
+        : type == AIRG                 ? TypeInfo{"AIRG", "airg"}
+        : type == CRMD                 ? TypeInfo{"CRMD", "crmd"}
+        : type == GFXF                 ? TypeInfo{"GFXF", "gfxf"}
+        : type == VOXL                 ? TypeInfo{"VOXL", "voxl"}
+        : type == PRIM_RESOURCE        ? TypeInfo{"PRIM", "prim"}
+        : type == SCDA_RESOURCE        ? TypeInfo{"SCDA", std::filesystem::path(Scda::FOLDER_NAME) / "rpkg"}
+                                       : TypeInfo{"TEXT", "tga"};
+    return extractResourcesFromRpkgs(
+        hashes, info.rpkgType, std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / info.folder);
+}
+
+int Rpkg::extractResourcesFromRpkgs(
+    const std::vector<std::string>& hashes, const std::string& rpkgType, const std::filesystem::path& folder) {
     CPPTRACE_TRY {
-        const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-        const std::filesystem::path hitmanPath = std::filesystem::u8path(navKitSettings.hitmanFolder);
+        const std::filesystem::path hitmanPath = std::filesystem::u8path(NavKitSettings::getInstance().hitmanFolder);
         const std::string runtimeFolder = (hitmanPath / "Runtime").string();
-        const char* resourceFolderName = type == NAVP ? "navp"
-            : type == AIRG                            ? "airg"
-            : type == CRMD                            ? "crmd"
-            : type == GFXF                            ? "gfxf"
-            : type == VOXL                            ? "voxl"
-            : type == PRIM_RESOURCE                   ? "prim"
-                                                      : "tga";
-        const std::string resourceFolder =
-            (std::filesystem::u8path(navKitSettings.outputFolder) / resourceFolderName).string();
+        const std::string resourceFolder = folder.string();
         std::vector<const char*> hashPtrs(hashes.size());
         for (size_t i = 0; i < hashes.size(); ++i) {
             hashPtrs[i] = hashes[i].c_str();
         }
         extract_resources_from_rpkg(runtimeFolder.c_str(), hashPtrs.data(), hashes.size(), partitionManager,
-            resourceFolder.c_str(),
-            type == NAVP                ? "NAVP"
-                : type == AIRG          ? "AIRG"
-                : type == CRMD          ? "CRMD"
-                : type == GFXF          ? "GFXF"
-                : type == VOXL          ? "VOXL"
-                : type == PRIM_RESOURCE ? "PRIM"
-                                        : "TEXT",
-            Logger::rustLogCallback);
+            resourceFolder.c_str(), rpkgType.c_str(), Logger::rustLogCallback);
     }
     CPPTRACE_CATCH(const std::exception& e) {
         std::string msg = "Error extracting Resources.";
@@ -433,6 +442,23 @@ int Rpkg::extractResourcesFromRpkgs(const std::vector<std::string>& hashes, cons
         return -1;
     }
     return 0;
+}
+
+std::set<std::string> Rpkg::resourceHashesInRpkgs(const std::string& rpkgType) {
+    std::set<std::string> hashes;
+    RustStringList* list =
+        get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, rpkgType.c_str(), Logger::rustLogCallback);
+    if (list == nullptr) {
+        Logger::log(NK_ERROR, "Failed to list %s resources in RPKG files.", rpkgType.c_str());
+        return hashes;
+    }
+    for (uintptr_t i = 0; i < list->length; ++i) {
+        if (const char* hash = get_string_from_list(list, i); hash != nullptr) {
+            hashes.insert(hash);
+        }
+    }
+    free_rust_string_list(list);
+    return hashes;
 }
 
 int Rpkg::getHashList() {

@@ -115,6 +115,15 @@
 <h3><a name="open-voxl-from-rpkg">Open Voxl from Rpkg</a></h3>
 <p>Opens a picker to extract one or more VOXLs from game resource packages and add them to those loaded.</p>
 <p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version.</p>
+<h3><a name="open-scda">Open Scda</a></h3>
+<p>Loads one or more SCDA scatter data files, such as tall grass, and shows each one in its scatter box in the scene.</p>
+<p>Each instance is drawn as a stalk that is as tall as its size and leans as it does, coloured by its mesh, inside the outline of its box. An SCDA goes in the scene's scatter box whose m_ScatterData is the file's hash, or the NavKit scatter box it was built for; otherwise NavKit asks which box to show it in. Opening an SCDA for a box that already shows one replaces it.</p>
+<p><b>Requirement:</b> Open the scene that has the SCDA's scatter box.</p>
+
+<h3><a name="open-scda-from-rpkg">Open Scda from Rpkg</a></h3>
+<p>Opens a picker to extract one or more SCDAs from game resource packages and show them in their scatter boxes, like Open Scda.</p>
+<p>The SCDAs of the scene's scatter boxes come first, named after their box; every other SCDA in the game follows by its hash. They are extracted to the output folder's scda\rpkg folder.</p>
+<p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings, use a recognized game version, and open the scene that has the SCDAs' scatter boxes.</p>
 
 <h3><a name="save-scene">Save Scene</a></h3>
 <p>Saves the currently loaded scene.</p>

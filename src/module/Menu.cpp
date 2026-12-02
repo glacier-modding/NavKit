@@ -58,6 +58,8 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_OPEN_GFX, "Open Gfx");
     file->Append(IDM_FILE_OPEN_VOXL, "Open &Voxl");
     file->Append(IDM_FILE_OPEN_VOXL_FROM_RPKG, "Open Voxl from &Rpkg");
+    file->Append(IDM_FILE_OPEN_SCDA, "Open Scda");
+    file->Append(IDM_FILE_OPEN_SCDA_FROM_RPKG, "Open Scda from Rpkg");
     file->AppendSeparator();
     file->Append(IDM_FILE_SAVE_SCENE, "Save &Scene");
     file->Append(IDM_FILE_SAVE_GLB, "Save &GLB");
@@ -117,6 +119,7 @@ wxMenuBar* Menu::createMenuBar() {
     view->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_DEAD_END, "Airg Cell: Dead End");
     view->AppendSeparator();
     view->AppendCheckItem(IDM_VIEW_CRMD_SHOW_CRMD, "Show &Crmd")->Check();
+    view->AppendCheckItem(IDM_VIEW_SCDA_SHOW_SCDA, "Show Scd&a")->Check();
     view->AppendSeparator();
     view->AppendCheckItem(IDM_VIEW_VOXL_SHOW_VOXL, "Show &Voxl")->Check();
     view->AppendCheckItem(IDM_VIEW_VOXL_SHOW_LINKS, "Show Voxl &Neighbour Links");
@@ -273,6 +276,8 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_OPEN_CRMD_FROM_RPKG, Rpkg::canExtract() && !crmdBusy);
     setMenuItemEnabled(IDM_FILE_OPEN_GFXF, gfxf.canLoad());
     setMenuItemEnabled(IDM_FILE_OPEN_GFX, gfxf.canLoad());
+    setMenuItemEnabled(IDM_FILE_OPEN_SCDA, Scda::getInstance().canLoad());
+    setMenuItemEnabled(IDM_FILE_OPEN_SCDA_FROM_RPKG, Rpkg::canExtract() && Scda::getInstance().canLoad());
     setMenuItemEnabled(IDM_FILE_OPEN_GFXF_FROM_RPKG, Rpkg::canExtract() && gfxf.canLoad() && hasGfxfResources);
     setMenuItemEnabled(IDM_FILE_SAVE_SCENE, isSceneLoaded);
     setMenuItemEnabled(IDM_FILE_SAVE_NAVP, isNavpLoaded);
@@ -341,7 +346,7 @@ void Menu::updateMenuState() {
                  IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE,
                  IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG,
                  IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL, IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG,
-                 IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS}) {
+                 IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS, IDM_FILE_OPEN_SCDA, IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
             setMenuItemEnabled(menuId, false);
         }
     }
@@ -472,6 +477,14 @@ int Menu::handleMenuClicked(const int menuId) {
         Gfxf::getInstance().handleOpenGfxClicked();
         Logger::log(NK_DEBUG, "File -> Open Gfx clicked");
         break;
+    case IDM_FILE_OPEN_SCDA:
+        Scda::getInstance().handleOpenScdaClicked();
+        Logger::log(NK_DEBUG, "File -> Open Scda clicked");
+        break;
+    case IDM_FILE_OPEN_SCDA_FROM_RPKG:
+        Scda::getInstance().showExtractScdaDialog();
+        Logger::log(NK_DEBUG, "File -> Open Scda from Rpkg clicked");
+        break;
     case IDM_FILE_SAVE_SCENE:
         Scene::getInstance().handleSaveSceneClicked();
         Logger::log(NK_DEBUG, "File -> Save Scene clicked");
@@ -589,6 +602,9 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_VIEW_VOXL_SHOW_LINKS:
         handleCheckboxMenuItem(
             IDM_VIEW_VOXL_SHOW_LINKS, Voxl::getInstance().showVoxlLinks, "Show Voxl Neighbour Links");
+        break;
+    case IDM_VIEW_SCDA_SHOW_SCDA:
+        handleCheckboxMenuItem(IDM_VIEW_SCDA_SHOW_SCDA, Scda::getInstance().showScda, "Show Scda");
         break;
     case IDM_VIEW_GFXF_SHOW_GFXF:
         handleCheckboxMenuItem(IDM_VIEW_GFXF_SHOW_GFXF, Gfxf::getInstance().showGfxf, "Show Gfxf");

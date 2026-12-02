@@ -1009,13 +1009,10 @@ void Gfxf::extractMapResources(
         }
         Logger::log(
             NK_INFO, "Extracting %zu %ss from RPKG files for the map's %s.", pointers.size(), extension, use.c_str());
-        // navkit-rpkg-lib has no SCDA and MATI types; it writes a CRMD's bytes as they are.
         extract_resources_from_rpkg((hitmanDirectory / "Runtime").string().c_str(), pointers.data(), pointers.size(),
-            Rpkg::partitionManager, directory.string().c_str(), "CRMD", Logger::rustLogCallback);
+            Rpkg::partitionManager, directory.string().c_str(), extension, Logger::rustLogCallback);
         for (const std::string& hash : missing) {
-            std::error_code error;
-            std::filesystem::rename(directory / (hash + ".CRMD"), directory / (hash + "." + extension), error);
-            if (error) {
+            if (!isRegularFile(directory / (hash + "." + extension))) {
                 Logger::log(
                     NK_WARN, "Could not extract %s %s; the map lacks its %s.", extension, hash.c_str(), use.c_str());
             }

@@ -45,6 +45,12 @@ namespace ScatterData {
     std::vector<Kind> scatter(const Json::Scatter& scatter, const std::vector<std::array<glm::vec3, 3>>& triangles,
         float maximumSlope = 60.0f);
 
+    /// Where @p instance of @p scatter's SCDA stands, in game coordinates.
+    glm::vec3 worldPosition(const Json::Scatter& scatter, const Instance& instance);
+
+    /// The direction that the top of @p instance of @p scatter's SCDA points in, in game coordinates.
+    glm::vec3 worldUp(const Json::Scatter& scatter, const Instance& instance);
+
     /// The IOI path of the SCDA that NavKit builds for a scatter, from the ID of the entity that contains it.
     std::string scatterDataPath(const Json::Scatter& scatter);
 
