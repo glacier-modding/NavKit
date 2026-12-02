@@ -2,6 +2,8 @@
 
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Gfxf.h"
+#include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Grid.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/SceneMesh.h"
@@ -10,6 +12,14 @@
 #include <optional>
 
 namespace {
+    std::map<std::string, std::string> mapStyleDefaults() {
+        std::map<std::string, std::string> values;
+        for (const GfxMapStyle::Option& option : GfxMapStyle::options()) {
+            values[option.key] = option.defaultValue;
+        }
+        return values;
+    }
+
     const ProjectSettings::SectionValues DEFAULTS = {
         {"Recast",
             {
@@ -44,6 +54,8 @@ namespace {
             }},
         {"Airg", {{"spacing", "2.25"}}},
         {"Crmd", {{"snapHeightsToGlb", "true"}}},
+        {"Scda", {{"maximumSlope", "60"}, {"skipWater", "true"}}},
+        {"GfxMapStyle", mapStyleDefaults()},
     };
 
     const std::string* findValue(
@@ -124,6 +136,8 @@ void ProjectSettings::applyToModules() const {
     RecastAdapter::getInstance().loadSettings();
     SceneMesh::getInstance().loadSettings();
     Crmd::getInstance().loadSettings();
+    Scda::getInstance().loadSettings();
+    Gfxf::getInstance().loadSettings();
     Grid::getInstance().loadSettings();
 }
 

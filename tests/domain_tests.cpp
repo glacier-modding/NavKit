@@ -1,3 +1,5 @@
+#include "../include/NavKit/module/Scda.h"
+#include "../include/NavKit/util/ScatterData.h"
 #include "../include/NavKit/util/Threading.h"
 #include "../include/NavKit/UiIds.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
@@ -464,6 +466,22 @@ namespace {
             "a scene with map space configs should load without errors");
         check(scene.mapSpaceConfigs.size() == 1 && scene.mapSpaceConfigs.front().name == "MapSpaceConfig_00",
             "map space configs should be read");
+        check(!scene.mapSpaceConfigs.front().bounds, "map space configs need not have bounds");
+
+        check(loadRoomsAndVolumes(R"(,"mapSpaceConfigs":[{"id":"map-a","name":"MapSpaceConfig_SAT",)"
+                                  R"("inclusions":{"type":"TArray<ZEntityReference>","data":["a","b"]},)"
+                                  R"("bounds":{"min":{"x":-775,"y":-400.5},"max":{"x":300,"y":425}}}])") == 0,
+            "a scene with map space bounds should load without errors");
+        std::ostringstream written;
+        scene.mapSpaceConfigs.front().writeJson(written);
+        check(loadRoomsAndVolumes(R"(,"mapSpaceConfigs":[)" + written.str() + "]") == 0 &&
+                scene.mapSpaceConfigs.size() == 1,
+            "a saved map space config should load back");
+        const Json::MapSpaceConfig& config = scene.mapSpaceConfigs.front();
+        check(config.inclusions.data == std::vector<std::string>{"a", "b"}, "every inclusion should be saved");
+        check(config.bounds && config.bounds->minX == -775 && config.bounds->minY == -400.5f &&
+                config.bounds->maxX == 300 && config.bounds->maxY == 425,
+            "map space bounds should be saved");
 
         // Scenes without a UI map (such as Hantu Port) have no mapSpaceConfigs field.
         check(loadRoomsAndVolumes("") == 0, "a scene without map space configs should load without errors");
@@ -513,6 +531,241 @@ namespace {
 
         check(load("") == 0 && scene.uiControls.empty(), "scenes without UI controls should load and clear them");
         scene.uiControls = originalControls;
+    }
+
+    void testScattersLoadAndSave() {
+        Scene& scene = Scene::getInstance();
+        const std::vector<Json::Scatter> originalScatters = scene.scatters;
+        const auto load = [&scene](const std::string& scattersField) {
+            const std::string json =
+                R"({"gates":[],"rooms":[],"aiAreaWorld":[],"aiArea":[],"volumeBoxes":[],"volumeSpheres":[])" +
+                scattersField + "}";
+            const simdjson::padded_string input(json);
+            simdjson::ondemand::parser parser;
+            auto document = parser.iterate(input);
+            const size_t errorsBefore = scene.getLoadErrors().size();
+            scene.loadRoomsAndVolumes([] {}, document);
+            return scene.getLoadErrors().size() - errorsBefore;
+        };
+        const std::string grass =
+            R"({"id":"19ff0b745b2d8b47","name":"Scatter_Grass","tblu":"00ABCDEF",)"
+            R"("transform":{"x":{"x":0,"y":1,"z":0},"y":{"x":-1,"y":0,"z":0},"z":{"x":0,"y":0,"z":1},)"
+            R"("t":{"x":4,"y":5,"z":6}},"halfSize":{"x":10,"y":20,"z":3},"scatterData":"0012AB34CD56EF78","seed":3,)"
+            R"("instance":{"id":"00ff","name":"Meadow"},"materials":[{"density":1.5,"cutoffDistance":40,)"
+            R"("scaleBeginDistance":25,"surfaceAdherence":0.5,"bend":true,"bendConstraint":90,"primitives":[)"
+            R"({"prim":"00AA","minSize":2,"maxSize":4,"weight":1,"baseRotation":{"x":0,"y":0,"z":-60},)"
+            R"("randomRotation":{"x":0,"y":0,"z":120}}]}]})";
+        check(load(R"(,"scatters":[)" + grass + "]") == 0 && scene.scatters.size() == 1,
+            "a scene with scatters should load without errors");
+        check(scene.scatters[0].name == "Scatter_Grass" && scene.scatters[0].scatterData == "0012AB34CD56EF78",
+            "a scatter's name and SCDA should be read");
+        check(scene.scatters[0].transform.x.y == 1 && scene.scatters[0].transform.y.x == -1 &&
+                scene.scatters[0].transform.t.z == 6 && scene.scatters[0].halfSize.y == 20,
+            "a scatter's transform and half extents should be read");
+
+        std::ostringstream written;
+        scene.scatters[0].writeJson(written);
+        check(load(R"(,"scatters":[)" + written.str() + "]") == 0 && scene.scatters.size() == 1 &&
+                scene.scatters[0].id == "19ff0b745b2d8b47" && scene.scatters[0].tblu == "00ABCDEF" &&
+                scene.scatters[0].transform.t.x == 4 && scene.scatters[0].halfSize.z == 3 &&
+                scene.scatters[0].scatterData == "0012AB34CD56EF78" && scene.scatters[0].seed == 3 &&
+                scene.scatters[0].instanceId == "00ff" && scene.scatters[0].instanceName == "Meadow" &&
+                scene.scatters[0].materials.size() == 1 && scene.scatters[0].materials[0].density == 1.5f &&
+                scene.scatters[0].materials[0].bend && scene.scatters[0].materials[0].primitives.size() == 1 &&
+                scene.scatters[0].materials[0].primitives[0].prim == "00AA" &&
+                scene.scatters[0].materials[0].primitives[0].randomRotation.z == 120,
+            "a saved scatter should load back");
+
+        check(load("") == 0 && scene.scatters.empty(), "scenes without scatters should load and clear them");
+
+        const std::string backdrop =
+            R"({"alocHash":"","primHash":"00AB","roomName":"R","roomFolderName":"F","isWater":true,"entity":{"id":"1",)"
+            R"("name":"river","position":{"x":1,"y":2,"z":3},"rotation":{"x":0,"y":0,"z":0,"w":1},)"
+            R"("scale":{"type":"SVector3","data":{"x":1,"y":1,"z":1}}}})";
+        check(load(R"(,"backdrops":[)" + backdrop + "]") == 0 && scene.backdrops.size() == 1 &&
+                scene.backdrops[0].primHash == "00AB" && scene.backdrops[0].isWater,
+            "backdrops should load apart from the meshes");
+        written.str("");
+        scene.backdrops[0].writeJson(written);
+        check(load(R"(,"backdrops":[)" + written.str() + "]") == 0 && scene.backdrops.size() == 1 &&
+                scene.backdrops[0].entity.position.z == 3,
+            "a saved backdrop should load back");
+        check(load("") == 0 && scene.backdrops.empty(), "scenes without backdrops should load and clear them");
+        scene.scatters = originalScatters;
+    }
+
+    void testScatterDataRoundTrip() {
+        ScatterData::Kind grass{"00AA", true, 90.0f, 40.0f, 25.0f, {}};
+        grass.instances.push_back({{0.25f, 0.5f, 0.75f}, {0, 1, 0}, {-1, 0, 0}, 2.0f});
+        grass.instances.push_back({{1.0f, 0.0f, 0.5f}, {1, 0, 0}, {0, 1, 0}, 9.0f});
+        const ScatterData::Kind pebbles{"00BB", false, 0.0f, 20.0f, 10.0f, {{{0.1f, 0.2f, 0.3f}}}};
+        const std::vector<uint8_t> bytes = ScatterData::encode({grass, pebbles});
+        check(bytes.size() == 8 + 2 * 20 + 3 * 11 && bytes[0] == 2 && bytes[4] == 2 && bytes[8] == 2 && bytes[12] == 1,
+            "an SCDA has a header, its kinds and 11 bytes for each instance");
+        const std::vector<ScatterData::Kind> read = ScatterData::decode(bytes);
+        check(read.size() == 2 && read[0].instances.size() == 2 && read[1].instances.size() == 1 && read[0].bend &&
+                read[0].bendConstraint == 90.0f && read[0].cutoffDistance == 40.0f &&
+                read[0].scaleBeginDistance == 25.0f && !read[1].bend,
+            "the kinds should be read back");
+        const ScatterData::Instance& first = read[0].instances[0];
+        check(glm::distance(first.position, glm::vec3(0.25f, 0.5f, 0.75f)) < 0.001f &&
+                glm::distance(first.xAxis, glm::vec3(0, 1, 0)) < 0.02f &&
+                glm::distance(first.yAxis, glm::vec3(-1, 0, 0)) < 0.02f && std::abs(first.scale - 2.0f) < 0.05f,
+            "instances should be read back");
+        check(std::abs(read[0].instances[1].scale - ScatterData::maximumScale) < 0.05f &&
+                read[0].instances[1].position.x > 0.999f,
+            "values past an SCDA's range should be clamped");
+        bool rejected = false;
+        try {
+            ScatterData::decode(std::vector<uint8_t>(bytes.begin(), bytes.end() - 1));
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        check(rejected, "a truncated SCDA should be rejected");
+        check(ScatterData::pathHash(
+                  "[assembly:/runtimeresources/scatter/_pro/scenes/missions/sheep/scenario_sheep/"
+                  "scattercontainer_east_3bec9a5a94d645c4a1b5b7360da412e7.scatterdata].pc_scatterdata") ==
+                "0020B17C0EBA6362",
+            "a path's hash should be the game's");
+        const std::string meta =
+            ScatterData::metaJson("[assembly:/navkit/scatter/1.scatterdata].pc_scatterdata", 81, {grass, pebbles});
+        check(meta.find(R"("hash_reference_table_size":22)") != std::string::npos &&
+                meta.find(R"([{"hash":"00AA","flag":"1F"},{"hash":"00BB","flag":"1F"}])") != std::string::npos,
+            "an SCDA references the PRIM of each kind");
+        check(ScatterData::metadataJson("[assembly:/a].pc_scatterdata", {grass, pebbles}) ==
+                R"({"id":"[assembly:/a].pc_scatterdata","type":"SCDA","references":["00AA","00BB"]})",
+            "SMF v3 has its own metadata");
+    }
+
+    void testScatterPlacement() {
+        Json::Scatter scatter;
+        scatter.name = "NavKitScatterContainer";
+        scatter.instanceId = "0011223344556677";
+        scatter.transform.t = {100, 50, 10};
+        scatter.halfSize = {10, 5, 3};
+        scatter.seed = 7;
+        Json::ScatterPrimitive grass;
+        grass.prim = "00AA";
+        grass.minSize = 2;
+        grass.maxSize = 4;
+        grass.baseRotation = {0, 0, -60};
+        grass.randomRotation = {0, 0, 120};
+        Json::ScatterPrimitive rare = grass;
+        rare.prim = "00BB";
+        rare.weight = 0.25f;
+        Json::ScatterMaterial material;
+        material.density = 4;
+        material.surfaceAdherence = 1;
+        material.bend = true;
+        material.bendConstraint = 90;
+        material.primitives = {grass, rare};
+        scatter.materials = {material};
+        check(ScatterData::isBuiltByNavKit(scatter), "containers named NavKit... are built");
+        check(ScatterData::scatterDataPath(scatter) ==
+                "[assembly:/navkit/scatter/0011223344556677.scatterdata].pc_scatterdata",
+            "the SCDA is named after the template's instance");
+
+        const auto quad = [](std::vector<std::array<glm::vec3, 3>>& out, const glm::vec3& a, const glm::vec3& b,
+                              const glm::vec3& c, const glm::vec3& d) {
+            out.push_back({a, b, c});
+            out.push_back({a, c, d});
+        };
+        std::vector<std::array<glm::vec3, 3>> triangles;
+        // A slope that rises from 9 to 11 over the left half, a ditch deeper than the box right of it, and a roof over
+        // the front part of the slope that is above the box.
+        quad(triangles, {90, 45, 9}, {100, 45, 11}, {100, 55, 11}, {90, 55, 9});
+        quad(triangles, {100, 45, 2}, {110, 45, 2}, {110, 55, 2}, {100, 55, 2});
+        quad(triangles, {90, 45, 20}, {100, 45, 20}, {100, 48, 20}, {90, 48, 20});
+        // A wall's top seen from above is no ground: it is too steep.
+        quad(triangles, {92, 50, 9}, {92.2f, 50, 12.9f}, {92.2f, 52, 12.9f}, {92, 52, 9});
+        const std::vector<ScatterData::Kind> kinds = ScatterData::scatter(scatter, triangles);
+        check(kinds.size() == 2 && kinds[0].prim == "00AA" && kinds[1].prim == "00BB" && kinds[0].bend &&
+                kinds[0].bendConstraint == 90.0f,
+            "every primitive is a kind");
+        const size_t count = kinds[0].instances.size() + kinds[1].instances.size();
+        // 4 per square metre on 100 square metres.
+        check(count > 380 && count <= 400, "there is one plant in each cell of the ground");
+        check(kinds[0].instances.size() > 3 * kinds[1].instances.size(), "weights decide how many of each there are");
+        const glm::vec3 normal = glm::normalize(glm::vec3(-0.2f, 0, 1));
+        for (const ScatterData::Kind& kind : kinds) {
+            for (const ScatterData::Instance& instance : kind.instances) {
+                const glm::vec3 local = (instance.position * 2.0f - 1.0f) * glm::vec3(10, 5, 3);
+                check(local.x <= 0 && std::abs(local.z - (1 + local.x / 5)) < 0.01f, "plants stand on the ground");
+                check(instance.scale >= 2 && instance.scale <= 4, "sizes are within the primitive's");
+                check(std::abs(glm::dot(instance.xAxis, normal)) < 0.01f &&
+                        std::abs(glm::dot(instance.yAxis, normal)) < 0.01f,
+                    "plants that adhere to the surface follow its slope");
+                const float angle = glm::degrees(std::atan2(instance.xAxis.y, instance.xAxis.x));
+                check(angle > -62 && angle < 62, "plants are turned as their primitive says");
+            }
+        }
+        check(ScatterData::encode(kinds) == ScatterData::encode(ScatterData::scatter(scatter, triangles)),
+            "the same scene gives the same SCDA");
+    }
+
+    void testScdaOptions() {
+        Scda& scda = Scda::getInstance();
+        Json::ScatterPrimitive grass;
+        grass.prim = "00AA";
+        grass.minSize = grass.maxSize = 1;
+        Json::ScatterMaterial material;
+        material.density = 2;
+        material.primitives = {grass};
+        Json::Scatter box;
+        box.name = "NavKitScatterContainer";
+        box.instanceName = "Meadow";
+        box.instanceId = "00aa";
+        box.halfSize = {4, 4, 10};
+        box.materials = {material};
+        Json::Scatter official = box;
+        official.name = "ScatterContainer_East";
+        // A 45 degree slope.
+        const std::vector<std::array<glm::vec3, 3>> triangles = {
+            {glm::vec3(-5, -5, -5), glm::vec3(5, -5, 5), glm::vec3(5, 5, 5)},
+            {glm::vec3(-5, -5, -5), glm::vec3(5, 5, 5), glm::vec3(-5, 5, -5)}};
+        const std::filesystem::path directory = std::filesystem::temp_directory_path() / "navkit-scda-options-test";
+        std::filesystem::remove_all(directory);
+        const std::string path = ScatterData::scatterDataPath(box);
+        const std::string hash = ScatterData::pathHash(path);
+
+        Scda::Result result = scda.build({official, box}, triangles, directory);
+        check(result.built.size() == 1 && result.built[0].hash == hash && result.built[0].name == "Meadow" &&
+                result.built[0].instanceCount > 40 && result.built[0].needsScatterData,
+            "only NavKit's scatter boxes are built");
+        check(result.warnings.size() == 1 && result.warnings[0].find(path) != std::string::npos,
+            "a box without its SCDA should be told which one to use");
+        check(std::filesystem::file_size(directory / (hash + ".SCDA")) == 8 + 20 + 11 * result.built[0].instanceCount &&
+                std::filesystem::is_regular_file(directory / (hash + ".SCDA.meta.json")),
+            "the SCDA and its meta should be written");
+
+        box.scatterData = hash;
+        result = scda.build({box}, triangles, directory);
+        check(result.warnings.empty() && !result.built[0].needsScatterData, "a box with its SCDA needs nothing");
+
+        scda.maximumSlope = 40;
+        scda.saveSettings();
+        result = scda.build({box}, triangles, directory);
+        check(result.built.empty() && result.warnings.size() == 1, "nothing is scattered on too steep ground");
+        scda.maximumSlope = 50;
+        check(scda.build({box}, triangles, directory).built.size() == 1, "the steepest ground can be chosen");
+        scda.loadSettings();
+        check(scda.maximumSlope == 40, "the steepest ground should be saved with the project");
+        scda.maximumSlope = Scda::DEFAULT_MAXIMUM_SLOPE;
+        scda.saveSettings();
+
+        scda.disabled.insert(path);
+        check(scda.build({box}, triangles, directory).built.empty(), "boxes can be left out");
+        scda.disabled.clear();
+
+        Scene& scene = Scene::getInstance();
+        const std::vector<Json::Scatter> originalScatters = scene.scatters;
+        box.scatterData.clear();
+        scene.scatters = {official, box};
+        Scda::useBuilt({{path, hash, "Meadow", {}, {}, {}, 1, true}});
+        check(scene.scatters[0].scatterData.empty() && scene.scatters[1].scatterData == hash,
+            "built SCDAs should be used for the scene's boxes");
+        scene.scatters = originalScatters;
+        std::filesystem::remove_all(directory);
     }
 
     void testPlannerExcludedBridgeBoxParsing() {
@@ -2373,6 +2626,10 @@ void runDomainTests() {
     run("Pathfinding box aggregation and fallback", testPathfindingBoxAggregation);
     run("Rooms and volumes load without map space configs", testRoomsAndVolumesLoadWithoutMapSpaceConfigs);
     run("UI controls load and save", testUiControlsLoadAndSave);
+    run("Scatters load and save", testScattersLoadAndSave);
+    run("Scatter data round trip", testScatterDataRoundTrip);
+    run("Scatter placement", testScatterPlacement);
+    run("SCDA options", testScdaOptions);
     run("Planner-excluded bridge box parsing", testPlannerExcludedBridgeBoxParsing);
     run("Planner-excluded area usage", testPlannerExcludedAreaUsage);
     run("Unpartitioned bridge area region assignment", testUnpartitionedAreaRegionAssignment);

@@ -4,6 +4,7 @@
 #include "../../include/NavKit/model/Json.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
@@ -12,12 +13,17 @@
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/QuickDigest/quickdigest5.hpp"
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
+#include "../../include/NavKit/util/ScatterData.h"
+#include "../../include/RecastDemo/MeshLoaderGlb.h"
 
+#include <cstdint>
+#include <cstring>
 #include <algorithm>
 #include <array>
 #include <deque>
 #include <cctype>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <iomanip>
 #include <map>
@@ -63,6 +69,8 @@ namespace NavKit::Bulk {
         LogStream detail() {
             return LogStream(LogLevel::Detail);
         }
+
+        constexpr const char* smfV3ExecutableName = "Simple Mod Framework.exe";
 
         /// "chunk19patch3.rpkg" -> "chunk19".
         std::string baseChunk(const std::string& partition) {
@@ -147,8 +155,9 @@ namespace NavKit::Bulk {
 
         void writeMissionFile(const GenerationOptions& options, const Mission& mission, const SceneResource& resource,
             const std::filesystem::path& source, MissionResult& result, const std::string& crowd = {}) {
-            const std::filesystem::path destination = options.contentDirectory / resource.chunk /
-                slugify(mission.name) / (resource.hash + "." + resource.type);
+            const std::filesystem::path destination = options.contentDirectory /
+                contentChunkFolder(options, resource.chunk) / slugify(mission.name) /
+                (resource.hash + "." + resource.type);
             std::filesystem::create_directories(destination.parent_path());
             std::filesystem::copy_file(source, destination, std::filesystem::copy_options::overwrite_existing);
             const std::filesystem::path relativePath =
@@ -460,6 +469,7 @@ namespace NavKit::Bulk {
         std::vector<DiscoveredMission> missions;
         size_t done = 0;
         for (const std::string& scene : candidates) {
+            throwIfCancelled();
             if (progress) {
                 progress(done++, candidates.size());
             }
@@ -780,53 +790,183 @@ namespace NavKit::Bulk {
         return mod;
     }
 
-    bool enableSmfMod(const std::filesystem::path& smfDirectory, const SmfMod& mod) {
-        const std::filesystem::path configFile = smfDirectory / "config.json";
-        std::string source;
-        {
-            std::ifstream stream(configFile, std::ios::binary);
-            require(stream.good(), "Could not open Simple Mod Framework's " + configFile.string() + ".");
-            source.assign((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-        }
-        const Json5Value config = Json5Parser(source, configFile.string()).parseDocument();
-        const Json5Value* loadOrder = config.member("loadOrder");
-        require(loadOrder && loadOrder->type == Json5Value::Type::Array,
-            "Simple Mod Framework's config.json has no loadOrder list.");
-        if (std::ranges::any_of(loadOrder->items, [&mod](const Json5Value& item) { return item.text == mod.id; })) {
-            return false;
-        }
-        // The edits are made from the end of the file backwards, so each insertion point is still where it was.
-        std::vector<std::pair<size_t, std::string>> insertions;
-        // Like enabling the mod in SMF's Mod Manager: it is added last, so it wins over the others, with the options
-        // that are on by default.
-        insertions.emplace_back(loadOrder->end, containerInsertion(*loadOrder, json5String(mod.id)));
-        const Json5Value* modOptions = config.member("modOptions");
-        if (mod.hasOptions && modOptions && modOptions->type == Json5Value::Type::Object &&
-            !modOptions->member(mod.id)) {
-            std::string options = json5String(mod.id) + ":[";
-            for (size_t index = 0; index < mod.defaultOptions.size(); ++index) {
-                options += (index == 0 ? "" : ",") + json5String(mod.defaultOptions[index]);
+    namespace {
+        /// A JSON string.
+        std::string jsonString(const std::string& text) {
+            std::string quoted = "\"";
+            for (const char character : text) {
+                if (character == '"' || character == '\\') {
+                    quoted += '\\';
+                }
+                quoted += character;
             }
-            insertions.emplace_back(modOptions->end, containerInsertion(*modOptions, options + "]"));
+            return quoted + "\"";
         }
-        std::ranges::sort(insertions, std::greater{});
-        for (const auto& [offset, text] : insertions) {
-            source.insert(offset, text);
+
+        /// Adds @p mod last in @p orderKey of config.json, and with @p setOptions its default options.
+        bool enableInConfig(const std::filesystem::path& smfDirectory, const SmfMod& mod, const std::string& orderKey,
+            const bool setOptions, const std::function<std::string(const std::string&)>& quoted) {
+            const std::filesystem::path configFile = smfDirectory / "config.json";
+            std::string source;
+            {
+                std::ifstream stream(configFile, std::ios::binary);
+                require(stream.good(), "Could not open Simple Mod Framework's " + configFile.string() + ".");
+                source.assign((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+            }
+            const Json5Value config = Json5Parser(source, configFile.string()).parseDocument();
+            const Json5Value* loadOrder = config.member(orderKey);
+            require(loadOrder && loadOrder->type == Json5Value::Type::Array,
+                "Simple Mod Framework's config.json has no " + orderKey + " list.");
+            if (std::ranges::any_of(loadOrder->items, [&mod](const Json5Value& item) { return item.text == mod.id; })) {
+                return false;
+            }
+            // The edits are made from the end of the file backwards, so each insertion point is still where it was.
+            std::vector<std::pair<size_t, std::string>> insertions;
+            // Like enabling the mod in SMF's Mod Manager: it is added last, so it wins over the others, with the
+            // options that are on by default.
+            insertions.emplace_back(loadOrder->end, containerInsertion(*loadOrder, quoted(mod.id)));
+            const Json5Value* modOptions = config.member("modOptions");
+            if (setOptions && mod.hasOptions && modOptions && modOptions->type == Json5Value::Type::Object &&
+                !modOptions->member(mod.id)) {
+                std::string options = json5String(mod.id) + ":[";
+                for (size_t index = 0; index < mod.defaultOptions.size(); ++index) {
+                    options += (index == 0 ? "" : ",") + json5String(mod.defaultOptions[index]);
+                }
+                insertions.emplace_back(modOptions->end, containerInsertion(*modOptions, options + "]"));
+            }
+            std::ranges::sort(insertions, std::greater{});
+            for (const auto& [offset, text] : insertions) {
+                source.insert(offset, text);
+            }
+            // Check the edited file still reads and now lists the mod before replacing the original.
+            const Json5Value edited = Json5Parser(source, "the edited config.json").parseDocument();
+            const Json5Value* editedOrder = edited.member(orderKey);
+            require(editedOrder &&
+                    std::ranges::any_of(
+                        editedOrder->items, [&mod](const Json5Value& item) { return item.text == mod.id; }),
+                "Could not add " + mod.id + " to Simple Mod Framework's " + orderKey + ".");
+            const std::filesystem::path temporary = configFile.string() + ".navkit-tmp";
+            {
+                std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+                stream << source;
+                require(stream.good(), "Could not write " + temporary.string() + ".");
+            }
+            std::filesystem::rename(temporary, configFile);
+            return true;
         }
-        // Check the edited file still reads and now lists the mod before replacing the original.
-        const Json5Value edited = Json5Parser(source, "the edited config.json").parseDocument();
-        const Json5Value* editedOrder = edited.member("loadOrder");
-        require(editedOrder &&
-                std::ranges::any_of(editedOrder->items, [&mod](const Json5Value& item) { return item.text == mod.id; }),
-            "Could not add " + mod.id + " to Simple Mod Framework's loadOrder.");
-        const std::filesystem::path temporary = configFile.string() + ".navkit-tmp";
-        {
-            std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-            stream << source;
-            require(stream.good(), "Could not write " + temporary.string() + ".");
+    } // namespace
+
+    bool enableSmfMod(const std::filesystem::path& smfDirectory, const SmfMod& mod) {
+        return enableInConfig(smfDirectory, mod, "loadOrder", true, json5String);
+    }
+
+    bool enableSmfV3Mod(const std::filesystem::path& smfV3Directory, const SmfMod& mod) {
+        return enableInConfig(smfV3Directory, mod, "deployOrder", false, jsonString);
+    }
+
+    std::string smfV3Problem(
+        const std::filesystem::path& smfV3Directory, const std::filesystem::path& contentDirectory) {
+        if (smfV3Directory.empty() || !std::filesystem::is_regular_file(smfV3Directory / smfV3ExecutableName) ||
+            !std::filesystem::is_regular_file(smfV3Directory / "config.json")) {
+            return "The SMF v3 folder must hold \"" + std::string(smfV3ExecutableName) +
+                "\" and its config.json. Run SMF v3 once if it has no config.json.";
         }
-        std::filesystem::rename(temporary, configFile);
-        return true;
+        const std::filesystem::path relative =
+            withoutTrailingSeparator(std::filesystem::absolute(contentDirectory))
+                .lexically_relative(withoutTrailingSeparator(std::filesystem::absolute(smfV3Directory / "Mods")));
+        const std::vector<std::filesystem::path> parts(relative.begin(), relative.end());
+        if (parts.size() < 2 || parts.front() == "..") {
+            return "The game files output directory must be a content folder of a mod in the SMF v3 folder: "
+                   "<SMF v3>\\Mods\\<mod>\\content.";
+        }
+        const std::filesystem::path modFolder = smfV3Directory / "Mods" / parts.front();
+        const std::filesystem::path manifestFile = modFolder / "manifest.json";
+        if (!std::filesystem::is_regular_file(manifestFile)) {
+            return "The SMF v3 mod " + modFolder.string() + " has no manifest.json.";
+        }
+        const Json5Value manifest = readJson5File(manifestFile);
+        const Json5Value* version = manifest.member("frameworkVersion");
+        if (!version || !version->text.starts_with("3.")) {
+            return "The mod " + modFolder.string() + " is not an SMF v3 mod. Upgrade it with SMF v3 first.";
+        }
+        const std::filesystem::path folder = relative.lexically_relative(parts.front());
+        const Json5Value* data = manifest.member("data");
+        const Json5Value* folders = data ? data->member("contentFolders") : nullptr;
+        if (!folders || std::ranges::none_of(folders->items, [&folder](const Json5Value& item) {
+                return toLower(withoutTrailingSeparator(std::filesystem::path(item.text)).generic_string()) ==
+                    toLower(folder.generic_string());
+            })) {
+            return "The manifest.json of " + modFolder.string() + " does not list \"" + folder.generic_string() +
+                "\" in its data.contentFolders.";
+        }
+        return {};
+    }
+
+    SmfMod smfV3ModForContent(
+        const std::filesystem::path& smfV3Directory, const std::filesystem::path& contentDirectory) {
+        const std::filesystem::path mods = withoutTrailingSeparator(std::filesystem::absolute(smfV3Directory / "Mods"));
+        const std::filesystem::path relative =
+            withoutTrailingSeparator(std::filesystem::absolute(contentDirectory)).lexically_relative(mods);
+        const std::string folder = relative.begin()->string();
+        SmfMod mod{folder, folder};
+        const Json5Value manifest = readJson5File(mods / folder / "manifest.json");
+        if (const Json5Value* id = manifest.member("id"); id && id->type == Json5Value::Type::String) {
+            mod.id = id->text;
+        }
+        // A name may also be given per language.
+        if (const Json5Value* name = manifest.member("name"); name && name->type == Json5Value::Type::String) {
+            mod.name = name->text;
+        }
+        return mod;
+    }
+
+    std::vector<std::string> partitionNamesIn(const std::string& packageDefinition) {
+        static const std::regex pattern(R"(@partition name=(\S+))");
+        std::vector<std::string> names;
+        for (std::sregex_iterator match(packageDefinition.begin(), packageDefinition.end(), pattern), end; match != end;
+            ++match) {
+            names.push_back((*match)[1].str());
+        }
+        return names;
+    }
+
+    std::string decryptPackageDefinition(const std::vector<char>& encrypted) {
+        // A 16-byte signature and a checksum, then XTEA blocks of 8 bytes.
+        constexpr std::array<unsigned char, 16> signature{
+            0x22, 0x3d, 0x6f, 0x9a, 0xb3, 0xf8, 0xfe, 0xb6, 0x61, 0xd9, 0xcc, 0x1c, 0x62, 0xde, 0x83, 0x41};
+        constexpr std::array<uint32_t, 4> key{0x30F95282, 0x1F48C419, 0x295F8548, 0x2A78366D};
+        constexpr size_t headerSize = signature.size() + 4;
+        require(encrypted.size() > headerSize && std::memcmp(encrypted.data(), signature.data(), signature.size()) == 0,
+            "packagedefinition.txt is not encrypted as expected.");
+        std::string text;
+        for (size_t offset = headerSize; offset + 8 <= encrypted.size(); offset += 8) {
+            std::array<uint32_t, 2> block;
+            std::memcpy(block.data(), encrypted.data() + offset, sizeof(block));
+            uint32_t sum = 0xC6EF3720;
+            for (int round = 0; round < 32; ++round) {
+                block[1] -= ((block[0] << 4 ^ block[0] >> 5) + block[0]) ^ (sum + key[sum >> 11 & 3]);
+                sum += 0x61C88647;
+                block[0] -= ((block[1] << 4 ^ block[1] >> 5) + block[1]) ^ (sum + key[sum & 3]);
+            }
+            text.append(reinterpret_cast<const char*>(block.data()), sizeof(block));
+        }
+        return text.substr(0, text.find('\0'));
+    }
+
+    std::vector<std::string> readPartitionNames(const std::filesystem::path& hitmanDirectory) {
+        const std::filesystem::path file = hitmanDirectory / "Runtime" / "packagedefinition.txt";
+        std::vector<std::string> names = partitionNamesIn(decryptPackageDefinition(readBinaryFile(file)));
+        require(!names.empty(), file.string() + " names no partitions.");
+        return names;
+    }
+
+    std::string contentChunkFolder(const GenerationOptions& options, const std::string& chunk) {
+        if (options.smfV3Directory.empty()) {
+            return chunk;
+        }
+        const size_t number = std::stoul(chunk.substr(std::string("chunk").size()));
+        require(number < options.partitionNames.size(), "The game has no partition for " + chunk + ".");
+        return options.partitionNames[number];
     }
 
     void resetNavKitState() {
@@ -841,14 +981,15 @@ namespace NavKit::Bulk {
     void ensureHitmanClosed(const std::filesystem::path& hitmanDirectory) {
         if (isHitmanRunning(hitmanDirectory)) {
             closeHitmanGame(hitmanDirectory);
-            // Give Steam a moment to register the exit before the next -applaunch.
-            std::this_thread::sleep_for(std::chrono::seconds(5));
+            // Give Steam a moment to register the exit before the next -applaunch. There is none after a cancel.
+            sleepUnlessCancelled(std::chrono::seconds(5));
         }
     }
 
     std::string extractedFileName(const std::string& hash, const std::string& type) {
-        // navkit-rpkg-lib unpacks a GFXF to the GFX it holds.
-        return hash + "." + (type == "GFXF" ? std::string("GFX") : type);
+        // navkit-rpkg-lib unpacks a GFXF to the GFX it holds, and has no SCDA type: it writes a CRMD's bytes as they
+        // are.
+        return hash + "." + (type == "GFXF" ? "GFX" : type == "SCDA" ? "CRMD" : type);
     }
 
     std::filesystem::path extractResource(const std::filesystem::path& hitmanDirectory, const std::string& hash,
@@ -856,7 +997,7 @@ namespace NavKit::Bulk {
         std::filesystem::create_directories(folder);
         const char* hashes[] = {hash.c_str()};
         extract_resources_from_rpkg((hitmanDirectory / "Runtime").string().c_str(), hashes, 1, Rpkg::partitionManager,
-            folder.string().c_str(), type.c_str(), Logger::rustLogCallback);
+            folder.string().c_str(), type == "SCDA" ? "CRMD" : type.c_str(), Logger::rustLogCallback);
         const std::filesystem::path extracted = folder / extractedFileName(hash, type);
         requireNonEmptyFile(extracted, "Extracted " + type + " " + hash);
         return extracted;
@@ -875,7 +1016,9 @@ namespace NavKit::Bulk {
                 waitForMissionToLoad(mission.scene, deadline);
                 extractSceneFromRunningGame(directory, deadline, settleTimes[attempt]);
                 if (smokeTest) {
-                    std::this_thread::sleep_for(std::chrono::seconds(20));
+                    if (!sleepUnlessCancelled(std::chrono::seconds(20))) {
+                        throw Cancelled();
+                    }
                     require(isHitmanRunning(options.hitmanDirectory),
                         "HITMAN exited while running the mission with the generated files.");
                 }
@@ -884,7 +1027,7 @@ namespace NavKit::Bulk {
                 return;
             } catch (const std::exception& error) {
                 ensureHitmanClosed(options.hitmanDirectory);
-                if (attempt + 1 == settleTimes.size()) {
+                if (attempt + 1 == settleTimes.size() || cancelRequested()) {
                     throw;
                 }
                 log(LogLevel::Warning,
@@ -918,11 +1061,14 @@ namespace NavKit::Bulk {
         const std::set<std::string>& listedScenes, const std::filesystem::path& workDirectory, MissionResult& result,
         const PhaseCallback& onPhase) {
         const auto phase = [&onPhase](const Phase value, const std::string& description) {
+            // Each phase is where a cancel stops the mission.
+            throwIfCancelled();
             if (onPhase) {
                 onPhase(value, description);
             }
         };
-        require(options.types.navp || options.types.airg || options.types.crmd || options.types.gfxf,
+        require(
+            options.types.navp || options.types.airg || options.types.crmd || options.types.gfxf || options.types.scda,
             "No file type is selected.");
         std::filesystem::create_directories(workDirectory);
         NavKitSettings::getInstance().outputFolder = workDirectory.string();
@@ -1000,7 +1146,7 @@ namespace NavKit::Bulk {
         } else if (gfxfs.empty()) {
             result.warnings.push_back("The scene references no GFXF of its own; no map was generated.");
         }
-        require(!navps.empty() || !airgs.empty() || !gfxfs.empty() || options.types.crmd,
+        require(!navps.empty() || !airgs.empty() || !gfxfs.empty() || options.types.crmd || options.types.scda,
             "Every selected file the scene uses belongs to another mission.");
         if (gfxfs.size() > 1) {
             result.warnings.push_back("The scene references " + std::to_string(gfxfs.size()) +
@@ -1016,27 +1162,57 @@ namespace NavKit::Bulk {
         phase(Phase::BuildingGlb,
             "Extracted " + std::to_string(Scene::getInstance().meshes.size()) + " meshes and " +
                 std::to_string(Scene::getInstance().crowds.size()) + " crowds; building the GLB with Blender");
-        // The map layers are rendered in the same Blender run. If that run fails, it is repeated without them, so a
-        // problem with the map costs only the GFXF.
-        bool mapLayersRendered = !gfxfs.empty();
-        try {
-            extractAssetsAndBuildGlb(options.hitmanDirectory, options.blenderExecutable, workDirectory,
-                options.keepSceneFiles, mapLayersRendered);
-        } catch (const std::exception& error) {
-            if (!mapLayersRendered) {
-                throw;
+        extractAssetsAndBuildGlb(
+            options.hitmanDirectory, options.blenderExecutable, workDirectory, options.keepSceneFiles);
+        // Before the map, which shows tall grass.
+        std::vector<Scda::Built> scdas;
+        if (options.types.scda) {
+            phase(Phase::BuildingScda, "Building the SCDAs of the scatter boxes");
+            const std::vector<Json::Scatter>& scatters = Scene::getInstance().scatters;
+            if (std::ranges::any_of(scatters, ScatterData::isBuiltByNavKit)) {
+                try {
+                    rcMeshLoaderGlb mesh;
+                    require(mesh.load((workDirectory / "output.glb").string()), "Could not read the GLB.");
+                    Scda::Result built = Scda::getInstance().build(
+                        scatters, Scda::getInstance().groundTriangles(mesh), workDirectory / Scda::FOLDER_NAME);
+                    for (const Scda::Built& one : built.built) {
+                        info() << "Built SCDA " << one.hash << " of scatter box " << one.name << ": "
+                               << one.instanceCount << " instances";
+                    }
+                    result.warnings.insert(result.warnings.end(), built.warnings.begin(), built.warnings.end());
+                    Scda::useBuilt(built.built);
+                    scdas = std::move(built.built);
+                } catch (const std::exception& error) {
+                    result.warnings.push_back(std::string("Could not build the SCDAs: ") + error.what());
+                }
+            } else {
+                result.warnings.push_back("The scene has no NavKit scatter boxes; no SCDA was generated.");
             }
-            result.warnings.push_back(std::string("Blender failed while rendering the map layers (") + error.what() +
-                "); built the GLB without them, and the mission keeps its official GFXF.");
-            mapLayersRendered = false;
-            extractAssetsAndBuildGlb(
-                options.hitmanDirectory, options.blenderExecutable, workDirectory, options.keepSceneFiles, false);
         }
-        // AIRG and CRMD generation both read the NAVP, so it is built even when it is not written.
+        // AIRG, CRMD and GFXF generation all read the NAVP, so it is built even when it is not written.
         std::filesystem::path navpFile;
-        if (!navps.empty() || !airgs.empty() || options.types.crmd) {
+        if (!navps.empty() || !airgs.empty() || !gfxfs.empty() || options.types.crmd) {
             phase(Phase::BuildingNavp, "Building the NAVP");
             navpFile = buildNavp(workDirectory);
+        }
+        // The map layers are drawn by a process of their own while the AIRG, which takes far longer, is built. A
+        // problem with the map costs only the GFXF. Elsewhere than on Windows, wxWidgets runs processes from the main
+        // thread only, so they are drawn afterwards.
+        std::future<std::filesystem::path> mapLayers;
+        if (!gfxfs.empty()) {
+            // In the style of the mission's official map, when that is known.
+            const GfxMapStyle::Preset* preset = GfxMapStyle::findPreset(Gfxf::stylePresets(), mission.scene);
+            Gfxf::getInstance().mapStyle = preset == nullptr ? GfxMapStyle::Style{} : preset->style;
+            detail() << "Map style: " << (preset == nullptr ? "NavKit's defaults" : preset->name);
+            Gfxf::extractMapResources(options.hitmanDirectory, workDirectory);
+#ifdef _WIN32
+            constexpr std::launch launch = std::launch::async;
+#else
+            constexpr std::launch launch = std::launch::deferred;
+#endif
+            mapLayers = std::async(launch, [blender = options.blenderExecutable, workDirectory] {
+                return renderMapLayers(blender, workDirectory);
+            });
         }
         std::filesystem::path airgFile;
         if (!airgs.empty()) {
@@ -1044,9 +1220,10 @@ namespace NavKit::Bulk {
             airgFile = buildAirg(workDirectory);
         }
         std::filesystem::path gfxfFile;
-        if (mapLayersRendered) {
+        if (mapLayers.valid()) {
             phase(Phase::BuildingGfxf, "Building the GFXF");
             try {
+                mapLayers.get();
                 gfxfFile = Gfxf::getInstance().buildGfxfFiles(workDirectory);
             } catch (const std::exception& error) {
                 result.warnings.push_back(
@@ -1065,6 +1242,11 @@ namespace NavKit::Bulk {
             for (const SceneResource* gfxf : gfxfs) {
                 writeMissionFile(options, mission, *gfxf, gfxfFile, result);
             }
+        }
+        if (!scdas.empty()) {
+            const std::optional<ResourceInfo> scene = getResourceInfo(result.sceneHash);
+            require(scene.has_value(), "Could not find the scene's chunk for its SCDAs.");
+            writeScatterData(options, mission, baseChunk(scene->partition), scdas, result);
         }
         if (options.types.crmd) {
             generateCrmds(options, mission, resources, crmdOwners, workDirectory, result, onPhase);
@@ -1140,39 +1322,108 @@ namespace NavKit::Bulk {
         return smfDirectory;
     }
 
+    namespace {
+        /// Runs @p executable in @p directory, after closing HITMAN and releasing the scanned RPKGs.
+        unsigned long runSmf(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& executable,
+            const std::vector<std::wstring>& arguments, const std::filesystem::path& logFile) {
+            const std::string name = executable.filename().string();
+            require(std::filesystem::is_regular_file(executable),
+                "Could not find Simple Mod Framework's " + name + " at " + executable.string() + ".");
+            ensureHitmanClosed(hitmanDirectory);
+            // The scanned packages keep the RPKGs open, which stops SMF from writing its patch RPKGs.
+            if (Rpkg::partitionManager != nullptr) {
+                free_partition_manager(Rpkg::partitionManager);
+                Rpkg::partitionManager = nullptr;
+                Rpkg::extractionDataInitComplete = false;
+            }
+#ifdef _WIN32
+            std::filesystem::create_directories(logFile.parent_path());
+            constexpr int attempts = 2;
+            for (int attempt = 1; attempt <= attempts; ++attempt) {
+                info() << "Deploying mods with Simple Mod Framework (log: " << logFile.string() << ")";
+                unsigned long exitCode = 0;
+                if (runLoggedCommand(executable, arguments, executable.parent_path(), logFile, std::chrono::minutes(15),
+                        exitCode) == CommandResult::Finished) {
+                    return exitCode;
+                }
+                log(LogLevel::Warning, name + " did not finish within 15 minutes and was stopped.");
+            }
+            throw std::runtime_error(
+                "Simple Mod Framework's " + name + " did not finish; see " + logFile.string() + ".");
+#else
+            (void)arguments;
+            (void)logFile;
+            throw std::runtime_error("Deploying with Simple Mod Framework is only supported on Windows.");
+#endif
+        }
+    } // namespace
+
     void deployWithSmf(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& smfDirectory,
         const std::filesystem::path& logFile) {
-        const std::filesystem::path deployExecutable = smfDirectory / "Deploy.exe";
-        require(std::filesystem::is_regular_file(deployExecutable),
-            "Could not find Simple Mod Framework's Deploy.exe at " + deployExecutable.string() + ".");
-        ensureHitmanClosed(hitmanDirectory);
-        // The scanned packages keep the RPKGs open, which stops SMF from writing its patch RPKGs.
-        if (Rpkg::partitionManager != nullptr) {
-            free_partition_manager(Rpkg::partitionManager);
-            Rpkg::partitionManager = nullptr;
-            Rpkg::extractionDataInitComplete = false;
-        }
-#ifdef _WIN32
-        std::filesystem::create_directories(logFile.parent_path());
-        constexpr int attempts = 2;
-        for (int attempt = 1; attempt <= attempts; ++attempt) {
-            info() << "Deploying mods with Simple Mod Framework (log: " << logFile.string() << ")";
-            unsigned long exitCode = 0;
-            if (runLoggedCommand(deployExecutable, {}, smfDirectory, logFile, std::chrono::minutes(15), exitCode) ==
-                CommandResult::Finished) {
-                require(exitCode == 0,
-                    "Simple Mod Framework's Deploy.exe failed with exit code " + std::to_string(exitCode) + "; see " +
-                        logFile.string() + ".");
-                info() << "Deploy finished.";
-                return;
+        const unsigned long exitCode = runSmf(hitmanDirectory, smfDirectory / "Deploy.exe", {}, logFile);
+        require(exitCode == 0,
+            "Simple Mod Framework's Deploy.exe failed with exit code " + std::to_string(exitCode) + "; see " +
+                logFile.string() + ".");
+        info() << "Deploy finished.";
+    }
+
+    std::string smfV3DeployError(const std::string& deployLog) {
+        // "<time>\t<level>\t<module>\t<place>\t<message>"; a message may go on over more lines.
+        std::istringstream lines(deployLog);
+        for (std::string line; std::getline(lines, line);) {
+            std::istringstream fields(line);
+            std::string time, level, module, place, message;
+            if (std::getline(fields, time, '\t') && std::getline(fields, level, '\t') && level == "ERROR" &&
+                std::getline(fields, module, '\t') && std::getline(fields, place, '\t')) {
+                std::getline(fields, message);
+                if (!message.empty() && message.back() == '\r') {
+                    message.pop_back();
+                }
+                return message.empty() ? "an error without a message" : message;
             }
-            log(LogLevel::Warning, "Deploy.exe did not finish within 15 minutes and was stopped.");
         }
-        throw std::runtime_error("Simple Mod Framework's Deploy.exe did not finish; see " + logFile.string() + ".");
-#else
-        (void)logFile;
-        throw std::runtime_error("Deploying with Simple Mod Framework is only supported on Windows.");
-#endif
+        return {};
+    }
+
+    void deployWithSmfV3(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& smfV3Directory,
+        const std::filesystem::path& logFile) {
+        const Json5Value config = readJson5File(smfV3Directory / "config.json");
+        const Json5Value* alternative = config.member("useAlternativeOutputDirectory");
+        require(!alternative || alternative->type == Json5Value::Type::Null ||
+                (alternative->type == Json5Value::Type::Boolean && !alternative->boolean),
+            "SMF v3 is set to an alternative output directory, where the deployed files can't be checked. Turn that "
+            "off "
+            "in SMF v3's settings.");
+        const std::filesystem::path deployLog = smfV3Directory / "Deploy.log";
+        std::error_code ignored;
+        const auto logTimeBefore = std::filesystem::last_write_time(deployLog, ignored);
+        const bool hadLog = !ignored;
+        const unsigned long exitCode =
+            runSmf(hitmanDirectory, smfV3Directory / smfV3ExecutableName, {L"deploy", L"--non-interactive"}, logFile);
+        // SMF v3 can finish with exit code 0 after an error, so its own log decides.
+        const auto logTime = std::filesystem::last_write_time(deployLog, ignored);
+        require(!ignored && (!hadLog || logTime > logTimeBefore),
+            "SMF v3 did not write its Deploy.log (exit code " + std::to_string(exitCode) + "); see " +
+                logFile.string() + ".");
+        const std::vector<char> contents = readBinaryFile(deployLog);
+        const std::string error = smfV3DeployError({contents.begin(), contents.end()});
+        require(error.empty(), "SMF v3 could not deploy: " + error + " See " + deployLog.string() + ".");
+        require(exitCode == 0,
+            "SMF v3's deployment failed with exit code " + std::to_string(exitCode) + "; see " + logFile.string() +
+                ".");
+        info() << "Deploy finished.";
+    }
+
+    void writeScatterData(const GenerationOptions& options, const Mission& mission, const std::string& chunk,
+        const std::vector<Scda::Built>& built, MissionResult& result) {
+        for (const Scda::Built& one : built) {
+            writeMissionFile(options, mission, {one.hash, "SCDA", chunk, {}}, one.file, result);
+            const std::filesystem::path& metadata = options.smfV3Directory.empty() ? one.metaFile : one.metadataFile;
+            std::filesystem::copy_file(metadata,
+                options.contentDirectory / contentChunkFolder(options, chunk) / slugify(mission.name) /
+                    metadata.filename(),
+                std::filesystem::copy_options::overwrite_existing);
+        }
     }
 
     std::vector<char> deployedContents(const std::string& type, const std::filesystem::path& file) {

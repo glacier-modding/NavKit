@@ -1,7 +1,6 @@
 """Run with blender -b --factory-startup --python-exit-code 1 -P this_file."""
 import importlib.util
 import json
-import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -64,241 +63,6 @@ class CollectionHierarchyTests(unittest.TestCase):
         self.assertNotEqual(outer, unrelated)
         self.assertEqual(len(unrelated.children), 0)
 
-    def add_box(self, name, collection, minimum, maximum):
-        return self.add_boxes(name, collection, [(minimum, maximum)])
-
-    def add_boxes(self, name, collection, boxes):
-        """One mesh object made of closed boxes, each given as (minimum corner, maximum corner)."""
-        vertices, faces = [], []
-        for (x0, y0, z0), (x1, y1, z1) in boxes:
-            base = len(vertices)
-            vertices += [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
-                         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
-            faces += [tuple(base + index for index in face) for face in
-                      ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))]
-        data = bpy.data.meshes.new(name)
-        data.from_pydata(vertices, [], faces)
-        data.update()
-        obj = bpy.data.objects.new(name, data)
-        collection.objects.link(obj)
-        return obj
-
-    def test_map_layer_svg_contains_only_meshes_in_inclusion_volume(self):
-        # Floors smaller than GFX_MINIMUM_FLOOR_ISLAND are dropped, so use 4 x 4 m slabs.
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0), scale=(4, 4, 1))
-        bpy.ops.mesh.primitive_cube_add(size=1, location=(20, 0, 0), scale=(4, 4, 1))
-        nav_data = {
-            "volumeBoxes": [{
-                "id": "map-volume",
-                "position": {"x": 0, "y": 0, "z": 0},
-                "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                "scale": {"data": {"x": 6, "y": 6, "z": 4}},
-            }],
-            "mapSpaceConfigs": [{
-                "inclusions": {"data": ["map-volume"]},
-            }],
-        }
-        with tempfile.TemporaryDirectory() as output_dir:
-            glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.glb"))
-            svg = (Path(output_dir) / "output_00.svg").read_text(encoding="utf-8")
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=0.003, location=(0, 0, 0))
-        with tempfile.TemporaryDirectory() as output_dir:
-            glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.glb"))
-            svg_with_speck = (Path(output_dir) / "output_00.svg").read_text(encoding="utf-8")
-        # The cube's top is a floor (indoor, as nothing names it outdoor); the cube outside the volume is left out.
-        self.assertIn(glacier.GFX_INTERIOR_FLOOR_COLOR, svg)
-        self.assertNotIn("20.00", svg)
-        self.assertEqual(svg.count("<path"), svg_with_speck.count("<path"))
-
-    def test_map_layer_svg_uses_official_palette_and_keeps_empty_layers_transparent(self):
-        outdoor = bpy.data.collections.new("Outdoor")
-        interior = bpy.data.collections.new("Rooms")
-        # Rooms named after their stairs must not turn the whole room into stairs.
-        stairs = bpy.data.collections.new("203_Room_Indoor_StairwayBottom")
-        for collection in (outdoor, interior, stairs):
-            bpy.context.scene.collection.children.link(collection)
-        self.add_box("outside_floor", outdoor, (-4, -2, -0.2), (-1, 2, 0))
-        self.add_box("inside_floor", interior, (-1, -2, -0.2), (2, 2, 0))
-        self.add_box("inside_wall", interior, (-1, 1.5, 0), (2, 1.8, 3))
-        self.add_box("inside_stair_landing", stairs, (2, -2, -0.2), (4, 2, 0))
-        # A flight of six 0.2 m steps going 0.3 m each, one metre wide, as one mesh.
-        self.add_boxes("inside_stair_flight", stairs, [((2 + 0.3 * step, -0.5, 0), (2.3 + 0.3 * step, 0.5,
-                                                                                    0.2 * (step + 1)))
-                                                       for step in range(6)])
-        nav_data = {
-            "volumeBoxes": [{
-                "id": "map-volume",
-                "position": {"x": 0, "y": 0, "z": 0},
-                "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                "scale": {"data": {"x": 8, "y": 4, "z": 4}},
-            }],
-            "mapSpaceConfigs": [
-                {"name": "MapSpaceConfig_00", "inclusions": {"data": ["map-volume"]}},
-                {"name": "MapSpaceConfig_01", "inclusions": {"data": []}},
-                {"name": "MapSpaceConfig_SAT", "inclusions": {"data": [""]}},
-            ],
-        }
-        with tempfile.TemporaryDirectory() as output_dir:
-            glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.glb"))
-            first_layer = (Path(output_dir) / "output_00.svg").read_text(encoding="utf-8")
-            empty_layer = (Path(output_dir) / "output_01.svg").read_text(encoding="utf-8")
-            background = (Path(output_dir) / "output_background.svg").read_text(encoding="utf-8")
-            # The satellite config is the background, not a third layer.
-            self.assertFalse((Path(output_dir) / "output_02.svg").exists())
-
-        for color in (glacier.GFX_EXTERIOR_FLOOR_COLOR, glacier.GFX_INTERIOR_FLOOR_COLOR, glacier.GFX_STAIRS_COLOR,
-                      glacier.GFX_WALL_COLOR):
-            self.assertIn('fill="' + color + '"', first_layer)
-        # Floors first, then stairs, then the walls as solid shapes (no strokes), like the official maps.
-        self.assertLess(first_layer.find(glacier.GFX_EXTERIOR_FLOOR_COLOR), first_layer.find(glacier.GFX_STAIRS_COLOR))
-        self.assertLess(first_layer.find(glacier.GFX_STAIRS_COLOR), first_layer.find(glacier.GFX_WALL_COLOR))
-        self.assertNotIn("stroke=", first_layer)
-        # Only the flight's treads are stairs (canvas y 1.5 to 2.5): the stair room's landing stays floor.
-        stair_path = [line for line in first_layer.splitlines() if glacier.GFX_STAIRS_COLOR in line][0]
-        stair_y = [float(value) for value in
-                   stair_path.split('d="')[1].replace("M", " ").replace("Z", " ").split()[1::2]]
-        self.assertGreaterEqual(min(stair_y), 1.3)
-        self.assertLessEqual(max(stair_y), 2.7)
-        # A layer above shows the floors below it, on a canvas-sized transparent base.
-        self.assertIn('fill="#000000" fill-opacity="0"', empty_layer)
-        self.assertNotIn(glacier.GFX_STAIRS_COLOR, empty_layer)
-        self.assertIn(glacier.GFX_BACKGROUND_COLOR, background)
-
-    def test_background_leaves_flagged_water_out_of_the_land(self):
-        rooms = bpy.data.collections.new("Rooms")
-        bpy.context.scene.collection.children.link(rooms)
-        self.add_box("west_floor", rooms, (-10, -5, -0.2), (0, 5, 0))
-        # A water surface over the east half of the canvas, below the floor.
-        water_data = bpy.data.meshes.new("00000000000000CC_0")
-        water_data.from_pydata([(0, -5, -0.5), (10, -5, -0.5), (10, 5, -0.5), (0, 5, -0.5)], [], [(0, 1, 2, 3)])
-        water_data.update()
-        water = bpy.data.objects.new("00000000000000CC_0", water_data)
-        rooms.objects.link(water)
-        nav_data = {
-            "volumeBoxes": [{"id": "map-volume", "position": {"x": 0, "y": 0, "z": 0},
-                             "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                             "scale": {"data": {"x": 20, "y": 10, "z": 4}}}],
-            "mapSpaceConfigs": [{"name": "MapSpaceConfig_00", "inclusions": {"data": ["map-volume"]}},
-                                {"name": "MapSpaceConfig_SAT", "inclusions": {"data": ["map-volume"]}}],
-        }
-
-        def render():
-            with tempfile.TemporaryDirectory() as output_dir:
-                glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.gltf"))
-                return ((Path(output_dir) / "output_background.svg").read_text(encoding="utf-8"),
-                        (Path(output_dir) / "output_00.svg").read_text(encoding="utf-8"))
-
-        def land_x_range(background):
-            land_path = [line for line in background.splitlines()
-                         if 'fill="' + glacier.GFX_EXTERIOR_FLOOR_COLOR + '"' in line][0]
-            numbers = re.findall(r"-?\d+(?:\.\d+)?", land_path.split('d="')[1].split('"')[0])
-            xs = [float(value) for value in numbers[0::2]]
-            return min(xs), max(xs)
-
-        # Without the flag the surface is plain ground; with it, the land stops where the water starts.
-        unflagged_background, _ = render()
-        glacier.apply_water_material(water)
-        self.assertTrue(glacier.is_water_object(water))
-        background, layer = render()
-        self.assertGreater(land_x_range(unflagged_background)[1], 15.0)
-        self.assertLessEqual(land_x_range(background)[1], 11.0)
-        # The water is not drawn as a floor of the layer either.
-        self.assertNotIn(glacier.GFX_OTHER_LEVEL_COLOR, layer)
-
-    def test_floor_outside_every_volume_goes_to_the_slice_of_its_height(self):
-        # The ground floor's volume covers only the south half of the canvas, while the upper floor's covers
-        # all of it: a ground-level floor in the north half is in no volume, but is still on the ground floor.
-        rooms = bpy.data.collections.new("Rooms")
-        bpy.context.scene.collection.children.link(rooms)
-        self.add_box("north_floor", rooms, (-2, 1, -0.2), (2, 5, 0))
-        self.add_box("upper_floor", rooms, (-2, -5, 2.8), (2, -1, 3))
-
-        def volume(name, z, depth, south_only):
-            return {"id": name, "position": {"x": 0, "y": -3 if south_only else 0, "z": z},
-                    "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                    "scale": {"data": {"x": 12, "y": 6 if south_only else 12, "z": depth}}}
-
-        nav_data = {
-            "volumeBoxes": [volume("ground", 0, 2, True), volume("upper", 3, 4, False)],
-            "mapSpaceConfigs": [{"name": "MapSpaceConfig_F0", "inclusions": {"data": ["ground"]}},
-                                {"name": "MapSpaceConfig_F1", "inclusions": {"data": ["upper"]}}],
-        }
-        with tempfile.TemporaryDirectory() as output_dir:
-            glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.glb"))
-            ground = (Path(output_dir) / "output_00.svg").read_text(encoding="utf-8")
-        floor_path = [line for line in ground.splitlines() if glacier.GFX_INTERIOR_FLOOR_COLOR in line][0]
-        floor_y = [float(value) for value in
-                   floor_path.split('d="')[1].replace("M", " ").replace("Z", " ").split()[1::2]]
-        # Canvas y runs from the north edge (world y 6) down, so the north floor is at canvas y 1 to 5.
-        self.assertGreaterEqual(min(floor_y), 0.8)
-        self.assertLessEqual(max(floor_y), 5.2)
-
-    def test_tall_ship_over_indoor_rooms_is_not_the_shell(self):
-        # Like the Polarbear yacht: one hull mesh whose mast rises far above every map layer. Its deck lies over
-        # the indoor rooms in the hull, so it stays a floor. A tall wall with a ledge and no room is still shell.
-        rooms = bpy.data.collections.new("Rooms")
-        bpy.context.scene.collection.children.link(rooms)
-        self.add_boxes("ship_hull", rooms, [((-5, -3, 0), (5, 3, 3)), ((-0.2, -0.2, 3), (0.2, 0.2, 15))])
-        self.add_boxes("shell_wall", rooms, [((15, -3, 0), (20, 3, 2)), ((20, -3, 0), (21, 3, 15))])
-        nav_data = {
-            "volumeBoxes": [{"id": "map-volume", "position": {"x": 8, "y": 0, "z": 3},
-                             "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                             "scale": {"data": {"x": 30, "y": 8, "z": 6}}}],
-            "mapSpaceConfigs": [{"name": "MapSpaceConfig_Slice0", "inclusions": {"data": ["map-volume"]}}],
-            "rooms": [{"name": "101_Room_Indoor_Cabin", "position": {"x": 0, "y": 0, "z": 0},
-                       "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                       "roomExtentMin": {"data": {"x": -4, "y": -2, "z": 0}},
-                       "roomExtentMax": {"data": {"x": 4, "y": 2, "z": 2.9}}}],
-        }
-        with tempfile.TemporaryDirectory() as output_dir:
-            glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.glb"))
-            layer = (Path(output_dir) / "output_00.svg").read_text(encoding="utf-8")
-        floor_path = [line for line in layer.splitlines() if glacier.GFX_EXTERIOR_FLOOR_COLOR in line][0]
-        floor_x = [float(value) for value in
-                   floor_path.split('d="')[1].split('"')[0].replace("M", " ").replace("Z", " ").split()[0::2]]
-        # Canvas x is world x + 7: the deck is at canvas x 2 to 12, and the ledge (canvas x 22 to 27) is hidden.
-        self.assertLessEqual(min(floor_x), 2.2)
-        self.assertGreaterEqual(max(floor_x), 11.8)
-        self.assertLess(max(floor_x), 20)
-
-    def test_props_outside_the_shell_do_not_make_it_land(self):
-        # Like the Polarbear arena: a ring of tall walls with ledges encloses the floor, and backstage scaffolding
-        # stands outside it, high above every map layer. Only the inside of the ring is land.
-        rooms = bpy.data.collections.new("Rooms")
-        bpy.context.scene.collection.children.link(rooms)
-        self.add_box("inside_floor", rooms, (-5, -5, -0.2), (5, 5, 0))
-        for side in range(4):
-            def turn(x0, y0, x1, y1, z0, z1):
-                corners = [(x0, y0), (x1, y1)] if side % 2 == 0 else [(y0, x0), (y1, x1)]
-                if side >= 2:
-                    corners = [(-x, -y) for x, y in corners]
-                (ax, ay), (bx, by) = corners
-                return (min(ax, bx), min(ay, by), z0), (max(ax, bx), max(ay, by), z1)
-            self.add_boxes("shell_wall_" + str(side), rooms,
-                           [turn(17, -22, 20, 22, 0, 1), turn(20, -22, 22, 22, 0, 15)])
-        self.add_box("scaffolding", rooms, (38, 38, 20), (42, 42, 22))
-
-        def volume(name, z, size, depth):
-            return {"id": name, "position": {"x": 0, "y": 0, "z": z}, "rotation": {"w": 1, "x": 0, "y": 0, "z": 0},
-                    "scale": {"data": {"x": size, "y": size, "z": depth}}}
-
-        nav_data = {
-            "volumeBoxes": [volume("background", -10, 100, 2), volume("slice", 3, 60, 6)],
-            "mapSpaceConfigs": [{"name": "MapSpaceConfig_Background", "inclusions": {"data": ["background"]}},
-                                {"name": "MapSpaceConfig_Slice0", "inclusions": {"data": ["slice"]}}],
-            "meshes": [{"alocHash": "", "primHash": "00000000000000AA", "entity": {
-                "name": "plywood_support", "position": {"x": 40, "y": 40, "z": 20}}}],
-        }
-        with tempfile.TemporaryDirectory() as output_dir:
-            glacier.render_map_layers_for_gfx(nav_data, str(Path(output_dir) / "output.glb"))
-            background = (Path(output_dir) / "output_background.svg").read_text(encoding="utf-8")
-        land_path = [line for line in background.splitlines() if glacier.GFX_EXTERIOR_FLOOR_COLOR in line][0]
-        land = [float(value) for value in land_path.split('d="')[1].split('"')[0].replace("M", " ")
-                .replace("Z", " ").split()]
-        # Canvas coordinates are world + 50: the ring's inside is canvas 30 to 70.
-        self.assertGreaterEqual(min(land), 28)
-        self.assertLessEqual(max(land), 72)
-
 
 class InstanceBuildCullingTests(unittest.TestCase):
     """The instance build with the include-box filter, using a stand-in for PRIM loading."""
@@ -351,7 +115,7 @@ class InstanceBuildCullingTests(unittest.TestCase):
             nav_json = output_dir / "scene.nav.json"
             nav_json.write_text(json.dumps(nav_data), encoding="utf-8")
             self.assertEqual(glacier.glacier2glb(str(nav_json), str(output_dir / "output.glb"), "PRIM", "11111111",
-                                                 "instance", True, False, False, False), 0)
+                                                 "instance", True, False, False), 0)
             self.assertTrue((output_dir / "output.glb").exists())
 
         vertices = [obj.matrix_world @ vertex.co for obj in bpy.context.scene.objects if obj.type == "MESH"
@@ -375,7 +139,7 @@ class InstanceBuildCullingTests(unittest.TestCase):
             nav_json = output_dir / "scene.nav.json"
             nav_json.write_text(json.dumps(nav_data), encoding="utf-8")
             self.assertEqual(glacier.glacier2glb(str(nav_json), str(output_dir / "output.gltf"), "ALOC", "11111111",
-                                                 "instance", False, False, False, False), 0)
+                                                 "instance", False, False, False), 0)
             gltf = json.loads((output_dir / "output.gltf").read_text(encoding="utf-8"))
 
         self.assertEqual([material["name"] for material in gltf.get("materials", [])],
@@ -406,7 +170,7 @@ class InstanceBuildCullingTests(unittest.TestCase):
             nav_json = output_dir / "scene.nav.json"
             nav_json.write_text(json.dumps(nav_data), encoding="utf-8")
             self.assertEqual(glacier.glacier2glb(str(nav_json), str(output_dir / "output.blend"), "PRIM", "11111111",
-                                                 "instance", True, False, False, False), 0)
+                                                 "instance", True, False, False), 0)
 
         environment = bpy.data.collections["Environment"]
         folder, = environment.children

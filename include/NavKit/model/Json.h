@@ -384,6 +384,14 @@ namespace Json {
         std::string name;
         Inclusions inclusions;
 
+        // The horizontal extent of the inclusions and of the map markers the config force-includes. Scenes extracted
+        // before this field existed don't have it.
+        struct MapBounds {
+            float minX, minY, maxX, maxY;
+        };
+
+        std::optional<MapBounds> bounds;
+
         void writeJson(std::ostream& f) const;
 
         void readJson(simdjson::ondemand::object json);
@@ -543,6 +551,66 @@ namespace Json {
         explicit VolumeShapes(simdjson::ondemand::array volumeShapesJson);
 
         std::vector<VolumeShape> volumeShapes{};
+    };
+
+    // A ZScatterMaterialPrimitiveEntity: a mesh that a scatter material scatters.
+    class ScatterPrimitive {
+    public:
+        std::string prim;
+        float minSize = 1.0f;
+        float maxSize = 1.0f;
+        float weight = 1.0f;
+        // In degrees: the first, and up to how much is added to it.
+        Vec3 baseRotation{};
+        Vec3 randomRotation{};
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    // A ZScatterMaterialEntity.
+    class ScatterMaterial {
+    public:
+        float density = 0.0f; // there are density / 2 per metre along each side
+        float cutoffDistance = 0.0f;
+        float scaleBeginDistance = 0.0f;
+        float surfaceAdherence = 0.0f;
+        bool bend = false;
+        float bendConstraint = 0.0f;
+        std::vector<ScatterPrimitive> primitives;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    // A ZScatterContainerEntity, which scatters small meshes such as grass over the ground inside its box. Where each
+    // one is comes from its SCDA resource.
+    class Scatter : public CrowdEntityIdentity {
+    public:
+        Transform transform{};
+        Vec3 halfSize{};
+        std::string scatterData; // SCDA hash, empty when it has none
+        // The entity whose template the container is in, when it is in one. Scenes extracted before these fields
+        // existed don't have them.
+        std::string instanceId;
+        std::string instanceName;
+        unsigned int seed = 0;
+        std::vector<ScatterMaterial> materials;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class Scatters {
+    public:
+        Scatters() = default;
+
+        explicit Scatters(simdjson::ondemand::array scattersJson);
+
+        std::vector<Scatter> scatters{};
     };
 
     class CrowdTeleport : public CrowdEntityIdentity {

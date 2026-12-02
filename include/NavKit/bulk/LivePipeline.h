@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,6 +27,23 @@ namespace NavKit::LivePipeline {
     std::filesystem::path resourceFile(const std::string& name);
 
     void require(bool condition, std::string_view message);
+
+    /// Thrown from a step that stopped because cancel() was called.
+    class Cancelled : public std::runtime_error {
+    public:
+        Cancelled() : std::runtime_error("Stopped because the tool is closing.") {}
+    };
+
+    /// Asks the steps running on any thread to stop: waits for the game and polling loops end at their next check,
+    /// and a process started with runLoggedCommand is stopped. Work done inside NavKit itself, such as building a
+    /// NAVP or AIRG, finishes its step first.
+    void cancel();
+    void resetCancel();
+    [[nodiscard]] bool cancelRequested();
+    /// Throws Cancelled when cancel() was called.
+    void throwIfCancelled();
+    /// Waits @p duration, or less when cancel() is called; false when it was.
+    bool sleepUnlessCancelled(std::chrono::steady_clock::duration duration);
 
     void configureConsoleWidth();
 
@@ -99,11 +117,16 @@ namespace NavKit::LivePipeline {
 #ifdef _WIN32
     void terminateProcessTree(unsigned long processId);
 
+    /// Stops every process this process started, and the processes they started. HITMAN, which Steam starts, is not
+    /// one of them.
+    void terminateChildProcesses();
+
     enum class CommandResult { Finished, TimedOut };
 
     /// Runs @p executable with @p arguments through cmd.exe without a console or any of this process's handles, with
     /// stdin from NUL and its output appended to @p logFile, and stops it after @p timeout. Started as a child that
     /// inherited the caller's handles, SMF's Deploy.exe waited forever on a child process that had already exited.
+    /// Throws Cancelled, after stopping the process, when cancel() is called while it runs.
     CommandResult runLoggedCommand(const std::filesystem::path& executable, const std::vector<std::wstring>& arguments,
         const std::filesystem::path& workingDirectory, const std::filesystem::path& logFile,
         std::chrono::minutes timeout, unsigned long& exitCode);
@@ -121,7 +144,13 @@ namespace NavKit::LivePipeline {
     /// With @p alsoWriteGlb, Blender also writes the same geometry to outputDirectory/output.glb.
     void extractAssetsAndBuildGlb(const std::filesystem::path& hitmanDirectory,
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory,
-        bool alsoWriteGlb = false, bool renderMapLayers = false);
+        bool alsoWriteGlb = false);
+
+    /// Draws the map layers (output_background.svg and output_NN.svg) in outputDirectory from the scene, GLB and NAVP
+    /// JSON there, and what Gfxf::extractMapResources extracted, with GfxMap.py. It does not touch the loaded scene or
+    /// NAVP, so on Windows it can run beside buildAirg. Returns Blender's log, outputDirectory/blender_map.log.
+    std::filesystem::path renderMapLayers(
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory);
 
     /// Writes outputDirectory/output.blend from the scene and ALOCs already there. This is a separate Blender run
     /// because a .blend build adds the scene's volumes, which must stay out of the geometry the NAVP is built from.

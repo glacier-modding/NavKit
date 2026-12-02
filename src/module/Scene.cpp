@@ -134,6 +134,8 @@ void Scene::loadRoomsAndVolumes(
     volumeSpheres.clear();
     mapSpaceConfigs.clear();
     uiControls.clear();
+    scatters.clear();
+    backdrops.clear();
     std::string section = "Gates";
     try {
         Logger::log(NK_INFO, "Loading Gates.");
@@ -170,6 +172,24 @@ void Scene::loadRoomsAndVolumes(
             uiControls = Json::UIControls(uiControlsJson).uiControls;
         } else {
             Logger::log(NK_INFO, "No UI Controls found in scene file.");
+        }
+        section = "Scatters";
+        Logger::log(NK_INFO, "Loading Scatters.");
+        // Optional: scenes extracted before this field existed don't have it.
+        if (simdjson::ondemand::array scattersJson;
+            jsonDocument["scatters"].get_array().get(scattersJson) == simdjson::SUCCESS) {
+            scatters = Json::Scatters(scattersJson).scatters;
+        } else {
+            Logger::log(NK_INFO, "No Scatters found in scene file.");
+        }
+        section = "Backdrops";
+        Logger::log(NK_INFO, "Loading Backdrops.");
+        // Optional: scenes extracted before this field existed don't have it.
+        if (simdjson::ondemand::array backdropsJson;
+            jsonDocument["backdrops"].get_array().get(backdropsJson) == simdjson::SUCCESS) {
+            backdrops = Json::Meshes(backdropsJson).meshes;
+        } else {
+            Logger::log(NK_INFO, "No Backdrops found in scene file.");
         }
     } catch (const std::exception& e) {
         recordLoadError(
@@ -427,6 +447,22 @@ bool Scene::saveScene(const std::string& fileName) const {
         uiControl.writeJson(ss);
         separator = ",";
     }
+
+    ss << R"(],"scatters":[)";
+    separator = "";
+    for (auto& scatter : scatters) {
+        ss << separator;
+        scatter.writeJson(ss);
+        separator = ",";
+    }
+
+    ss << R"(],"backdrops":[)";
+    separator = "";
+    for (const auto& backdrop : backdrops) {
+        ss << separator;
+        backdrop.writeJson(ss);
+        separator = ",";
+    }
     ss << "]}";
 
     std::ofstream f(fileName);
@@ -524,6 +560,8 @@ void Scene::clear() {
     volumeShapes.clear();
     crowds.clear();
     uiControls.clear();
+    scatters.clear();
+    backdrops.clear();
     meshes.clear();
     prims.clear();
     includeBox = {};

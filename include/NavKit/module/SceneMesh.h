@@ -51,7 +51,6 @@ public:
     bool blenderSceneMeshGenerationDone;
     bool blendFileOnlyBuild;
     bool blendFileAndGlbBuild;
-    bool blendFileAndGlbAndGfxBuild;
     bool filterToIncludeBox;
     bool errorBuilding;
     bool skipExtractingAlocsOrPrims;
@@ -77,8 +76,6 @@ public:
     void loadGlbMesh();
 
     void handleBuildBlendAndGlbFromSceneClicked();
-
-    void handleBuildBlendAndGlbAndGfxFromSceneClicked();
 
     static bool copyFile(const std::string& from, const std::string& to, const std::string& filetype);
 

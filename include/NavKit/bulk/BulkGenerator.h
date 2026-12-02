@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../module/Scda.h"
+
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -48,6 +50,8 @@ namespace NavKit::Bulk {
         bool crmd = true;
         /// Needs Java for FFDec.
         bool gfxf = false;
+        /// For the scene's NavKit scatter boxes, which mods add.
+        bool scda = false;
     };
 
     struct GenerationOptions {
@@ -62,6 +66,10 @@ namespace NavKit::Bulk {
         /// The folder kept source files are written under, as <mission>/<mission>.<extension>. Empty means
         /// defaultSourceDirectory(contentDirectory).
         std::filesystem::path sourceDirectory;
+        /// Simple Mod Framework v3's folder when the files are for a v3 mod, else empty.
+        std::filesystem::path smfV3Directory;
+        /// The game's partitions by chunk number ("super" is chunk0), which v3 names a mod's chunk folders by.
+        std::vector<std::string> partitionNames;
         /// Waited after the mission has launched, before the first scene request.
         std::chrono::seconds sceneSettleTime{0};
     };
@@ -73,6 +81,7 @@ namespace NavKit::Bulk {
         BuildingNavp,
         BuildingAirg,
         BuildingGfxf,
+        BuildingScda,
         BuildingCrmd,
         Saving
     };
@@ -182,6 +191,37 @@ namespace NavKit::Bulk {
     /// options. Returns false when it was already enabled.
     bool enableSmfMod(const std::filesystem::path& smfDirectory, const SmfMod& mod);
 
+    /// Enables @p mod in SMF v3's config.json, adding it last in the deploy order. Its options keep their defaults.
+    /// Returns false when it was already enabled.
+    bool enableSmfV3Mod(const std::filesystem::path& smfV3Directory, const SmfMod& mod);
+
+    /// Why files can't be generated for an SMF v3 mod: SMF v3 is not in @p smfV3Directory, or @p contentDirectory is
+    /// not a content folder of one of its mods. Empty when they can.
+    std::string smfV3Problem(
+        const std::filesystem::path& smfV3Directory, const std::filesystem::path& contentDirectory);
+
+    /// The mod <SMF v3>/Mods/<mod> that @p contentDirectory is in.
+    SmfMod smfV3ModForContent(
+        const std::filesystem::path& smfV3Directory, const std::filesystem::path& contentDirectory);
+
+    /// The names of the game's partitions in @p packageDefinition (the text of packagedefinition.txt), in chunk order.
+    std::vector<std::string> partitionNamesIn(const std::string& packageDefinition);
+
+    /// The text of an encrypted packagedefinition.txt. Throws when it isn't one.
+    std::string decryptPackageDefinition(const std::vector<char>& encrypted);
+
+    std::vector<std::string> readPartitionNames(const std::filesystem::path& hitmanDirectory);
+
+    /// The folder in the content folder for a chunk's files: the chunk's name, or for an SMF v3 mod the partition's.
+    std::string contentChunkFolder(const GenerationOptions& options, const std::string& chunk);
+
+    /// What went wrong in an SMF v3 deployment, from its Deploy.log: the first error it logged, or empty.
+    std::string smfV3DeployError(const std::string& deployLog);
+
+    /// Runs SMF v3's deployment, logging to @p logFile, after closing HITMAN and releasing the scanned RPKGs.
+    void deployWithSmfV3(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& smfV3Directory,
+        const std::filesystem::path& logFile);
+
     /// Runs SMF's Deploy.exe, logging to @p logFile, after closing HITMAN and releasing the scanned RPKGs.
     void deployWithSmf(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& smfDirectory,
         const std::filesystem::path& logFile);
@@ -192,6 +232,11 @@ namespace NavKit::Bulk {
     /// The name navkit-rpkg-lib gives an extracted resource: <hash>.<type>, except a GFXF, which it unpacks to
     /// <hash>.GFX.
     std::string extractedFileName(const std::string& hash, const std::string& type);
+
+    /// Writes the SCDAs that were built for a mission to <chunk>/<mission> in the content folder, with their metadata
+    /// (.meta.json, or .metadata.json for SMF v3), which SMF needs as the game has no such resources of its own.
+    void writeScatterData(const GenerationOptions& options, const Mission& mission, const std::string& chunk,
+        const std::vector<Scda::Built>& built, MissionResult& result);
 
     /// What verifyDeployedFiles compares for a resource of @p type in @p file: its bytes, or for a GFXF the GFX it
     /// holds, read from either a GFXF or a GFX file.

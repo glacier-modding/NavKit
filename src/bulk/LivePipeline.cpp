@@ -4,6 +4,7 @@
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/GameConnection.h"
+#include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/Navp.h"
@@ -16,6 +17,7 @@
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <fstream>
 #include <iostream>
@@ -23,6 +25,7 @@
 #include <mutex>
 #include <sstream>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #ifdef _WIN32
@@ -36,6 +39,7 @@ namespace NavKit::LivePipeline {
     namespace {
         std::mutex logMutex;
         LogSink logSink;
+        std::atomic<bool> cancelFlag = false;
         std::filesystem::path resourceDirectory;
 
         /// Collects one message with << and passes it to the log sink when it goes out of scope.
@@ -298,8 +302,10 @@ namespace NavKit::LivePipeline {
             if (now >= deadline) {
                 return false;
             }
-            std::this_thread::sleep_for(
-                std::min(std::chrono::duration_cast<std::chrono::steady_clock::duration>(delay), deadline - now));
+            if (!sleepUnlessCancelled(
+                    std::min(std::chrono::duration_cast<std::chrono::steady_clock::duration>(delay), deadline - now))) {
+                throw Cancelled();
+            }
             return std::chrono::steady_clock::now() < deadline;
         }
 
@@ -393,6 +399,36 @@ namespace NavKit::LivePipeline {
         if (!condition) {
             throw std::runtime_error(std::string(message));
         }
+    }
+
+    void cancel() {
+        cancelFlag = true;
+    }
+
+    void resetCancel() {
+        cancelFlag = false;
+    }
+
+    bool cancelRequested() {
+        return cancelFlag;
+    }
+
+    void throwIfCancelled() {
+        if (cancelFlag) {
+            throw Cancelled();
+        }
+    }
+
+    bool sleepUnlessCancelled(const std::chrono::steady_clock::duration duration) {
+        const auto end = std::chrono::steady_clock::now() + duration;
+        for (auto now = std::chrono::steady_clock::now(); now < end; now = std::chrono::steady_clock::now()) {
+            if (cancelFlag) {
+                return false;
+            }
+            std::this_thread::sleep_for(
+                std::min<std::chrono::steady_clock::duration>(end - now, std::chrono::milliseconds(100)));
+        }
+        return !cancelFlag;
     }
 
     void configureConsoleWidth() {
@@ -501,6 +537,7 @@ namespace NavKit::LivePipeline {
             throw std::runtime_error("Unsupported game version '" + std::string(gameVersion) + "'.");
         }
         const std::filesystem::path steamExecutable = findSteamExecutable(hitmanDirectory);
+        throwIfCancelled();
 #ifdef _WIN32
         std::wstring environment = steamLaunchEnvironment();
         std::wstring commandLine = L"\"" + steamExecutable.wstring() + L"\" -applaunch 1659040";
@@ -526,6 +563,7 @@ namespace NavKit::LivePipeline {
         GameConnection& gameConnection = GameConnection::getInstance();
         WaitReporter reporter("HITMAN");
         while (std::chrono::steady_clock::now() < deadline) {
+            throwIfCancelled();
             const auto attemptStart = std::chrono::steady_clock::now();
             if (gameConnection.connectToGame(false) == 0) {
                 LogStream(LogLevel::Detail)
@@ -582,6 +620,7 @@ namespace NavKit::LivePipeline {
         MissionLaunchTracker tracker(scenePath);
         WaitReporter reporter(scenePath);
         while (std::chrono::steady_clock::now() < deadline) {
+            throwIfCancelled();
             require(gameConnection.sendMessage(R"({"type":"getHitmanEntity"})") == 0, connectionLost);
             const auto checkEnd = std::min(std::chrono::steady_clock::now() + std::chrono::seconds(1), deadline);
             for (auto now = std::chrono::steady_clock::now(); now < checkEnd; now = std::chrono::steady_clock::now()) {
@@ -659,12 +698,37 @@ namespace NavKit::LivePipeline {
         }
     }
 
+    void terminateChildProcesses() {
+        const DWORD self = GetCurrentProcessId();
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            return;
+        }
+        std::vector<DWORD> children;
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                // Steam.exe -applaunch becomes the Steam client when Steam was not running, and HITMAN its child.
+                if (entry.th32ParentProcessID == self && entry.th32ProcessID != self &&
+                    CompareStringOrdinal(entry.szExeFile, -1, L"steam.exe", -1, TRUE) != CSTR_EQUAL) {
+                    children.push_back(entry.th32ProcessID);
+                }
+            } while (Process32NextW(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+        for (const DWORD child : children) {
+            terminateProcessTree(child);
+        }
+    }
+
     CommandResult runLoggedCommand(const std::filesystem::path& executable, const std::vector<std::wstring>& arguments,
         const std::filesystem::path& workingDirectory, const std::filesystem::path& logFile,
         const std::chrono::minutes timeout, unsigned long& exitCode) {
         wchar_t systemDirectory[MAX_PATH]{};
         require(GetSystemDirectoryW(systemDirectory, MAX_PATH) != 0, "Could not find the Windows system folder.");
         const std::filesystem::path cmd = std::filesystem::path(systemDirectory) / "cmd.exe";
+        throwIfCancelled();
         // cmd /s /c strips the outer quotes and runs the rest as written.
         std::wstring command = L"\"" + executable.wstring() + L"\"";
         for (const std::wstring& argument : arguments) {
@@ -679,8 +743,21 @@ namespace NavKit::LivePipeline {
             CREATE_NO_WINDOW, nullptr, workingDirectory.wstring().c_str(), &startup, &process);
         require(started != FALSE, "Could not start " + executable.string() + ".");
         CloseHandle(process.hThread);
-        const DWORD waitResult =
-            WaitForSingleObject(process.hProcess, static_cast<DWORD>(std::chrono::milliseconds(timeout).count()));
+        // Waits in short steps, so a cancel stops the process.
+        const auto end = std::chrono::steady_clock::now() + timeout;
+        DWORD waitResult = WAIT_TIMEOUT;
+        while (!cancelFlag && std::chrono::steady_clock::now() < end) {
+            waitResult = WaitForSingleObject(process.hProcess, 250);
+            if (waitResult != WAIT_TIMEOUT) {
+                break;
+            }
+        }
+        if (waitResult == WAIT_TIMEOUT && cancelFlag) {
+            terminateProcessTree(process.dwProcessId);
+            WaitForSingleObject(process.hProcess, 30000);
+            CloseHandle(process.hProcess);
+            throw Cancelled();
+        }
         if (waitResult == WAIT_TIMEOUT) {
             terminateProcessTree(process.dwProcessId);
             WaitForSingleObject(process.hProcess, 30000);
@@ -715,6 +792,7 @@ namespace NavKit::LivePipeline {
             waitForNextAttempt(deadline, settleTime);
         }
         while (std::chrono::steady_clock::now() < deadline) {
+            throwIfCancelled();
             ++extractionAttempt;
             const bool extracted = NavKit::ProcessFlow::extractScene(
                 sceneFile,
@@ -819,7 +897,6 @@ namespace NavKit::LivePipeline {
     }
 
     namespace {
-        /// Runs Glacier2Glb.py on the scene in @p outputDirectory; @p outputFile's extension selects what it writes.
         /// The last Python error in a Blender log, or an empty string.
         std::string lastBlenderError(const std::filesystem::path& blenderLog) {
             std::ifstream file(blenderLog);
@@ -838,45 +915,76 @@ namespace NavKit::LivePipeline {
             return error;
         }
 
-        void runGlacier2Glb(const std::filesystem::path& blenderExecutable,
-            const std::filesystem::path& outputDirectory, const std::filesystem::path& outputFile,
-            const bool renderMapLayers = false) {
-            const std::filesystem::path sceneFile = outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME;
-            const std::filesystem::path scriptFile = resourceFile("Glacier2Glb.py");
+        /// Runs one of NavKit's Blender scripts, with its output going to @p blenderLog.
+        void runBlenderScript(const std::filesystem::path& blenderExecutable,
+            const std::filesystem::path& outputDirectory, const std::string& scriptName,
+            const std::vector<std::filesystem::path>& paths, const std::vector<std::string>& options,
+            const std::filesystem::path& blenderLog) {
+            const std::filesystem::path scriptFile = resourceFile(scriptName);
             require(std::filesystem::is_regular_file(scriptFile), "Could not find " + scriptFile.string() + ".");
-            const std::filesystem::path blenderLog = outputDirectory / "blender.log";
 #ifdef _WIN32
+            // --python-exit-code makes a Python error in the script fail Blender instead of exiting with 0.
+            std::vector<std::wstring> arguments{
+                L"-b", L"--factory-startup", L"--python-exit-code", L"1", L"-P", scriptFile.wstring(), L"--"};
+            for (const std::filesystem::path& path : paths) {
+                arguments.push_back(path.wstring());
+            }
+            for (const std::string& option : options) {
+                arguments.emplace_back(option.begin(), option.end());
+            }
             unsigned long exitCode = 0;
-            const CommandResult blenderResult = runLoggedCommand(blenderExecutable,
-                // --python-exit-code makes a Python error in the script fail Blender instead of exiting with 0.
-                {L"-b", L"--factory-startup", L"--python-exit-code", L"1", L"-P", scriptFile.wstring(), L"--",
-                    sceneFile.wstring(), outputFile.wstring(), L"ALOC", L"11111111", L"copy", L"true", L"false",
-                    renderMapLayers ? L"true" : L"false"},
-                outputDirectory, blenderLog, std::chrono::minutes(90), exitCode);
+            const CommandResult blenderResult = runLoggedCommand(
+                blenderExecutable, arguments, outputDirectory, blenderLog, std::chrono::minutes(90), exitCode);
             require(blenderResult == CommandResult::Finished,
                 "Blender did not finish within 90 minutes; see " + blenderLog.string() + ".");
             if (exitCode != 0) {
                 const std::string error = lastBlenderError(blenderLog);
-                throw std::runtime_error("Blender failed while running Glacier2Glb.py (exit code " +
+                throw std::runtime_error("Blender failed while running " + scriptName + " (exit code " +
                     std::to_string(exitCode) + ")" + (error.empty() ? "" : ": " + error) + "; see " +
                     blenderLog.string() + ".");
             }
 #else
-            const std::vector<wxString> blenderArguments = {pathToWxString(blenderExecutable), "-b",
-                "--factory-startup", "--python-exit-code", "1", "-P", pathToWxString(scriptFile), "--",
-                pathToWxString(sceneFile), pathToWxString(outputFile), "ALOC", "11111111", "copy", "true", "false",
-                renderMapLayers ? "true" : "false"};
+            std::vector<wxString> blenderArguments{pathToWxString(blenderExecutable), "-b", "--factory-startup",
+                "--python-exit-code", "1", "-P", pathToWxString(scriptFile), "--"};
+            for (const std::filesystem::path& path : paths) {
+                blenderArguments.push_back(pathToWxString(path));
+            }
+            for (const std::string& option : options) {
+                blenderArguments.emplace_back(option);
+            }
             std::vector<const wxChar*> blenderArgumentPointers;
             blenderArgumentPointers.reserve(blenderArguments.size() + 1);
             for (const wxString& argument : blenderArguments) {
                 blenderArgumentPointers.push_back(argument.c_str());
             }
             blenderArgumentPointers.push_back(nullptr);
+            (void)outputDirectory;
+            (void)blenderLog;
             require(wxExecute(blenderArgumentPointers.data(), wxEXEC_SYNC) == 0,
-                "Blender failed while running Glacier2Glb.py.");
+                "Blender failed while running " + scriptName + ".");
 #endif
         }
+
+        /// Runs Glacier2Glb.py on the scene in @p outputDirectory; @p outputFile's extension selects what it writes.
+        void runGlacier2Glb(const std::filesystem::path& blenderExecutable,
+            const std::filesystem::path& outputDirectory, const std::filesystem::path& outputFile) {
+            runBlenderScript(blenderExecutable, outputDirectory, "Glacier2Glb.py",
+                {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputFile},
+                {"ALOC", "11111111", "copy", "true", "false"}, outputDirectory / "blender.log");
+        }
     } // namespace
+
+    std::filesystem::path renderMapLayers(
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
+        const std::filesystem::path blenderLog = outputDirectory / "blender_map.log";
+        runBlenderScript(blenderExecutable, outputDirectory, "GfxMap.py",
+            {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputDirectory / "output.navp.json",
+                outputDirectory / "output.glb", outputDirectory, outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME,
+                outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME / Gfxf::MAP_STYLE_FILE_NAME},
+            {}, blenderLog);
+        requireNonEmptyFile(outputDirectory / "output_background.svg", "Map background");
+        return blenderLog;
+    }
 
     std::filesystem::path buildBlendFile(
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
@@ -888,7 +996,7 @@ namespace NavKit::LivePipeline {
 
     void extractAssetsAndBuildGlb(const std::filesystem::path& hitmanDirectory,
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory,
-        const bool alsoWriteGlb, const bool renderMapLayers) {
+        const bool alsoWriteGlb) {
         const std::filesystem::path sceneFile = outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME;
         const std::filesystem::path runtimeDirectory = hitmanDirectory / "Runtime";
         const std::filesystem::path alocDirectory = outputDirectory / "aloc";
@@ -908,9 +1016,30 @@ namespace NavKit::LivePipeline {
         require(std::filesystem::directory_iterator(alocDirectory) != std::filesystem::directory_iterator{},
             "RPKG extraction produced no ALOC files.");
 
+        // Water surfaces seldom have collision, so the ALOC build takes their shape from their PRIMs, which
+        // Glacier2Glb.py reads from the "prim" folder beside the ALOCs. Without them the map has no water.
+        std::set<std::string> waterPrimHashes;
+        for (const auto& mesh : Scene::getInstance().meshes) {
+            // ZPrimitiveProxyEntity meshes carry a <TBLU> reference rather than a PRIM hash.
+            if (mesh.isWater && !mesh.primHash.empty() && mesh.primHash.front() != '<') {
+                waterPrimHashes.insert(mesh.primHash);
+            }
+        }
+        if (!waterPrimHashes.empty()) {
+            const std::filesystem::path primDirectory = outputDirectory / "prim";
+            std::filesystem::create_directories(primDirectory);
+            std::vector<const char*> hashes;
+            for (const std::string& hash : waterPrimHashes) {
+                hashes.push_back(hash.c_str());
+            }
+            Logger::log(NK_INFO, "Extracting %zu water PRIMs from RPKG files.", hashes.size());
+            extract_resources_from_rpkg(runtimeDirectory.string().c_str(), hashes.data(), hashes.size(),
+                Rpkg::partitionManager, primDirectory.string().c_str(), "PRIM", Logger::rustLogCallback);
+        }
+
         // Recast reads the GLB itself, so it is always written; alsoWriteGlb only says the caller keeps it.
         (void)alsoWriteGlb;
-        runGlacier2Glb(blenderExecutable, outputDirectory, generatedGlb, renderMapLayers);
+        runGlacier2Glb(blenderExecutable, outputDirectory, generatedGlb);
         requireNonEmptyFile(generatedGlb, "Blender-generated GLB");
 
         RecastAdapter& adapter = RecastAdapter::getInstance();

@@ -1,5 +1,6 @@
 #include "../include/NavKit/util/GfxMapAlignment.h"
 #include "../include/NavKit/util/GfxMapLayerSwf.h"
+#include "../include/NavKit/util/GfxMapStyle.h"
 
 #include <algorithm>
 #include <array>
@@ -278,6 +279,32 @@ namespace {
             "slice names use two-digit layer numbers");
     }
 
+    void testMaterials() {
+        using namespace std::string_view_literals;
+        check(GfxMapLayerSwf::materialName("\0\x01\0\0blend_dunegrass_sandbeach_pebbles.mi\0\0BANE"sv) ==
+                "blend_dunegrass_sandbeach_pebbles.mi",
+            "a MATI's name ends in .mi");
+        check(GfxMapLayerSwf::materialName("\0\0"sv).empty() && GfxMapLayerSwf::materialName(""sv).empty() &&
+                GfxMapLayerSwf::materialName("\0.mi\0"sv).empty(),
+            "a MATI without a name has none");
+        check(GfxMapLayerSwf::isSurfaceMaterial("wetbeach_a.mi", "sand, WetBeach"), "an extra material is no surface");
+        check(!GfxMapLayerSwf::isSurfaceMaterial("wetbeach_a.mi", "sand, "), "an unnamed material is a surface");
+        check(!GfxMapLayerSwf::isLandMaterial("mountain_a.mi"), "a mountain is land");
+        check(GfxMapLayerSwf::isLandMaterial("mountain_a.mi", true), "a mountain that is shown is no land");
+        check(GfxMapLayerSwf::isSurfaceMaterial("blend_dunegrass_sandbeach_pebbles.mi") &&
+                GfxMapLayerSwf::isSurfaceMaterial("FX_Mesh_Water_General_a.mi"),
+            "roads and water are surfaces");
+        check(!GfxMapLayerSwf::isSurfaceMaterial("grass_park_scatter_a.mi") &&
+                !GfxMapLayerSwf::isSurfaceMaterial("road_decal_a.mi"),
+            "grass and decals are not");
+        check(GfxMapLayerSwf::isLandMaterial("backdrop_miami_pavement_a.mi") &&
+                GfxMapLayerSwf::isLandMaterial("fx_mesh_water_general_a.mi"),
+            "buildings, ground and water are land");
+        check(!GfxMapLayerSwf::isLandMaterial("sky_dome_a.mi") && !GfxMapLayerSwf::isLandMaterial("palm_leaves_a.mi") &&
+                !GfxMapLayerSwf::isLandMaterial("fx_smoke_a.mi"),
+            "skies, plants and effects are not");
+    }
+
     void testMapLayerPackage() {
         check(GfxMapLayerSwf::mapLayerPackage("_Scene_Mission_Polarbear_Module_005.SLICE_00") ==
                 "_Scene_Mission_Polarbear_Module_005",
@@ -285,6 +312,19 @@ namespace {
         check(GfxMapLayerSwf::mapLayerPackage("Map_HUD").empty(), "other UI controls name no map package");
         check(GfxMapLayerSwf::mapLayerPackage("Pkg.SLICE_0").empty(), "slice numbers have two digits");
         check(GfxMapLayerSwf::mapLayerPackage("Pkg.SLICE_00_ZMapView").empty(), "only SLICE_NN names a layer");
+        check(GfxMapLayerSwf::mapLayerPackage("scene_skunk.F0") == "scene_skunk", "floors name a layer");
+        check(GfxMapLayerSwf::mapLayerPackage("scene_skunk.B1") == "scene_skunk", "basements name a layer");
+        check(GfxMapLayerSwf::mapLayerPackage("hud.MapLegend").empty(), "other map controls name no layer");
+        check(GfxMapLayerSwf::mapLayerPackage("scene_skunk.F").empty(), "a floor has a number");
+        check(GfxMapLayerSwf::mapLayerName("scene_skunk.B1") == "B1" &&
+                GfxMapLayerSwf::mapLayerName("Pkg.SLICE_03") == "SLICE_03" && GfxMapLayerSwf::mapLayerName("x").empty(),
+            "the layer name follows the package");
+        check(GfxMapLayerSwf::orderedLayerNames({"F1", "B1", "F10", "F0", "B2", "F2"}) ==
+                std::vector<std::string>{"B2", "B1", "F0", "F1", "F2", "F10"},
+            "layers go from the deepest basement up through the floors");
+        check(GfxMapLayerSwf::orderedLayerNames({"SLICE_01", "SLICE_00"}) ==
+                std::vector<std::string>{"SLICE_00", "SLICE_01"},
+            "slices go by number");
         check(GfxMapLayerSwf::isValidMapPackageName("_Scene_Mission_Polarbear_Module_005"), "identifiers are valid");
         check(!GfxMapLayerSwf::isValidMapPackageName("a.b"), "packages with dots are not valid");
         check(!GfxMapLayerSwf::isValidMapPackageName("5abc"), "identifiers do not start with a digit");
@@ -310,6 +350,83 @@ namespace {
         check(GfxMapLayerSwf::layerSliceNumber("Level 03") == 3, "a level without a package has a slice");
         check(GfxMapLayerSwf::layerSliceNumber("Frame 1") == -1, "other layers have no slice");
         check(GfxMapLayerSwf::layerSliceNumber("pkgLevel 01") == -1, "the level must follow \": \"");
+    }
+
+    void testFloorNamedLayers() {
+        const std::string package = "scene_skunk";
+        const std::vector<std::string> names{"B1", "F0", "F1"};
+        const std::string xml = GfxMapLayerSwf::createMapLayerSwfXml(templateXml, 3, 900.0, 900.0, package, names);
+        check(GfxMapLayerSwf::validateMapLayerSwfXml(xml, 3, names).empty(), "a floor-named GFX must be valid");
+        check(!GfxMapLayerSwf::validateMapLayerSwfXml(xml, 3).empty(), "validation must check the layer names");
+
+        const pugi::xml_document document = parse(xml);
+        for (const pugi::xml_node item : document.child("swf").child("tags").children("item")) {
+            if (std::string_view(item.attribute("type").value()) != "SymbolClassTag") {
+                continue;
+            }
+            const auto pairs = namePairs(item);
+            check(pairs.size() == 4, "three layers and the document class are bound");
+            for (size_t layer = 0; layer < 3; ++layer) {
+                check(pairs[layer].second == package + "." + names[layer] + "_ZMapView",
+                    "layer sprites bind the scene's floor classes");
+            }
+        }
+
+        bool threw = false;
+        try {
+            GfxMapLayerSwf::createMapLayerSwfXml(templateXml, 2, 900.0, 900.0, package, names);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "the layer names must match the layer count");
+    }
+
+    void testLayerOrigins() {
+        using GfxMapLayerSwf::Point;
+        const auto isAt = [](const Point& point, const double x, const double y) {
+            return std::abs(point.x - x) < 1e-9 && std::abs(point.y - y) < 1e-9;
+        };
+        // Bangkok: the layer's volumes reach further left and up than the satellite volumes that make the canvas.
+        const Point satellite{-510.6, 339.4};
+        check(isAt(GfxMapLayerSwf::layerCanvasOffset(satellite, Point{-514.35, 350.6}, satellite), 3.75, 11.2),
+            "the canvas lies inside a layer that reaches past the background");
+        check(isAt(GfxMapLayerSwf::layerCanvasOffset(satellite, Point{-100.0, 100.0}, satellite), 0.0, 0.0),
+            "a layer within the background has the background's origin");
+        // Another Life has no background volumes: the canvas spans all layers.
+        check(isAt(GfxMapLayerSwf::layerCanvasOffset(Point{-298.1, 267.9}, Point{-291.8, 257.5}, std::nullopt), -6.3,
+                  -10.4),
+            "a layer smaller than the canvas starts inside it");
+        check(isAt(GfxMapLayerSwf::layerCanvasOffset(Point{5.0, 6.0}, std::nullopt, std::nullopt), 0.0, 0.0),
+            "a layer without volumes has its canvas at the origin");
+
+        const std::vector<std::string> names{"B3", "B2", "B1", "F0"};
+        check(GfxMapLayerSwf::layerNamesByHeight(names, {-3.6, -9.5, -14.8, 0.0}) ==
+                std::vector<std::string>{"B1", "B2", "B3", "F0"},
+            "layers are named by height, whatever the order of the configs");
+        check(GfxMapLayerSwf::layerNamesByHeight(names, {-3.6, std::nullopt, -14.8, 0.0}) == names,
+            "layers of unknown height keep the order of the names");
+
+        const pugi::xml_document document = parse(
+            GfxMapLayerSwf::createMapLayerSwfXml(templateXml, 2, 1100.0, 600.0, {}, {}, {{3.75, 11.2}, {-6.3, -10.4}}));
+        std::vector<std::pair<int, int>> corners;
+        for (const pugi::xml_node item : document.child("swf").child("tags").children("item")) {
+            if (std::string_view(item.attribute("type").value()) == "DefineShape3Tag") {
+                const pugi::xml_node bounds = item.child("shapeBounds");
+                corners.emplace_back(bounds.attribute("Xmin").as_int(), bounds.attribute("Ymin").as_int());
+                check(bounds.attribute("Xmax").as_int() - bounds.attribute("Xmin").as_int() == 22000 &&
+                        bounds.attribute("Ymax").as_int() - bounds.attribute("Ymin").as_int() == 12000,
+                    "moved map shapes keep the canvas size");
+            }
+        }
+        check(corners == std::vector<std::pair<int, int>>{{75, 224}, {75, 224}, {-126, -208}, {-126, -208}},
+            "each layer's shapes are drawn at the layer's own offset");
+        bool threw = false;
+        try {
+            GfxMapLayerSwf::createMapLayerSwfXml(templateXml, 2, 1100.0, 600.0, {}, {}, {{0.0, 0.0}});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "the layer offsets must match the layer count");
     }
 
     void testRenamedPackage() {
@@ -498,6 +615,40 @@ namespace {
     }
 } // namespace
 
+void testMapStyles() {
+    GfxMapStyle::Style style;
+    std::set<std::string> keys;
+    for (const GfxMapStyle::Option& option : GfxMapStyle::options()) {
+        check(keys.insert(option.key).second, "option " + option.key + " is there twice");
+        check(GfxMapStyle::isValidValue(option, option.defaultValue), option.key + "'s default is not valid");
+        check(!option.group.empty() && !option.label.empty() && !option.help.empty(), option.key + " has no texts");
+        check(GfxMapStyle::value(style, option.key) == option.defaultValue, option.key + " is not its default");
+    }
+    check(GfxMapStyle::toJson(style) == "{}", "the default style is not empty");
+    check(GfxMapStyle::setValue(style, "lowerOutdoor", "solid"), "a tone was not accepted");
+    check(GfxMapStyle::setValue(style, "landMargin", "500"), "a number was not accepted");
+    check(GfxMapStyle::setValue(style, "roadMaterials", "wet\"beach"), "a text was not accepted");
+    check(!GfxMapStyle::setValue(style, "lowerOutdoor", "pink"), "an unknown tone was accepted");
+    check(!GfxMapStyle::setValue(style, "landMargin", "-1"), "a number that is too low was accepted");
+    check(!GfxMapStyle::setValue(style, "landMargin", "far"), "a text was accepted as a number");
+    check(!GfxMapStyle::setValue(style, "sparkle", "on"), "an unknown option was accepted");
+    check(GfxMapStyle::numberValue(style, "landMargin") == 500.0, "the number is wrong");
+    check(
+        GfxMapStyle::toJson(style) == R"({"roadMaterials": "wet\"beach", "lowerOutdoor": "solid", "landMargin": 500})",
+        "the style file is wrong: " + GfxMapStyle::toJson(style));
+    check(GfxMapStyle::setValue(style, "landMargin", "150.0"), "the default was not accepted");
+    check(!style.contains("landMargin"), "the default was kept");
+
+    const std::vector<GfxMapStyle::Preset> presets =
+        GfxMapStyle::readPresets(NAVKIT_TEST_SOURCE_DIR "/src/resource/gfx_map_styles.json");
+    check(presets.size() > 10, "there are too few styles of official maps");
+    const GfxMapStyle::Preset* paris =
+        GfxMapStyle::findPreset(presets, "assembly:/_pro/scenes/missions/paris/_scene_fashionshowhit_01.entity");
+    check(paris != nullptr && paris->name.find("Paris") != std::string::npos, "Paris's style was not found");
+    check(GfxMapStyle::findPreset(presets, "assembly:/_pro/scenes/missions/other.entity") == nullptr,
+        "a style was found for an unknown scene");
+}
+
 int main(const int argc, char** argv) {
     try {
         // --generate <template XML> <output XML> <layer count> [<canvas width> <canvas height> [<package>]]
@@ -552,8 +703,12 @@ int main(const int argc, char** argv) {
         testFewerMapLayers();
         testValidationRejectsOtherFormats();
         testBackgroundMapSpaceNames();
+        testMaterials();
         testMapLayerPackage();
         testRenamedPackage();
+        testFloorNamedLayers();
+        testLayerOrigins();
+        testMapStyles();
         testSpriteLayerNames();
         testShippedTemplateIsWellFormed();
         testCanvasSizedShapes();

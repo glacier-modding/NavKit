@@ -14,6 +14,7 @@
 #include "../model/FileSource.h"
 #include "../render/Model.h"
 #include "../util/GfxMapAlignment.h"
+#include "../util/GfxMapStyle.h"
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <wx/dialog.h>
@@ -91,6 +92,9 @@ public:
     std::vector<std::string> layerNames;
     size_t selectedLayerIndex = 0;
 
+    // The style that the next map is drawn in.
+    GfxMapStyle::Style mapStyle;
+
     static std::map<std::string, std::string> gfxfHashIoiStringMap;
     static std::mutex gfxfHashIoiStringMapMutex;
     static wxDialog* hGfxfDialog;
@@ -121,6 +125,13 @@ public:
 
     void showGfxfSettingsDialog();
 
+    void loadSettings();
+
+    void saveSettings() const;
+
+    // The styles of the official maps; empty when they can't be read.
+    static const std::vector<GfxMapStyle::Preset>& stylePresets();
+
     void resetDefaults();
 
     void finalizeLoad();
@@ -129,7 +140,27 @@ public:
 
     void clear();
 
+    // Whether the scene, Navp and GLB that a map is built from are loaded and no map is being built.
+    [[nodiscard]] bool canBuildGfx() const;
+
     void startGfxBuild();
+
+    // The folder in a build's output folder for what extractMapResources extracts.
+    static constexpr const char* MAP_RESOURCES_FOLDER_NAME = "gfx_map";
+
+    // The file in that folder with the style of the map.
+    static constexpr const char* MAP_STYLE_FILE_NAME = "style.json";
+
+    // Extracts what GfxMap.py reads besides the scene, Navp and GLB to outputDirectory/gfx_map: the SCDAs of the loaded
+    // scene's scatters (tall grass), the names of its materials, and the PRIMs of the meshes with a surface that looks
+    // different on the map (roads, fields and water). Without them the map lacks those. The map's style is written
+    // there too.
+    static void extractMapResources(
+        const std::filesystem::path& hitmanDirectory, const std::filesystem::path& outputDirectory);
+
+    // Draws the map layers of the loaded scene, Navp and GLB (output_background.svg and output_NN.svg) in
+    // @p outputDirectory with Blender. Throws on failure.
+    static void renderMapLayers(const std::filesystem::path& outputDirectory);
 
     // Builds output.gfx and output.gfxf in @p outputDirectory from the loaded scene and the map-layer SVGs Blender
     // wrote there (output_background.svg and output_NN.svg), and returns the GFXF's path. Throws on failure; does not

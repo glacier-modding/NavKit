@@ -217,6 +217,11 @@ void showHelpDialog() {
                     "Makes it easier to compare scene mesh geometry with navigation data.", ""},
                 {"Show Gfxf", "Shows or hides the loaded Gfxf map layer.",
                     "Displays the SWF-backed map as a 2D viewport overlay.", ""},
+                {"Gfxf Settings: Map Style", "Chooses how the next built map looks.",
+                    "The official maps differ in style: which tones floors, walls and land have, which other levels "
+                    "show, how thick walls are, whether roads stand out, and more. Pick an official map to use its "
+                    "style, then change any option. The style is kept between runs.",
+                    ""},
                 {"Select Gfxf Layer", "Chooses which extracted map level to display.",
                     "For Hitman maps, named ZMapView sprites are listed by level.", ""},
                 {"Show Log", "Shows or hides the application log panel.",
@@ -268,6 +273,14 @@ void showHelpDialog() {
                 {"Build Airg from Navp and GLB", "Builds AIRG grid and waypoint data from a Navp and GLB.",
                     "Generates AIRG grid and waypoint data from the loaded Navp.",
                     "Load a Navp and make sure no AIRG load, save, or build is in progress."},
+                {"Build SCDAs from Scene and GLB",
+                    "Builds the scatter data (SCDA) of the scene's NavKit scatter boxes, such as tall grass.",
+                    "Spreads each box's mesh over the GLB's ground inside it and writes <hash>.SCDA and "
+                    "<hash>.SCDA.meta.json to the output folder's scda folder. The log names the m_ScatterData that a "
+                    "new box needs. Settings > Scda Settings chooses the boxes, the steepest ground and whether water "
+                    "is skipped.",
+                    "Load a scene with a NavKit scatter box (see docs/scatter-box) and the GLB, and set the output "
+                    "folder in NavKit Settings."},
                 {"Build All Crmds from Scene, Navp and GLB",
                     "Bakes a CRMD crowd map for each of the scene's crowds, replacing earlier builds of the same "
                     "crowd.",
@@ -279,7 +292,8 @@ void showHelpDialog() {
         {"Tools", "Open NavKit's other programs.",
             {
                 {"Open Bulk Generation Tool", "Opens the NavKit Bulk Generation Tool in its own window.",
-                    "Generates NAVP, AIRG, CRMD and GFXF files for a queue of vanilla missions: it launches HITMAN on "
+                    "Generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of vanilla missions: it launches "
+                    "HITMAN on "
                     "each mission, checks it loaded the right one, extracts the scene, builds the files, and writes "
                     "them to the game files output directory as <chunk>\\<mission>\\<hash>.<type>. It can also keep"
                     "each mission's .nav.json, .glb, .gfx and .blend in a separate source files directory. When the "

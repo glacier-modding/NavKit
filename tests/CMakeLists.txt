@@ -39,9 +39,13 @@ add_executable(GfxBuilderTests
         gfx_map_layer_tests.cpp
         ../src/util/GfxMapAlignment.cpp
         ../src/util/GfxMapLayerSwf.cpp
+        ../src/util/GfxMapStyle.cpp
 )
 target_include_directories(GfxBuilderTests PRIVATE "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(GfxBuilderTests PRIVATE pugixml::pugixml glm::glm)
+target_link_libraries(GfxBuilderTests PRIVATE pugixml::pugixml glm::glm simdjson::simdjson)
+target_compile_definitions(GfxBuilderTests PRIVATE
+        NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
 if (WIN32)
     set(PUGIXML_RUNTIME_PATH "${PROJECT_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}")
     add_custom_command(

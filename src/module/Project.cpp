@@ -12,6 +12,7 @@
 #include "../../include/NavKit/model/Json.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
@@ -157,11 +158,12 @@ void Project::clearModules() {
     Navp::getInstance().clear();
     Airg::getInstance().clear();
     Crmd::getInstance().clear();
+    Scda::getInstance().clear();
 }
 
 void Project::closeGenerationSettingsDialogs() {
-    for (wxDialog* dialog :
-        {RecastAdapter::hRecastDialog, SceneMesh::hSceneMeshDialog, Airg::hAirgDialog, Crmd::hCrmdSettingsDialog}) {
+    for (wxDialog* dialog : {RecastAdapter::hRecastDialog, SceneMesh::hSceneMeshDialog, Airg::hAirgDialog,
+             Crmd::hCrmdSettingsDialog, Scda::hScdaSettingsDialog}) {
         if (dialog) {
             dialog->Close();
         }

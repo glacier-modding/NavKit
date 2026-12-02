@@ -1,0 +1,101 @@
+{
+	"tempHash": "002758EB8483221C",
+	"tbluHash": "000D5C5F68B3DE76",
+	"rootEntity": "cafe4e41564b0001",
+	"entities": {
+		"cafe4e41564b0001": {
+			"parent": null,
+			"name": "NavKit_Scatter_Box",
+			"factory": "[modules:/zspatialentity.class].pc_entitytype",
+			"blueprint": "[modules:/zspatialentity.class].pc_entityblueprint",
+			"propertyAliases": {
+				"m_vSize": [{ "originalEntity": "cafe4e41564b0002", "originalProperty": "m_vSize" }],
+				"m_ScatterData": [{ "originalEntity": "cafe4e41564b0002", "originalProperty": "m_ScatterData" }],
+				"m_nRandomSeed": [{ "originalEntity": "cafe4e41564b0002", "originalProperty": "m_nRandomSeed" }],
+				"m_fDensity": [{ "originalEntity": "cafe4e41564b0003", "originalProperty": "m_fDensity" }],
+				"m_fCutoffDistance": [{ "originalEntity": "cafe4e41564b0003", "originalProperty": "m_fCutoffDistance" }],
+				"m_fScaleBeginDistance": [{ "originalEntity": "cafe4e41564b0003", "originalProperty": "m_fScaleBeginDistance" }],
+				"m_fSurfaceAdherence": [{ "originalEntity": "cafe4e41564b0003", "originalProperty": "m_fSurfaceAdherence" }],
+				"m_bBend": [{ "originalEntity": "cafe4e41564b0003", "originalProperty": "m_bBend" }],
+				"m_fBendContraint": [{ "originalEntity": "cafe4e41564b0003", "originalProperty": "m_fBendContraint" }],
+				"Primitive": [{ "originalEntity": "cafe4e41564b0004", "originalProperty": "Primitive" }],
+				"m_fMinSize": [{ "originalEntity": "cafe4e41564b0004", "originalProperty": "m_fMinSize" }],
+				"m_fMaxSize": [{ "originalEntity": "cafe4e41564b0004", "originalProperty": "m_fMaxSize" }],
+				"m_vBaseRotation": [{ "originalEntity": "cafe4e41564b0004", "originalProperty": "m_vBaseRotation" }],
+				"m_vRandomRotation": [{ "originalEntity": "cafe4e41564b0004", "originalProperty": "m_vRandomRotation" }],
+				"m_vGlobalSize": [{ "originalEntity": "cafe4e41564b0005", "originalProperty": "m_vGlobalSize" }]
+			},
+			"exposedEntities": {
+				"ScatterBoxVolume": { "isArray": false, "refersTo": ["cafe4e41564b0005"] }
+			}
+		},
+		"cafe4e41564b0002": {
+			"parent": "cafe4e41564b0001",
+			"name": "NavKitScatterContainer",
+			"factory": "[modules:/zscattercontainerentity.class].pc_entitytype",
+			"blueprint": "[modules:/zscattercontainerentity.class].pc_entityblueprint",
+			"properties": {
+				"m_vSize": { "type": "SVector3", "value": { "x": 5.0, "y": 5.0, "z": 2.0 } },
+				"m_nRandomSeed": { "type": "uint32", "value": 1 },
+				"m_eidParent": { "type": "SEntityTemplateReference", "value": "cafe4e41564b0001", "postInit": true },
+				"Materials": { "type": "TArray<SEntityTemplateReference>", "value": ["cafe4e41564b0003"], "postInit": true }
+			}
+		},
+		"cafe4e41564b0003": {
+			"parent": "cafe4e41564b0001",
+			"name": "NavKitScatterMaterial",
+			"factory": "[modules:/zscattermaterialentity.class].pc_entitytype",
+			"blueprint": "[modules:/zscattermaterialentity.class].pc_entityblueprint",
+			"properties": {
+				"m_bCastShadows": { "type": "bool", "value": true },
+				"m_bBend": { "type": "bool", "value": true },
+				"m_fBendContraint": { "type": "float32", "value": 90.0 },
+				"m_fDensity": { "type": "float32", "value": 3.3 },
+				"m_fCutoffDistance": { "type": "float32", "value": 40.0 },
+				"m_fScaleBeginDistance": { "type": "float32", "value": 25.0 },
+				"m_fSurfaceAdherence": { "type": "float32", "value": 0.5 },
+				"m_MaterialPrimitives": { "type": "TArray<SEntityTemplateReference>", "value": ["cafe4e41564b0004"], "postInit": true }
+			}
+		},
+		"cafe4e41564b0004": {
+			"parent": "cafe4e41564b0001",
+			"name": "NavKitScatterPrimitive",
+			"factory": "[modules:/zscattermaterialprimitiveentity.class].pc_entitytype",
+			"blueprint": "[modules:/zscattermaterialprimitiveentity.class].pc_entityblueprint",
+			"properties": {
+				"Primitive": {
+					"type": "ZRuntimeResourceID",
+					"value": {
+						"resource": "[assembly:/_pro/environment/geometry/foliage/grass_beach_a.wl2?/grass_beach_group_a.prim].pc_prim",
+						"flag": "5F"
+					}
+				},
+				"m_fMinSize": { "type": "float32", "value": 2.0 },
+				"m_fMaxSize": { "type": "float32", "value": 4.0 },
+				"m_fWeight": { "type": "float32", "value": 1.0 },
+				"m_vBaseRotation": { "type": "SVector3", "value": { "x": 0.0, "y": 0.0, "z": 0.0 } },
+				"m_vRandomRotation": { "type": "SVector3", "value": { "x": 0.0, "y": 0.0, "z": 360.0 } }
+			}
+		},
+		"cafe4e41564b0005": {
+			"parent": "cafe4e41564b0001",
+			"name": "NavKitScatterVolume",
+			"factory": "[modules:/zboxvolumeentity.class].pc_entitytype",
+			"blueprint": "[modules:/zboxvolumeentity.class].pc_entityblueprint",
+			"properties": {
+				"m_vGlobalSize": { "type": "SVector3", "value": { "x": 10.0, "y": 10.0, "z": 4.0 } },
+				"m_eidParent": { "type": "SEntityTemplateReference", "value": "cafe4e41564b0001", "postInit": true }
+			}
+		}
+	},
+	"propertyOverrides": [],
+	"overrideDeletes": [],
+	"pinConnectionOverrides": [],
+	"pinConnectionOverrideDeletes": [],
+	"externalScenes": [],
+	"subType": "template",
+	"quickEntityVersion": 3.1,
+	"extraFactoryDependencies": [],
+	"extraBlueprintDependencies": [],
+	"comments": []
+}

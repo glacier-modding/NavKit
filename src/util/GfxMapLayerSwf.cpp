@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <set>
@@ -58,19 +60,31 @@ namespace {
         setAttribute(node, name, std::to_string(value).c_str());
     }
 
-    // Splits "<package>.SLICE_NN_ZMapView" into its package and layer number.
-    bool parseSliceClassName(const std::string_view name, std::string& package, size_t& layer) {
-        const size_t slice = name.rfind(".SLICE_");
-        if (slice == std::string_view::npos || !name.ends_with(sliceSuffix)) {
+    bool allDigits(const std::string_view text) {
+        return !text.empty() &&
+            std::ranges::all_of(text, [](const char c) { return std::isdigit(static_cast<unsigned char>(c)); });
+    }
+
+    // A map layer's name: "SLICE_NN" (at least two digits), or a floor "F<n>" or basement "B<n>".
+    bool isLayerName(const std::string_view name) {
+        if (name.starts_with("SLICE_")) {
+            return name.size() >= 8 && allDigits(name.substr(6));
+        }
+        return name.size() >= 2 && (name.front() == 'F' || name.front() == 'B') && allDigits(name.substr(1));
+    }
+
+    // Splits "<package>.<layer>_ZMapView" into its package and layer name.
+    bool parseLayerClassName(const std::string_view name, std::string& package, std::string& layer) {
+        if (!name.ends_with(sliceSuffix)) {
             return false;
         }
-        const std::string_view digits = name.substr(slice + 7, name.size() - slice - 7 - sliceSuffix.size());
-        if (digits.size() < 2 ||
-            !std::ranges::all_of(digits, [](const char c) { return std::isdigit(static_cast<unsigned char>(c)); })) {
+        const std::string_view className = name.substr(0, name.size() - sliceSuffix.size());
+        const size_t dot = className.rfind('.');
+        if (dot == std::string_view::npos || dot == 0 || !isLayerName(className.substr(dot + 1))) {
             return false;
         }
-        package = std::string(name.substr(0, slice));
-        layer = std::stoul(std::string(digits));
+        package = std::string(className.substr(0, dot));
+        layer = std::string(className.substr(dot + 1));
         return true;
     }
 
@@ -139,12 +153,11 @@ namespace {
         return names;
     }
 
-    // Makes a DoABC2 tag that defines only "<package>.SLICE_NN" and "<package>.SLICE_NN_ZMapView", by renaming the
+    // Makes a DoABC2 tag that defines only "<package>.<layer>" and "<package>.<layer>_ZMapView", by renaming the
     // template's SLICE_00 classes. The common base classes they extend resolve to the template's own ABC block.
-    pugi::xml_document createSliceAbc(const pugi::xml_node& templateAbcTag, const size_t layerIndex) {
+    pugi::xml_document createSliceAbc(const pugi::xml_node& templateAbcTag, const std::string& slice) {
         pugi::xml_document copy = copyNode(templateAbcTag);
         pugi::xml_node tag = copy.first_child();
-        const std::string slice = GfxMapLayerSwf::sliceName(layerIndex);
         setAttribute(tag, "name", ("NavKit_" + slice).c_str());
         pugi::xml_node abc = tag.child("abc");
         for (pugi::xml_node item : abc.child("constants").child("constant_string").children("item")) {
@@ -230,16 +243,32 @@ namespace GfxMapLayerSwf {
     }
 
     std::string mapLayerPackage(const std::string_view className) {
-        const size_t slice = className.rfind(".SLICE_");
-        if (slice == std::string_view::npos || slice == 0) {
+        const size_t dot = className.rfind('.');
+        if (dot == std::string_view::npos || dot == 0 || !isLayerName(className.substr(dot + 1))) {
             return {};
         }
-        const std::string_view digits = className.substr(slice + 7);
-        if (digits.size() < 2 ||
-            !std::ranges::all_of(digits, [](const char c) { return std::isdigit(static_cast<unsigned char>(c)); })) {
+        return std::string(className.substr(0, dot));
+    }
+
+    std::string mapLayerName(const std::string_view className) {
+        if (mapLayerPackage(className).empty()) {
             return {};
         }
-        return std::string(className.substr(0, slice));
+        return std::string(className.substr(className.rfind('.') + 1));
+    }
+
+    std::vector<std::string> orderedLayerNames(std::vector<std::string> names) {
+        std::erase_if(names, [](const std::string& name) { return !isLayerName(name); });
+        const auto key = [](const std::string& name) {
+            if (name.starts_with("SLICE_")) {
+                return std::pair{2, std::stoll(name.substr(6))};
+            }
+            const long long number = std::stoll(name.substr(1));
+            return name.front() == 'B' ? std::pair{0, -number} : std::pair{1, number};
+        };
+        std::ranges::sort(names, [&](const std::string& a, const std::string& b) { return key(a) < key(b); });
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        return names;
     }
 
     std::string spriteLayerName(const std::string_view folderName) {
@@ -348,14 +377,126 @@ namespace GfxMapLayerSwf {
         return std::nullopt;
     }
 
+    std::string materialName(const std::string_view mati) {
+        const size_t end = mati.find(std::string_view(".mi\0", 4));
+        if (end == std::string_view::npos) {
+            return {};
+        }
+        size_t start = end;
+        const auto isNamePart = [](const char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        };
+        while (start > 0 && isNamePart(mati[start - 1])) {
+            --start;
+        }
+        return start == end ? std::string() : std::string(mati.substr(start, end + 3 - start));
+    }
+
+    namespace {
+        bool containsAny(const std::string_view name, const std::initializer_list<std::string_view> parts) {
+            std::string lowerName(name);
+            std::ranges::transform(
+                lowerName, lowerName.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return std::ranges::any_of(
+                parts, [&lowerName](const std::string_view part) { return lowerName.find(part) != std::string::npos; });
+        }
+    } // namespace
+
+    bool isSurfaceMaterial(const std::string_view name, const std::string_view extra) {
+        if (containsAny(name, {"decal", "snow"})) {
+            return false;
+        }
+        for (size_t start = 0; start <= extra.size();) {
+            const size_t end = std::min(extra.find(',', start), extra.size());
+            std::string token(extra.substr(start, end - start));
+            std::erase_if(token, [](const char c) { return c == ' ' || c == '\t'; });
+            std::ranges::transform(token, token.begin(), [](const unsigned char c) { return std::tolower(c); });
+            if (!token.empty() && containsAny(name, {token})) {
+                return true;
+            }
+            start = end + 1;
+        }
+        return containsAny(name,
+            {"fx_mesh_water", "fx_fountain_water", "plowed", "plank", "plywood_normal", "asphalt", "gravel", "pebble",
+                "pavement", "cobble", "curb", "paving", "road", "stone_path", "terrace_stone", "tarmac"});
+    }
+
+    // Like isLandMaterial, but distant mountains are land.
+    static bool isNearLandMaterial(const std::string_view name) {
+        return (containsAny(name, {"water", "ocean", "river"}) &&
+                   !containsAny(name, {"hyacinth", "hose", "watermelon", "decal"})) ||
+            !containsAny(name,
+                {"decal", "fx_", "sky_", "skyline", "occlu", "hyacinth", "hose", "canop", "cloud", "fog", "smoke",
+                    "mist", "light", "glow", "flare", "godray", "tree", "leaves", "leaf", "palm", "foliage", "bush",
+                    "ivy", "hedge", "scatter", "fur_shader", "glass", "shadow", "invisible", "billboard", "banner",
+                    "poster", "_sign", "umbrella", "sunsail", "_net_", "neon", "flag", "wire", "cable"});
+    }
+
+    bool isLandMaterial(const std::string_view name, const bool mountains) {
+        return isNearLandMaterial(name) &&
+            (mountains || !containsAny(name, {"mountain"}) || containsAny(name, {"water", "ocean", "river"}));
+    }
+
+    Point layerCanvasOffset(
+        const Point& canvas, const std::optional<Point>& layer, const std::optional<Point>& background) {
+        if (!layer && !background) {
+            return {};
+        }
+        Point origin = layer ? *layer : *background;
+        if (background) {
+            origin.x = std::min(origin.x, background->x);
+            origin.y = std::max(origin.y, background->y);
+        }
+        return {canvas.x - origin.x, origin.y - canvas.y};
+    }
+
+    std::vector<std::string> layerNamesByHeight(
+        const std::vector<std::string>& names, const std::vector<std::optional<double>>& bottoms) {
+        if (names.size() != bottoms.size() ||
+            !std::ranges::all_of(bottoms, [](const std::optional<double>& bottom) { return bottom.has_value(); })) {
+            return names;
+        }
+        std::vector<size_t> order(bottoms.size());
+        for (size_t layer = 0; layer < order.size(); ++layer) {
+            order[layer] = layer;
+        }
+        std::ranges::stable_sort(order, [&](const size_t a, const size_t b) { return *bottoms[a] < *bottoms[b]; });
+        std::vector<std::string> layerNames(names.size());
+        for (size_t rank = 0; rank < order.size(); ++rank) {
+            layerNames[order[rank]] = names[rank];
+        }
+        return layerNames;
+    }
+
     std::string createMapLayerSwfXml(const std::string_view templateXml, const size_t layerCount,
-        const double canvasWidth, const double canvasHeight, const std::string_view newPackage) {
+        const double canvasWidth, const double canvasHeight, const std::string_view newPackage,
+        const std::vector<std::string>& layerNames, const std::vector<Point>& layerOffsets) {
         if (layerCount == 0) {
             throw std::runtime_error("The loaded scene has no map layers.");
+        }
+        if (!layerNames.empty() && layerNames.size() != layerCount) {
+            throw std::runtime_error("The map layer names do not match the number of map layers.");
+        }
+        std::vector<std::string> names = layerNames;
+        if (names.empty()) {
+            for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
+                names.push_back(sliceName(layerIndex));
+            }
+        }
+        if (!std::ranges::all_of(names, [](const std::string& name) { return isLayerName(name); }) ||
+            std::set<std::string>(names.begin(), names.end()).size() != names.size()) {
+            throw std::runtime_error("The map layer names are not distinct SLICE_NN, F<n> or B<n> names.");
         }
         // Shape bounds are signed twips; keep well inside FFDec's 31-bit limit.
         if (!(canvasWidth > 0) || !(canvasHeight > 0) || canvasWidth > 1e6 || canvasHeight > 1e6) {
             throw std::runtime_error("The map canvas size is not valid.");
+        }
+        if (!layerOffsets.empty() && layerOffsets.size() != layerCount) {
+            throw std::runtime_error("The map layer offsets do not match the number of map layers.");
+        }
+        if (!std::ranges::all_of(layerOffsets,
+                [](const Point& offset) { return std::abs(offset.x) <= 1e6 && std::abs(offset.y) <= 1e6; })) {
+            throw std::runtime_error("The map layer offsets are not valid.");
         }
         // Character IDs are 16-bit; each layer uses three of them.
         if (layerCount > (std::numeric_limits<std::uint16_t>::max() - 1) / 3) {
@@ -392,13 +533,13 @@ namespace GfxMapLayerSwf {
         // document class; the generated GFX keeps that ActionScript and binding.
         std::string package;
         std::string mainClass;
-        std::set<size_t> templateSlices;
+        std::set<std::string> templateSlices;
         for (const auto& [characterId, name] : readNamePairs(symbolClassTemplate)) {
             std::string slicePackage;
-            size_t layer = 0;
+            std::string layer;
             if (characterId == 0) {
                 mainClass = name;
-            } else if (parseSliceClassName(name, slicePackage, layer)) {
+            } else if (parseLayerClassName(name, slicePackage, layer)) {
                 if (!package.empty() && package != slicePackage) {
                     throw std::runtime_error("The GFX template binds map layers from more than one package.");
                 }
@@ -406,7 +547,7 @@ namespace GfxMapLayerSwf {
                 templateSlices.insert(layer);
             }
         }
-        if (package.empty() || mainClass.empty() || !templateSlices.contains(0)) {
+        if (package.empty() || mainClass.empty() || !templateSlices.contains(std::string(templateSlice))) {
             throw std::runtime_error("The GFX template does not bind a document class and SLICE_00 map layer.");
         }
         if (!newPackage.empty() && newPackage != package) {
@@ -428,19 +569,29 @@ namespace GfxMapLayerSwf {
         const pugi::xml_document abcCopy = copyNode(abcTemplate);
         const pugi::xml_document symbolClassCopy = copyNode(symbolClassTemplate);
         const pugi::xml_document exportCopy = copyNode(exportTemplate);
-        pugi::xml_node generatedShapeBounds = shapeCopy.child("item").child("shapeBounds");
         // FFDec's -importShapes fits each SVG into these bounds, so they are the canvas at one unit per metre.
         const long long widthTwips = std::llround(canvasWidth * 20.0);
         const long long heightTwips = std::llround(canvasHeight * 20.0);
-        int bits = 1;
-        while ((1LL << (bits - 1)) <= std::max(widthTwips, heightTwips)) {
-            ++bits;
-        }
-        generatedShapeBounds.attribute("Xmin").set_value(0);
-        generatedShapeBounds.attribute("Ymin").set_value(0);
-        generatedShapeBounds.attribute("Xmax").set_value(widthTwips);
-        generatedShapeBounds.attribute("Ymax").set_value(heightTwips);
-        generatedShapeBounds.attribute("nbits").set_value(bits);
+        // Like the game's map GFX files, a layer's shapes are drawn away from the sprite's origin rather than placed
+        // with a translation.
+        const auto setBounds = [&](const pugi::xml_node shape, const size_t layerIndex) {
+            const Point offset = layerOffsets.empty() ? Point{} : layerOffsets[layerIndex];
+            const long long left = std::llround(offset.x * 20.0);
+            const long long top = std::llround(offset.y * 20.0);
+            const long long right = left + widthTwips;
+            const long long bottom = top + heightTwips;
+            int bits = 1;
+            while ((1LL << (bits - 1)) <=
+                std::max({std::llabs(left), std::llabs(top), std::llabs(right), std::llabs(bottom)})) {
+                ++bits;
+            }
+            pugi::xml_node bounds = shape.child("shapeBounds");
+            bounds.attribute("Xmin").set_value(left);
+            bounds.attribute("Ymin").set_value(top);
+            bounds.attribute("Xmax").set_value(right);
+            bounds.attribute("Ymax").set_value(bottom);
+            bounds.attribute("nbits").set_value(bits);
+        };
 
         std::vector<pugi::xml_document> headerCopies;
         for (const std::string_view type :
@@ -473,8 +624,10 @@ namespace GfxMapLayerSwf {
         for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
             pugi::xml_node background = tags.append_copy(shapeCopy.first_child());
             background.attribute("shapeId").set_value(backgroundShapeId(layerIndex));
+            setBounds(background, layerIndex);
             pugi::xml_node shape = tags.append_copy(shapeCopy.first_child());
             shape.attribute("shapeId").set_value(layerShapeId(layerIndex));
+            setBounds(shape, layerIndex);
 
             // Like the game's map GFX files, a layer sprite has no frames of its own: just its shape placements.
             pugi::xml_node sprite = tags.append_copy(spriteCopy.first_child());
@@ -485,15 +638,15 @@ namespace GfxMapLayerSwf {
             addPlacement(subTags, backgroundShapeId(layerIndex), 1);
             addPlacement(subTags, layerShapeId(layerIndex), 2);
             layerClasses.push_back(
-                {spriteId(layerIndex), package + "." + sliceName(layerIndex) + std::string(sliceSuffix)});
+                {spriteId(layerIndex), package + "." + names[layerIndex] + std::string(sliceSuffix)});
         }
 
         pugi::xml_node exportAssets = tags.append_copy(exportCopy.first_child());
         writeNamePairs(exportAssets, layerClasses);
         tags.append_copy(abcCopy.first_child());
         for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
-            if (!templateSlices.contains(layerIndex)) {
-                const pugi::xml_document sliceAbc = createSliceAbc(abcCopy.first_child(), layerIndex);
+            if (!templateSlices.contains(names[layerIndex])) {
+                const pugi::xml_document sliceAbc = createSliceAbc(abcCopy.first_child(), names[layerIndex]);
                 tags.append_copy(sliceAbc.first_child());
             }
         }
@@ -508,7 +661,14 @@ namespace GfxMapLayerSwf {
         return output.str();
     }
 
-    std::string validateMapLayerSwfXml(const std::string_view gfxXml, const size_t layerCount) {
+    std::string validateMapLayerSwfXml(
+        const std::string_view gfxXml, const size_t layerCount, const std::vector<std::string>& layerNames) {
+        std::vector<std::string> names = layerNames;
+        if (names.empty()) {
+            for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
+                names.push_back(sliceName(layerIndex));
+            }
+        }
         pugi::xml_document document;
         if (const pugi::xml_parse_result result = document.load_buffer(gfxXml.data(), gfxXml.size()); !result) {
             return "Could not parse FFDec's GFX XML: " + std::string(result.description());
@@ -599,13 +759,12 @@ namespace GfxMapLayerSwf {
         std::string package;
         for (const auto& [characterId, className] : boundClasses) {
             std::string classPackage;
-            size_t layer = 0;
-            if (characterId == 0 || !parseSliceClassName(className, classPackage, layer)) {
+            std::string slice;
+            if (characterId == 0 || !parseLayerClassName(className, classPackage, slice)) {
                 continue;
             }
             ++layerSprites;
-            const std::string slice = sliceName(layer);
-            if (layer >= layerCount) {
+            if (std::ranges::find(names, slice) == names.end()) {
                 return "The GFX file binds an unexpected map layer " + slice + ".";
             }
             if (!package.empty() && classPackage != package) {

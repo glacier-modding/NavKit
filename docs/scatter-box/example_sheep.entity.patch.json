@@ -1,0 +1,28 @@
+{
+	"tempHash": "00CBB0EDEDADBDF7",
+	"tbluHash": "00243AF1CE72AD33",
+	"patch": [
+		{
+			"AddEntity": [
+				"cafe4e4156530001",
+				{
+					"parent": "0288346b20f1c2cd",
+					"name": "NavKit_Test_Meadow",
+					"factory": "[assembly:/navkit/templates/navkit_scatter_box.template?/navkit_scatter_box.entitytemplate].pc_entitytype",
+					"blueprint": "[assembly:/navkit/templates/navkit_scatter_box.template?/navkit_scatter_box.entitytemplate].pc_entityblueprint",
+					"properties": {
+						"m_mTransform": {
+							"type": "SMatrix43",
+							"value": { "rotation": { "x": 0.0, "y": 0.0, "z": 0.0 }, "position": { "x": 215.0, "y": -150.0, "z": -6.0 } }
+						},
+						"m_eidParent": { "type": "SEntityTemplateReference", "value": "3ac25f2657314528", "postInit": true },
+						"m_ScatterData": { "type": "ZRuntimeResourceID", "value": { "resource": "[assembly:/navkit/scatter/cafe4e4156530001.scatterdata].pc_scatterdata", "flag": "5F" } },
+						"m_vSize": { "type": "SVector3", "value": { "x": 10.0, "y": 6.0, "z": 2.0 } },
+						"m_vGlobalSize": { "type": "SVector3", "value": { "x": 20.0, "y": 12.0, "z": 4.0 } }
+					}
+				}
+			]
+		}
+	],
+	"patchVersion": 6
+}

@@ -471,16 +471,13 @@ Json::AiAreas::AiAreas(simdjson::ondemand::array aiAreasJson) {
     }
 }
 void Json::Inclusions::writeJson(std::ostream& f) const {
-    f << R"({"type":")" << type << R"(","data":[")";
-    bool isFirst = true;
-    for (auto dataItem : data) {
-        if (!isFirst) {
-            f << ",";
-        }
-        f << dataItem;
-        isFirst = false;
+    f << R"({"type":")" << escaped(type) << R"(","data":[)";
+    auto separator = "";
+    for (const std::string& dataItem : data) {
+        f << separator << '"' << escaped(dataItem) << '"';
+        separator = ",";
     }
-    f << R"("]})";
+    f << "]}";
 }
 
 void Json::Inclusions::readJson(simdjson::ondemand::object json) {
@@ -494,6 +491,10 @@ void Json::Inclusions::readJson(simdjson::ondemand::object json) {
 void Json::MapSpaceConfig::writeJson(std::ostream& f) const {
     f << R"({"id":")" << id << R"(","name":")" << name << R"(","inclusions":)";
     inclusions.writeJson(f);
+    if (bounds) {
+        f << R"(,"bounds":{"min":{"x":)" << bounds->minX << R"(,"y":)" << bounds->minY << R"(},"max":{"x":)"
+          << bounds->maxX << R"(,"y":)" << bounds->maxY << "}}";
+    }
     f << R"(})";
 }
 
@@ -501,6 +502,17 @@ void Json::MapSpaceConfig::readJson(simdjson::ondemand::object json) {
     id = getValue(json, "id");
     name = getValue(json, "name");
     inclusions.readJson(json["inclusions"]);
+    bounds.reset();
+    if (simdjson::ondemand::object boundsJson; json["bounds"].get_object().get(boundsJson) == simdjson::SUCCESS) {
+        MapBounds read{};
+        simdjson::ondemand::object minimum = boundsJson["min"];
+        read.minX = static_cast<float>(double(minimum["x"]));
+        read.minY = static_cast<float>(double(minimum["y"]));
+        simdjson::ondemand::object maximum = boundsJson["max"];
+        read.maxX = static_cast<float>(double(maximum["x"]));
+        read.maxY = static_cast<float>(double(maximum["y"]));
+        bounds = read;
+    }
 }
 
 Json::MapSpaceConfigs::MapSpaceConfigs(simdjson::ondemand::array mapSpaceConfigsJson) {
@@ -826,6 +838,97 @@ Json::VolumeShapes::VolumeShapes(simdjson::ondemand::array volumeShapesJson) {
         VolumeShape volumeShape;
         volumeShape.readJson(volumeShapeJsonResult.get_object().value());
         volumeShapes.push_back(volumeShape);
+    }
+}
+
+void Json::ScatterPrimitive::readJson(simdjson::ondemand::object json) {
+    prim = getValue(json, "prim");
+    minSize = getValue(json, "minSize");
+    maxSize = getValue(json, "maxSize");
+    weight = getValue(json, "weight");
+    readObject(json, "baseRotation", baseRotation);
+    readObject(json, "randomRotation", randomRotation);
+}
+
+void Json::ScatterPrimitive::writeJson(std::ostream& f) const {
+    const auto writeVector = [&f](const char* name, const Vec3& value) {
+        f << ",\"" << name << R"(":{"x":)" << value.x << R"(,"y":)" << value.y << R"(,"z":)" << value.z << "}";
+    };
+    f << R"({"prim":")" << escaped(prim) << R"(","minSize":)" << minSize << R"(,"maxSize":)" << maxSize
+      << R"(,"weight":)" << weight;
+    writeVector("baseRotation", baseRotation);
+    writeVector("randomRotation", randomRotation);
+    f << "}";
+}
+
+void Json::ScatterMaterial::readJson(simdjson::ondemand::object json) {
+    density = getValue(json, "density");
+    cutoffDistance = getValue(json, "cutoffDistance");
+    scaleBeginDistance = getValue(json, "scaleBeginDistance");
+    surfaceAdherence = getValue(json, "surfaceAdherence");
+    bend = getValue(json, "bend");
+    bendConstraint = getValue(json, "bendConstraint");
+    primitives = readArray<ScatterPrimitive>(json, "primitives");
+}
+
+void Json::ScatterMaterial::writeJson(std::ostream& f) const {
+    f << R"({"density":)" << density << R"(,"cutoffDistance":)" << cutoffDistance << R"(,"scaleBeginDistance":)"
+      << scaleBeginDistance << R"(,"surfaceAdherence":)" << surfaceAdherence << R"(,"bend":)"
+      << (bend ? "true" : "false") << R"(,"bendConstraint":)" << bendConstraint << R"(,"primitives":[)";
+    auto separator = "";
+    for (const ScatterPrimitive& primitive : primitives) {
+        f << separator;
+        primitive.writeJson(f);
+        separator = ",";
+    }
+    f << "]}";
+}
+
+void Json::Scatter::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    readObject(json, "transform", transform);
+    readObject(json, "halfSize", halfSize);
+    scatterData = getValue(json, "scatterData");
+    if (simdjson::ondemand::object instance; json["instance"].get_object().get(instance) == simdjson::SUCCESS) {
+        instanceId = getValue(instance, "id");
+        instanceName = getValue(instance, "name");
+    }
+    if (uint64_t value; json["seed"].get_uint64().get(value) == simdjson::SUCCESS) {
+        seed = static_cast<unsigned int>(value);
+    }
+    if (simdjson::ondemand::array array; json["materials"].get_array().get(array) == simdjson::SUCCESS) {
+        for (auto materialJson : array) {
+            ScatterMaterial material;
+            material.readJson(materialJson.get_object().value());
+            materials.push_back(material);
+        }
+    }
+}
+
+void Json::Scatter::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    transform.writeJson(f);
+    f << R"(,"halfSize":{"x":)" << halfSize.x << R"(,"y":)" << halfSize.y << R"(,"z":)" << halfSize.z
+      << R"(},"scatterData":")" << escaped(scatterData) << R"(","seed":)" << seed;
+    if (!instanceId.empty()) {
+        f << R"(,"instance":{"id":")" << escaped(instanceId) << R"(","name":")" << escaped(instanceName) << R"("})";
+    }
+    f << R"(,"materials":[)";
+    auto separator = "";
+    for (const ScatterMaterial& material : materials) {
+        f << separator;
+        material.writeJson(f);
+        separator = ",";
+    }
+    f << "]}";
+}
+
+Json::Scatters::Scatters(simdjson::ondemand::array scattersJson) {
+    for (auto scatterJsonResult : scattersJson) {
+        Scatter scatter;
+        scatter.readJson(scatterJsonResult.get_object().value());
+        scatters.push_back(scatter);
     }
 }
 

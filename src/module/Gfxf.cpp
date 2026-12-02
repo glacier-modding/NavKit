@@ -10,10 +10,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
+#include <optional>
+#include <ranges>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -28,29 +33,42 @@
 #include <wx/app.h>
 #include <wx/arrstr.h>
 #include <wx/button.h>
+#include <wx/choice.h>
 #include <wx/hyperlink.h>
 #include <wx/listbox.h>
 #include <wx/msgdlg.h>
+#include <wx/notebook.h>
 #include <wx/process.h>
+#include <wx/scrolwin.h>
 #include <wx/sizer.h>
 #include <wx/slider.h>
+#include <wx/spinctrl.h>
+#include <wx/statbox.h>
 #include <wx/stattext.h>
+#include <wx/textctrl.h>
 #include <wx/utils.h>
 
 #include <navkit-rpkg-lib.h>
+#include "../../include/NavWeakness/NavWeakness.h"
 #include "../../include/NavKit/UiIds.h"
+#include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
+#include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/Project.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
+#include "../../include/NavKit/module/ProjectSettings.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/WxApplication.h"
+#include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GfxMapAlignment.h"
 #include "../../include/NavKit/util/GfxMapLayerSwf.h"
 #include "../../include/NavKit/render/Mesh.h"
+#include "../../include/NavKit/module/Scda.h"
+#include "../../include/NavKit/util/ScatterData.h"
 
 std::map<std::string, std::string> Gfxf::gfxfHashIoiStringMap{};
 std::mutex Gfxf::gfxfHashIoiStringMapMutex;
@@ -462,6 +480,124 @@ namespace {
         wxMessageBox(wxString::FromUTF8(message), "GFXF load failed", wxOK | wxICON_ERROR, getMainFrame());
     }
 
+    // The settings dialog's page with the options of the style that maps are drawn in.
+    wxWindow* createStylePage(wxWindow* parent) {
+        auto* page = new wxPanel(parent);
+        auto* layout = new wxBoxSizer(wxVERTICAL);
+        layout->Add(new wxStaticText(page, wxID_ANY, "Project Settings, for the next map that NavKit builds:"), 0,
+            wxLEFT | wxRIGHT | wxTOP, 10);
+
+        wxArrayString presetNames;
+        presetNames.Add("(Choose...)");
+        presetNames.Add("NavKit's defaults");
+        for (const GfxMapStyle::Preset& preset : Gfxf::stylePresets()) {
+            presetNames.Add(wxString::FromUTF8(preset.name));
+        }
+        auto* presetRow = new wxBoxSizer(wxHORIZONTAL);
+        presetRow->Add(new wxStaticText(page, wxID_ANY, "Use the style of:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+        auto* presetChoice =
+            new wxChoice(page, IDC_CHOICE_GFXF_STYLE_PRESET, wxDefaultPosition, wxDefaultSize, presetNames);
+        presetChoice->SetSelection(0);
+        presetChoice->SetToolTip("Sets all options below to those that come closest to an official map.");
+        presetRow->Add(presetChoice, 1);
+        layout->Add(presetRow, 0, wxEXPAND | wxALL, 10);
+
+        auto* scrolled = new wxScrolledWindow(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL);
+        scrolled->SetScrollRate(0, 16);
+        auto* groups = new wxBoxSizer(wxVERTICAL);
+        const auto changed = [presetChoice](const std::string& key, const std::string& value) {
+            GfxMapStyle::setValue(Gfxf::getInstance().mapStyle, key, value);
+            Gfxf::getInstance().saveSettings();
+            presetChoice->SetSelection(0);
+            Menu::updateMenuState();
+        };
+        // What shows each option's value.
+        auto showValues = std::make_shared<std::vector<std::function<void()>>>();
+        wxFlexGridSizer* grid = nullptr;
+        wxWindow* box = nullptr;
+        std::string group;
+        for (const GfxMapStyle::Option& option : GfxMapStyle::options()) {
+            if (grid == nullptr || option.group != group) {
+                group = option.group;
+                auto* boxSizer = new wxStaticBoxSizer(wxVERTICAL, scrolled, wxString::FromUTF8(group));
+                box = boxSizer->GetStaticBox();
+                grid = new wxFlexGridSizer(2, 6, 8);
+                grid->AddGrowableCol(1, 1);
+                boxSizer->Add(grid, 1, wxEXPAND | wxALL, 6);
+                groups->Add(boxSizer, 0, wxEXPAND | wxALL, 6);
+            }
+            auto* label = new wxStaticText(box, wxID_ANY, wxString::FromUTF8(option.label) + ":");
+            label->SetToolTip(wxString::FromUTF8(option.help));
+            grid->Add(label, 0, wxALIGN_CENTER_VERTICAL);
+            wxWindow* control = nullptr;
+            const std::string key = option.key;
+            if (option.kind == GfxMapStyle::Kind::Choice) {
+                wxArrayString names;
+                for (const auto& name : option.choices | std::views::values) {
+                    names.Add(wxString::FromUTF8(name));
+                }
+                auto* choice = new wxChoice(box, wxID_ANY, wxDefaultPosition, wxDefaultSize, names);
+                choice->Bind(wxEVT_CHOICE, [changed, &option](const wxCommandEvent& event) {
+                    if (event.GetInt() >= 0 && static_cast<size_t>(event.GetInt()) < option.choices.size()) {
+                        changed(option.key, option.choices[static_cast<size_t>(event.GetInt())].first);
+                    }
+                });
+                // So that scrolling the page does not change what is under the pointer.
+                choice->Bind(wxEVT_MOUSEWHEEL,
+                    [scrolled](wxMouseEvent& event) { scrolled->GetEventHandler()->ProcessEvent(event); });
+                showValues->push_back([choice, &option] {
+                    const std::string value = GfxMapStyle::value(Gfxf::getInstance().mapStyle, option.key);
+                    const auto found = std::ranges::find(option.choices, value, &GfxMapStyle::Choice::first);
+                    choice->SetSelection(static_cast<int>(found - option.choices.begin()));
+                });
+                control = choice;
+            } else if (option.kind == GfxMapStyle::Kind::Number) {
+                auto* spin = new wxSpinCtrlDouble(box, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+                    wxSP_ARROW_KEYS, option.minimum, option.maximum, 0.0, option.step);
+                spin->SetDigits(option.step < 1.0 ? 1 : 0);
+                spin->Bind(wxEVT_SPINCTRLDOUBLE, [changed, key](const wxSpinDoubleEvent& event) {
+                    changed(key, wxString::FromCDouble(event.GetValue(), 1).ToStdString());
+                });
+                showValues->push_back(
+                    [spin, key] { spin->SetValue(GfxMapStyle::numberValue(Gfxf::getInstance().mapStyle, key)); });
+                control = spin;
+            } else {
+                auto* text = new wxTextCtrl(box, wxID_ANY);
+                text->Bind(wxEVT_TEXT,
+                    [changed, key](const wxCommandEvent& event) { changed(key, event.GetString().utf8_string()); });
+                showValues->push_back([text, key] {
+                    // Without an event, unlike SetValue.
+                    text->ChangeValue(wxString::FromUTF8(GfxMapStyle::value(Gfxf::getInstance().mapStyle, key)));
+                });
+                control = text;
+            }
+            control->SetToolTip(wxString::FromUTF8(option.help));
+            grid->Add(control, 1, wxEXPAND);
+        }
+        scrolled->SetSizer(groups);
+        layout->Add(scrolled, 1, wxEXPAND);
+        page->SetSizer(layout);
+        const auto showAll = [showValues] {
+            for (const std::function<void()>& show : *showValues) {
+                show();
+            }
+        };
+        showAll();
+        presetChoice->Bind(wxEVT_CHOICE, [showAll](const wxCommandEvent& event) {
+            const int selection = event.GetInt();
+            const std::vector<GfxMapStyle::Preset>& presets = Gfxf::stylePresets();
+            if (selection < 1 || static_cast<size_t>(selection) > presets.size() + 1) {
+                return;
+            }
+            Gfxf& gfxf = Gfxf::getInstance();
+            gfxf.mapStyle = selection == 1 ? GfxMapStyle::Style{} : presets[static_cast<size_t>(selection) - 2].style;
+            gfxf.saveSettings();
+            showAll();
+            Menu::updateMenuState();
+        });
+        return page;
+    }
+
     void closeGfxfSettingsDialog() {
         if (Gfxf::hGfxfSettingsDialog != nullptr) {
             wxDialog* dialog = Gfxf::hGfxfSettingsDialog;
@@ -495,8 +631,8 @@ namespace {
         }
     };
 
-    // The world bounds of a map space config's volume boxes. Some exports drop the leading digit of entity IDs in
-    // references, so an unambiguous suffix match is accepted, like the GFX builder does.
+    // The world bounds of a map space config: of its volume boxes and the exported bounds. Some exports drop the
+    // leading digit of entity IDs in references, so an unambiguous suffix match is accepted, like the GFX builder does.
     Bounds mapSpaceBounds(const Json::MapSpaceConfig& config, const std::vector<Json::Entity>& volumeBoxes) {
         Bounds bounds;
         for (const std::string& id : config.inclusions.data) {
@@ -531,12 +667,28 @@ namespace {
                 bounds.maximum = glm::max(bounds.maximum, point);
             }
         }
+        // The background may be defined by map markers alone; a layer needs volumes for its heights.
+        if (config.bounds && (bounds.valid() || GfxMapLayerSwf::isBackgroundMapSpaceName(config.name))) {
+            if (!bounds.valid()) {
+                bounds.minimum.z = bounds.maximum.z = 0.0f;
+            }
+            bounds.minimum =
+                glm::min(bounds.minimum, glm::vec3(config.bounds->minX, config.bounds->minY, bounds.minimum.z));
+            bounds.maximum =
+                glm::max(bounds.maximum, glm::vec3(config.bounds->maxX, config.bounds->maxY, bounds.maximum.z));
+        }
         return bounds;
     }
 
-    // The bounds of each map layer's volumes, in the order of the GFX builder's slices, and the canvas: the
-    // background volumes, or else all of the layers' volumes.
-    std::pair<std::vector<Bounds>, Bounds> sceneMapSpaces() {
+    // The bounds of each map layer's volumes, in the order of the GFX builder's slices, of the background volumes,
+    // and of the canvas: the background volumes, or else all of the layers' volumes and the land around them.
+    struct MapSpaces {
+        std::vector<Bounds> slices;
+        Bounds background;
+        Bounds canvas;
+    };
+
+    MapSpaces sceneMapSpaces() {
         const Scene& scene = Scene::getInstance();
         std::vector<Bounds> slices;
         Bounds background;
@@ -554,7 +706,17 @@ namespace {
                 all.add(bounds);
             }
         }
-        return {slices, background.valid() ? background : all};
+        if (background.valid()) {
+            return {slices, background, background};
+        }
+        if (all.valid()) {
+            // GfxMap.py draws the same canvas.
+            const float margin =
+                static_cast<float>(GfxMapStyle::numberValue(Gfxf::getInstance().mapStyle, "landMargin"));
+            all.minimum -= glm::vec3(margin, margin, 0.0f);
+            all.maximum += glm::vec3(margin, margin, 0.0f);
+        }
+        return {slices, background, all};
     }
 
 } // namespace
@@ -780,7 +942,10 @@ void Gfxf::buildGfx() {
     std::filesystem::path gfxfPath;
     bool javaMissing = false;
     try {
-        gfxfPath = buildGfxfFiles(std::filesystem::u8path(NavKitSettings::getInstance().outputFolder));
+        const std::filesystem::path outputDirectory =
+            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder);
+        renderMapLayers(outputDirectory);
+        gfxfPath = buildGfxfFiles(outputDirectory);
         setGfxData(loadGfxFromFile(pathToUtf8(gfxfPath)));
     } catch (const JavaMissingError& exception) {
         javaMissing = true;
@@ -811,6 +976,164 @@ void Gfxf::buildGfx() {
         });
     }
     building = false;
+    if (wxTheApp != nullptr) {
+        wxTheApp->CallAfter([] { Menu::updateMenuState(); });
+    }
+}
+
+void Gfxf::extractMapResources(
+    const std::filesystem::path& hitmanDirectory, const std::filesystem::path& outputDirectory) {
+    const std::filesystem::path directory = outputDirectory / MAP_RESOURCES_FOLDER_NAME;
+    const Scene& scene = Scene::getInstance();
+    const GfxMapStyle::Style& style = getInstance().mapStyle;
+    std::filesystem::create_directories(directory);
+    std::ofstream(directory / MAP_STYLE_FILE_NAME, std::ios::trunc) << GfxMapStyle::toJson(style);
+    if (Rpkg::partitionManager == nullptr) {
+        Logger::log(NK_WARN,
+            "The game's RPKG files have not been read, so the map has no tall grass, roads, fields and rocks.");
+        return;
+    }
+    const auto extract = [&](const std::set<std::string>& hashes, const char* extension, const std::string& use) {
+        std::set<std::string> missing;
+        for (const std::string& hash : hashes) {
+            if (!hash.empty() && !isRegularFile(directory / (hash + "." + extension))) {
+                missing.insert(hash);
+            }
+        }
+        if (missing.empty()) {
+            return;
+        }
+        std::vector<const char*> pointers;
+        for (const std::string& hash : missing) {
+            pointers.push_back(hash.c_str());
+        }
+        Logger::log(
+            NK_INFO, "Extracting %zu %ss from RPKG files for the map's %s.", pointers.size(), extension, use.c_str());
+        // navkit-rpkg-lib has no SCDA and MATI types; it writes a CRMD's bytes as they are.
+        extract_resources_from_rpkg((hitmanDirectory / "Runtime").string().c_str(), pointers.data(), pointers.size(),
+            Rpkg::partitionManager, directory.string().c_str(), "CRMD", Logger::rustLogCallback);
+        for (const std::string& hash : missing) {
+            std::error_code error;
+            std::filesystem::rename(directory / (hash + ".CRMD"), directory / (hash + "." + extension), error);
+            if (error) {
+                Logger::log(
+                    NK_WARN, "Could not extract %s %s; the map lacks its %s.", extension, hash.c_str(), use.c_str());
+            }
+        }
+    };
+
+    std::set<std::string> scatterHashes;
+    for (const Json::Scatter& scatter : scene.scatters) {
+        // NavKit's own SCDAs may be newer than those in the RPKGs.
+        const std::filesystem::path built = std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) /
+            Scda::FOLDER_NAME / (scatter.scatterData + ".SCDA");
+        if (ScatterData::isBuiltByNavKit(scatter) && isRegularFile(built)) {
+            std::error_code error;
+            std::filesystem::copy_file(
+                built, directory / built.filename(), std::filesystem::copy_options::overwrite_existing, error);
+            continue;
+        }
+        scatterHashes.insert(scatter.scatterData);
+    }
+    extract(scatterHashes, "SCDA", "tall grass");
+
+    std::set<std::string> meshPrims;
+    std::set<std::string> backdropPrims;
+    for (const Json::Mesh& mesh : scene.meshes) {
+        meshPrims.insert(mesh.primHash);
+    }
+    for (const Json::Mesh& mesh : scene.backdrops) {
+        meshPrims.insert(mesh.primHash);
+        backdropPrims.insert(mesh.primHash);
+    }
+    std::set<std::string> materialHashes;
+    for (const auto& primMati : scene.primMatis | std::views::values) {
+        if (meshPrims.contains(primMati.primHash)) {
+            materialHashes.insert(primMati.matiHashes.begin(), primMati.matiHashes.end());
+        }
+    }
+    extract(materialHashes, "MATI", "materials");
+    std::map<std::string, std::string> materialNames;
+    for (const std::string& hash : materialHashes) {
+        const std::filesystem::path path = directory / (hash + ".MATI");
+        std::ifstream input(path, std::ios::binary);
+        std::string start(1024, '\0');
+        input.read(start.data(), static_cast<std::streamsize>(start.size()));
+        start.resize(static_cast<size_t>(input.gcount()));
+        if (const std::string name = GfxMapLayerSwf::materialName(start); !name.empty()) {
+            materialNames[hash] = name;
+        }
+    }
+    std::ofstream names(directory / "materials.json", std::ios::trunc);
+    names << "{";
+    auto separator = "";
+    for (const auto& [hash, name] : materialNames) {
+        names << separator << '"' << hash << "\":\"" << name << '"';
+        separator = ",";
+    }
+    names << "}";
+
+    // What is around the level: land, buildings and water, but no sky, effects and plants.
+    std::set<std::string> landPrims;
+    for (const auto& primMati : scene.primMatis | std::views::values) {
+        if (backdropPrims.contains(primMati.primHash) &&
+            std::ranges::any_of(primMati.matiHashes, [&](const std::string& hash) {
+                const auto name = materialNames.find(hash);
+                return name != materialNames.end() &&
+                    GfxMapLayerSwf::isLandMaterial(name->second, GfxMapStyle::value(style, "mountains") == "on");
+            })) {
+            landPrims.insert(primMati.primHash);
+        }
+    }
+    extract(landPrims, "PRIM", "surroundings");
+
+    std::set<std::string> surfacePrims;
+    for (const auto& primMati : scene.primMatis | std::views::values) {
+        if (meshPrims.contains(primMati.primHash) &&
+            std::ranges::any_of(primMati.matiHashes, [&](const std::string& hash) {
+                const auto name = materialNames.find(hash);
+                return name != materialNames.end() &&
+                    GfxMapLayerSwf::isSurfaceMaterial(name->second, GfxMapStyle::value(style, "roadMaterials"));
+            })) {
+            surfacePrims.insert(primMati.primHash);
+        }
+    }
+    extract(surfacePrims, "PRIM", "roads, fields and water");
+}
+
+void Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
+    std::filesystem::create_directories(outputDirectory);
+    const std::filesystem::path sceneFile = outputDirectory / "outputForGfx.nav.json";
+    const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navp.json";
+    const std::filesystem::path backgroundFile = outputDirectory / "output_background.svg";
+    const std::filesystem::path glbFile = std::filesystem::u8path(SceneMesh::getInstance().lastGlbFileName);
+    if (!isRegularFile(glbFile)) {
+        throw std::runtime_error("The GLB the map is built from is missing: " + pathToUtf8(glbFile));
+    }
+    // The map shows the Navp and scene as they are now, saved or not.
+    if (!Scene::getInstance().saveScene(pathToUtf8(sceneFile))) {
+        throw std::runtime_error("Could not save the scene for the map: " + pathToUtf8(sceneFile));
+    }
+    NavWeakness::OutputNavMesh_JSON_Write(Navp::getInstance().navMesh, pathToUtf8(navpFile).c_str());
+    // So that a background left by an earlier build is not taken for this one's.
+    std::error_code removeError;
+    std::filesystem::remove(backgroundFile, removeError);
+
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    std::string command = "\"" + settings.blenderPath + "\" -b --factory-startup --python-exit-code 1 -P \"" +
+        FileUtil::getApplicationResourcePath("GfxMap.py").string() + "\" --";
+    extractMapResources(std::filesystem::u8path(settings.hitmanFolder), outputDirectory);
+    for (const std::filesystem::path& path :
+        {sceneFile, navpFile, glbFile, outputDirectory, outputDirectory / MAP_RESOURCES_FOLDER_NAME,
+            outputDirectory / MAP_RESOURCES_FOLDER_NAME / MAP_STYLE_FILE_NAME}) {
+        command += " \"" + pathToUtf8(path) + "\"";
+    }
+    Logger::log(NK_INFO, "GFX build: drawing the map layers from the scene, Navp and GLB...");
+    bool failed = false;
+    CommandRunner::getInstance().runCommand(command, "GfxMap.log", [] {}, [&failed] { failed = true; });
+    if (failed || !isRegularFile(backgroundFile)) {
+        throw std::runtime_error("Blender could not draw the map layers; see the log.");
+    }
 }
 
 std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDirectory) {
@@ -869,7 +1192,11 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
     const std::filesystem::path templateXml = temporaryDirectory / "template.xml";
     const auto runFfdec = [&ffdecCommand](std::vector<wxString> arguments, const std::string& action) {
         arguments.insert(arguments.begin(), ffdecCommand.prefix.begin(), ffdecCommand.prefix.end());
+        Logger::log(NK_INFO, "GFX build: %s...", action.c_str());
+        const auto stepStart = std::chrono::steady_clock::now();
         const long exitCode = executeFfdec(arguments);
+        const std::chrono::duration<double> stepDuration = std::chrono::steady_clock::now() - stepStart;
+        Logger::log(NK_INFO, "GFX build: finished %s in %.1f seconds.", action.c_str(), stepDuration.count());
         if (isJavaMissingExit(exitCode)) {
             throw JavaMissingError("FFDec could not start while " + action + ": Java was not found.");
         }
@@ -896,13 +1223,18 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
     if (!canvasSize) {
         throw std::runtime_error("The map background SVG has no canvas size: " + pathToUtf8(backgroundPath));
     }
-    // The scene's map-layer ZUIControlEntity class names ("<package>.SLICE_NN") give the package that replaces
-    // the template's Generated_Map, so the GFX defines the classes the scene's map layers name.
+    // The scene's map-layer ZUIControlEntity class names ("<package>.SLICE_NN", or "<package>.F0" and so on in
+    // later scenes) give the package that replaces the template's Generated_Map, and the layer names, so the GFX
+    // defines the classes the scene's map layers name.
     std::string mapPackage;
+    std::vector<std::string> sceneLayerNames;
     for (const Json::UIControl& uiControl : Scene::getInstance().uiControls) {
         const std::string package = GfxMapLayerSwf::mapLayerPackage(uiControl.className);
         if (package.empty()) {
             continue;
+        }
+        if (mapPackage.empty() || package == mapPackage) {
+            sceneLayerNames.push_back(GfxMapLayerSwf::mapLayerName(uiControl.className));
         }
         if (mapPackage.empty()) {
             mapPackage = package;
@@ -917,8 +1249,40 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
     } else {
         Logger::log(NK_INFO, "Using map class package '%s' for the GFX.", mapPackage.c_str());
     }
-    const std::string generatedXml = GfxMapLayerSwf::createMapLayerSwfXml(
-        readText(templateXml, "GFX template XML"), layerCount, canvasSize->first, canvasSize->second, mapPackage);
+    const auto [slices, background, canvas] = sceneMapSpaces();
+    std::vector<std::string> layerNames = GfxMapLayerSwf::orderedLayerNames(sceneLayerNames);
+    if (!layerNames.empty() && layerNames.size() != layerCount) {
+        Logger::log(NK_WARN,
+            "The scene names %zu map layers but has %zu map-space configs; naming the layers SLICE_NN.",
+            layerNames.size(), layerCount);
+        layerNames.clear();
+    }
+    // Scenes extracted before the editor exported the map spaces' bounds lack a background of markers only (Paris).
+    if (!background.valid() && std::ranges::any_of(mapSpaceConfigs, [](const auto& config) {
+            return GfxMapLayerSwf::isBackgroundMapSpaceName(config.name);
+        })) {
+        Logger::log(NK_WARN,
+            "The scene's map background has no extent, so the map may be offset from the level in the game. Extract "
+            "the "
+            "scene again with the latest ZHMModSDK.");
+    }
+    const auto topLeft = [](const Bounds& bounds) -> std::optional<GfxMapLayerSwf::Point> {
+        if (!bounds.valid()) {
+            return std::nullopt;
+        }
+        return GfxMapLayerSwf::Point{bounds.minimum.x, bounds.maximum.y};
+    };
+    std::vector<std::optional<double>> layerBottoms;
+    std::vector<GfxMapLayerSwf::Point> layerOffsets;
+    for (const Bounds& slice : slices) {
+        layerBottoms.push_back(slice.valid() ? std::optional<double>(slice.minimum.z) : std::nullopt);
+        layerOffsets.push_back(canvas.valid()
+                ? GfxMapLayerSwf::layerCanvasOffset(*topLeft(canvas), topLeft(slice), topLeft(background))
+                : GfxMapLayerSwf::Point{});
+    }
+    layerNames = GfxMapLayerSwf::layerNamesByHeight(layerNames, layerBottoms);
+    const std::string generatedXml = GfxMapLayerSwf::createMapLayerSwfXml(readText(templateXml, "GFX template XML"),
+        layerCount, canvasSize->first, canvasSize->second, mapPackage, layerNames, layerOffsets);
     const std::filesystem::path generatedXmlPath = temporaryDirectory / "generated.xml";
     std::ofstream generatedXmlOutput(generatedXmlPath, std::ios::binary | std::ios::trunc);
     generatedXmlOutput.write(generatedXml.data(), static_cast<std::streamsize>(generatedXml.size()));
@@ -966,7 +1330,7 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
     const std::filesystem::path importedXml = temporaryDirectory / "imported.xml";
     runFfdec({"-swf2xml", asWxPath(importedGfx), asWxPath(importedXml)}, "validating map-layer sprites");
     if (const std::string validationError =
-            GfxMapLayerSwf::validateMapLayerSwfXml(readText(importedXml, "generated GFX XML"), layerCount);
+            GfxMapLayerSwf::validateMapLayerSwfXml(readText(importedXml, "generated GFX XML"), layerCount, layerNames);
         !validationError.empty()) {
         throw std::runtime_error("FFDec produced an invalid map GFX: " + validationError);
     }
@@ -983,6 +1347,7 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
     }
     Logger::log(NK_INFO, "Built GFX with %zu map layers at %s", layerCount, pathToUtf8(outputPath).c_str());
 
+    Logger::log(NK_INFO, "GFX build: packing the GFXF...");
     // Pack the GFX into output.gfxf and make sure it reads back to the same GFX before loading it.
     const std::filesystem::path outputGfxfPath = outputDirectory / "output.gfxf";
     if (!packGfxToGfxfFile(builtGfx, pathToUtf8(outputGfxfPath))) {
@@ -1218,8 +1583,16 @@ void Gfxf::showGfxfSettingsDialog() {
         hGfxfSettingsDialog->Raise();
         return;
     }
-    auto* dialog = new wxDialog(getMainFrame(), wxID_ANY, "GFXF Settings", wxDefaultPosition, wxSize(460, 360));
-    hGfxfSettingsDialog = dialog;
+    auto* frame = new wxDialog(getMainFrame(), wxID_ANY, "GFXF Settings", wxDefaultPosition, wxSize(620, 640),
+        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    hGfxfSettingsDialog = frame;
+    auto* notebook = new wxNotebook(frame, wxID_ANY);
+    auto* dialog = new wxPanel(notebook);
+    notebook->AddPage(dialog, "View");
+    notebook->AddPage(createStylePage(notebook), "Map Style");
+    auto* frameSizer = new wxBoxSizer(wxVERTICAL);
+    frameSizer->Add(notebook, 1, wxEXPAND | wxALL, 6);
+    frame->SetSizer(frameSizer);
     auto* content = new wxBoxSizer(wxVERTICAL);
     if (gfxfLoaded && !layerNames.empty()) {
         content->Add(new wxStaticText(dialog, wxID_ANY, "Map Layer:"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
@@ -1309,21 +1682,51 @@ void Gfxf::showGfxfSettingsDialog() {
         offsetZ = event.GetInt();
         offsetZValue->SetLabel(wxString::Format("%d", offsetZ));
     });
-    reset->Bind(wxEVT_BUTTON, [dialog](wxCommandEvent&) {
+    reset->Bind(wxEVT_BUTTON, [frame](wxCommandEvent&) {
         getInstance().resetDefaults();
-        getInstance().updateDialogControls(dialog);
+        getInstance().updateDialogControls(frame);
     });
 
-    dialog->Bind(wxEVT_CLOSE_WINDOW, [dialog](wxCloseEvent&) {
-        if (hGfxfSettingsDialog == dialog) {
+    frame->Bind(wxEVT_CLOSE_WINDOW, [frame](wxCloseEvent&) {
+        if (hGfxfSettingsDialog == frame) {
             hGfxfSettingsDialog = nullptr;
         }
-        dialog->Destroy();
+        frame->Destroy();
     });
-    dialog->SetMinSize(wxSize(420, 360));
-    dialog->Layout();
-    dialog->CentreOnParent();
-    dialog->Show();
+    frame->SetMinSize(wxSize(480, 420));
+    frame->Layout();
+    frame->CentreOnParent();
+    frame->Show();
+}
+
+void Gfxf::loadSettings() {
+    const ProjectSettings& settings = ProjectSettings::getInstance();
+    mapStyle.clear();
+    for (const GfxMapStyle::Option& option : GfxMapStyle::options()) {
+        const std::string value = settings.getValue("GfxMapStyle", option.key);
+        if (!GfxMapStyle::setValue(mapStyle, option.key, value)) {
+            Logger::log(NK_WARN, "The map style's %s can't be \"%s\".", option.key.c_str(), value.c_str());
+        }
+    }
+}
+
+void Gfxf::saveSettings() const {
+    ProjectSettings& settings = ProjectSettings::getInstance();
+    for (const GfxMapStyle::Option& option : GfxMapStyle::options()) {
+        settings.setValue("GfxMapStyle", option.key, GfxMapStyle::value(mapStyle, option.key));
+    }
+}
+
+const std::vector<GfxMapStyle::Preset>& Gfxf::stylePresets() {
+    static const std::vector<GfxMapStyle::Preset> presets = [] {
+        try {
+            return GfxMapStyle::readPresets(FileUtil::getApplicationResourcePath("gfx_map_styles.json"));
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "%s", error.what());
+            return std::vector<GfxMapStyle::Preset>{};
+        }
+    }();
+    return presets;
 }
 
 void Gfxf::resetDefaults() {
@@ -1484,7 +1887,7 @@ void Gfxf::finalizeLoad() {
 void Gfxf::placeFromScene() {
     // A map built by NavKit has its canvas on the background (or else the layers') volumes, at one unit per
     // metre, and each layer on its slice's floor.
-    const auto [slices, canvas] = sceneMapSpaces();
+    const auto [slices, background, canvas] = sceneMapSpaces();
     canvasOrigin = canvas.valid() ? glm::vec2(canvas.minimum.x, -canvas.maximum.y) : glm::vec2(0.0f);
     for (LayerPlacement& placement : layerPlacements) {
         const bool known = placement.slice >= 0 && static_cast<size_t>(placement.slice) < slices.size() &&
@@ -1512,7 +1915,7 @@ void Gfxf::alignToScene() {
             triangles.emplace_back(position.x, -position.z, position.y);
         }
     }
-    const auto [slices, canvas] = sceneMapSpaces();
+    const std::vector<Bounds> slices = sceneMapSpaces().slices;
     std::vector<std::optional<std::pair<float, float>>> sliceHeights;
     for (const LayerPlacement& placement : layerPlacements) {
         if (placement.slice >= 0 && static_cast<size_t>(placement.slice) < slices.size() &&
@@ -1679,6 +2082,14 @@ void Gfxf::clear() {
     }
 }
 
+bool Gfxf::canBuildGfx() const {
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    const Navp& navp = Navp::getInstance();
+    return !building && settings.outputSet && settings.blenderSet && Scene::getInstance().sceneLoaded &&
+        navp.navpLoaded && navp.navMesh != nullptr && !navp.building && !navp.loading &&
+        SceneMesh::getInstance().glbLoaded;
+}
+
 void Gfxf::startGfxBuild() {
     if (building) {
         return;
@@ -1686,5 +2097,7 @@ void Gfxf::startGfxBuild() {
     // The previous build, if any, has finished; join its thread before starting the next one.
     buildWorker.reset();
     building = true;
+    Gui::getInstance().showLog = true;
     buildWorker.emplace(&Gfxf::buildGfx, this);
+    Menu::updateMenuState();
 }

@@ -1,7 +1,7 @@
-// NavKit Bulk Generation Tool: generates NAVP, AIRG and CRMD files for a queue of vanilla missions and writes them in
-// the Simple Mod Framework layout <game files output>/<chunk>/<mission>/<hash>.<type>, and can keep each mission's
-// source files in a separate folder. When the game files output folder is an SMF mod's content folder, it deploys the
-// mod and verifies the deployed files once the queue is finished.
+// NavKit Bulk Generation Tool: generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of vanilla missions and
+// writes them in the Simple Mod Framework layout <game files output>/<chunk>/<mission>/<hash>.<type>, and can keep each
+// mission's source files in a separate folder. When the game files output folder is an SMF mod's content folder, it
+// deploys the mod and verifies the deployed files once the queue is finished.
 
 #include "../../include/NavKit/bulk/BulkGenerator.h"
 #include "../../include/NavKit/bulk/LivePipeline.h"
@@ -51,6 +51,7 @@
 #include <wx/stattext.h>
 #include <wx/stdpaths.h>
 #include <wx/textctrl.h>
+#include <wx/timer.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -73,7 +74,7 @@ namespace {
     };
 
     constexpr const char* helpText =
-        "The NavKit Bulk Generation Tool generates NAVP, AIRG, CRMD and GFXF files for a queue of vanilla "
+        "The NavKit Bulk Generation Tool generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of vanilla "
         "missions, and can deploy them with Simple Mod Framework (SMF) and check the result.\n"
         "\n"
         "Before you start\n"
@@ -95,12 +96,22 @@ namespace {
         "defaults to a navkit-source folder beside the game files output directory, and it cannot be inside it, "
         "because SMF would pack these files.\n"
         "\n"
+        "SMF v3 (Settings > Bulk Tool Settings)\n"
+        "  With Deploy with SMF v3 ticked, the files are for a Simple Mod Framework v3 mod, and SMF v3 deploys it. Set "
+        "the SMF v3 folder, which holds Simple Mod Framework.exe, and make the game files output directory a "
+        "content folder of a mod there (...\\Mods\\<mod>\\content) that the mod's manifest.json lists. The chunk "
+        "folders are then named after the game's partitions, as SMF v3 expects: <directory>\\sheep\\nightcall.\n"
+        "\n"
         "File types\n"
         "  Only the ticked types are written. NAVP and AIRG replace the scene's navigation mesh and AI reasoning "
         "grid. CRMD builds a crowd map for each of the scene's crowds and writes it over the official crowd map "
         "it matches. GFXF builds the mission's map from the scene and replaces the scene's own map "
         "(<location>\\maps\\<scene>); a scene without one gets no GFXF. If rendering the map fails, the other "
-        "files are still built and the mission keeps its official map.\n"
+        "files are still built and the mission keeps its official map. Maps have the style of the official map "
+        "(which tones it uses, and what it shows), as in NavKit's GFXF Settings, Map Style. SCDA builds the scatter "
+        "data (such as "
+        "tall grass) of the NavKit scatter boxes that a deployed mod adds to the scene, with a .meta.json for SMF; "
+        "a scene without any gets none. The log names the m_ScatterData that a new box needs.\n"
         "\n"
         "Mission Selector and Queue\n"
         "  The tool scans the game's RPKG files for every mission that uses a NAVP or AIRG, saves the list and "
@@ -121,7 +132,9 @@ namespace {
         "  - builds the GLB with Blender, then the selected file types, and saves them.\n"
         "  If launching or extracting fails, the mission is tried once more in a new game, which waits 120 "
         "seconds before asking for the scene. Pause stops after the mission in progress, and Start continues "
-        "the queue. The window cannot be closed while a mission or a scan is running.\n"
+        "the queue. Closing the window while a mission or a scan is running asks first, then stops the work: it "
+        "closes HITMAN, stops Blender and the tool's other processes and discards the files of the mission in "
+        "progress.\n"
         "\n"
         "Deploying and checking\n"
         "  When the queue is empty and the game files output directory is an SMF mod's content folder "
@@ -133,6 +146,10 @@ namespace {
         "options the manifest turns on by default.\n"
         "  - It closes HITMAN and runs SMF's Deploy.exe, which deploys every enabled mod (log: deploy.log in the "
         "run's work folder).\n"
+        "  - With SMF v3, the mod is added last in the deployOrder of SMF v3's config.json, SMF v3 deploys every "
+        "enabled "
+        "mod, and any error in its Deploy.log fails the deployment. SMF v3 refuses to deploy to a game version it "
+        "does not know yet.\n"
         "  - It reads the deployed RPKG files and checks that the game will load each generated file. A mission "
         "whose file was replaced, for example by a mod later in SMF's load order, fails. When two missions "
         "share a file, one of them is deployed, and the other gets a warning.\n"
@@ -199,6 +216,7 @@ namespace {
     struct Automation {
         std::optional<std::string> outputDirectory;
         std::optional<std::string> sourceDirectory;
+        std::optional<std::string> smfV3Directory;
         /// Missions to queue once the scan finishes, by name or part of the scene path.
         std::vector<std::string> queue;
         bool start = false;
@@ -219,6 +237,8 @@ namespace {
             return 0.47;
         case Phase::BuildingAirg:
             return 0.5;
+        case Phase::BuildingScda:
+            return 0.46;
         case Phase::BuildingGfxf:
             return 0.93;
         case Phase::Saving:
@@ -330,6 +350,7 @@ namespace {
                     (category == NK_DEBUG ? "[NavKit debug] " : "[NavKit] ") + message);
             });
             Bind(wxEVT_CLOSE_WINDOW, &BulkGenerationFrame::onClose, this);
+            closeTimer.Bind(wxEVT_TIMER, [](wxTimerEvent&) { stopChildProcesses(); });
             statusText->ChangeValue("Loading...");
             updateButtons();
             // The settings and the mission list load once the window is on screen.
@@ -365,7 +386,10 @@ namespace {
             crmdCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "CRMD");
             gfxfCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "GFXF");
             gfxfCheck->SetToolTip("Builds the mission's map from the scene. Needs Java, which FFDec runs on.");
-            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck}) {
+            scdaCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "SCDA");
+            scdaCheck->SetToolTip("Builds the scatter data (such as tall grass) of the NavKit scatter boxes that a "
+                                  "deployed mod adds to the scene.");
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck}) {
                 typesBox->Add(check, 0, wxALL, 6);
             }
             typesBox->AddStretchSpacer();
@@ -470,7 +494,7 @@ namespace {
                 logLevel = logLevelChoice->GetSelection();
                 saveSettings();
             });
-            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, keepSceneFilesCheck}) {
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, keepSceneFilesCheck}) {
                 check->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { saveSettings(); });
             }
         }
@@ -576,7 +600,7 @@ namespace {
             }
             wxDialog dialog(this, wxID_ANY, "Bulk Tool Settings", wxDefaultPosition, wxSize(760, -1),
                 wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
-            auto* grid = new wxFlexGridSizer(2, 3, 8, 8);
+            auto* grid = new wxFlexGridSizer(3, 8, 8);
             grid->AddGrowableCol(1, 1);
             const auto addDirectoryRow = [&](const char* label, const char* tooltip, const char* browseTitle,
                                              const wxString& path) {
@@ -612,6 +636,20 @@ namespace {
                 "With Keep .nav.json, .glb, .gfx and .blend source files ticked, each mission's files are saved "
                 "to <directory>\\<mission>. It cannot be inside the game files output directory.",
                 "Choose the source files directory", sourceDirectory);
+            grid->AddSpacer(0);
+            auto* smfV3Check = new wxCheckBox(&dialog, wxID_ANY, "Deploy with SMF v3");
+            smfV3Check->SetToolTip("Writes the files for a Simple Mod Framework v3 mod, whose chunk folders have the "
+                                   "partitions' names (super, sheep), and deploys and checks it with SMF v3.");
+            smfV3Check->SetValue(useSmfV3);
+            grid->Add(smfV3Check, 1, wxEXPAND);
+            grid->AddSpacer(0);
+            wxTextCtrl* smfV3Box = addDirectoryRow("SMF v3 folder",
+                "The folder with Simple Mod Framework v3's \"Simple Mod Framework.exe\". The game files output "
+                "directory must be a content folder of a mod in its Mods folder.",
+                "Choose the SMF v3 folder", smfV3Directory);
+            const auto enableSmfV3 = [smfV3Check, smfV3Box] { smfV3Box->Enable(smfV3Check->GetValue()); };
+            smfV3Check->Bind(wxEVT_CHECKBOX, [enableSmfV3](wxCommandEvent&) { enableSmfV3(); });
+            enableSmfV3();
             auto* layout = new wxBoxSizer(wxVERTICAL);
             layout->Add(grid, 0, wxEXPAND | wxALL, 12);
             layout->Add(dialog.CreateButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
@@ -632,6 +670,8 @@ namespace {
             }
             outputDirectory = gameBox->GetValue();
             sourceDirectory = sourceBox->GetValue();
+            useSmfV3 = smfV3Check->GetValue();
+            smfV3Directory = smfV3Box->GetValue();
             saveSettings();
         }
 
@@ -680,6 +720,15 @@ namespace {
                 source = utf8(NavKit::Bulk::defaultSourceDirectory(std::filesystem::u8path(output)));
             }
             sourceDirectory = wxString::FromUTF8(source);
+            useSmfV3 = std::string(toolSettings.GetValue(settingsSection, "smfV3", "false")) == "true";
+            std::string smfV3 = toolSettings.GetValue(settingsSection, "smfV3Directory", "");
+            if (smfV3.empty() && !hitmanDirectory.empty()) {
+                if (const std::filesystem::path usual = hitmanDirectory / "SMFv3";
+                    std::filesystem::is_directory(usual)) {
+                    smfV3 = utf8(usual);
+                }
+            }
+            smfV3Directory = wxString::FromUTF8(smfV3);
             const auto flag = [this](const char* key) {
                 return std::string(toolSettings.GetValue(settingsSection, key, "true")) == "true";
             };
@@ -687,6 +736,7 @@ namespace {
             airgCheck->SetValue(flag("airg"));
             crmdCheck->SetValue(flag("crmd"));
             gfxfCheck->SetValue(flag("gfxf"));
+            scdaCheck->SetValue(std::string(toolSettings.GetValue(settingsSection, "scda", "false")) == "true");
             keepSceneFilesCheck->SetValue(
                 std::string(toolSettings.GetValue(settingsSection, "keepSceneFiles", "false")) == "true");
             const int level = std::clamp(std::atoi(toolSettings.GetValue(settingsSection, "logLevel", "0")), 0, 2);
@@ -704,10 +754,13 @@ namespace {
             };
             setValue("outputDirectory", outputDirectory.utf8_string());
             setValue("sourceDirectory", sourceDirectory.utf8_string());
+            setValue("smfV3", useSmfV3 ? "true" : "false");
+            setValue("smfV3Directory", smfV3Directory.utf8_string());
             setValue("navp", navpCheck->GetValue() ? "true" : "false");
             setValue("airg", airgCheck->GetValue() ? "true" : "false");
             setValue("crmd", crmdCheck->GetValue() ? "true" : "false");
             setValue("gfxf", gfxfCheck->GetValue() ? "true" : "false");
+            setValue("scda", scdaCheck->GetValue() ? "true" : "false");
             setValue("keepSceneFiles", keepSceneFilesCheck->GetValue() ? "true" : "false");
             setValue("logLevel", std::to_string(logLevelChoice->GetSelection()));
             if (toolSettings.SaveFile(toolSettingsPath().c_str()) < 0) {
@@ -748,10 +801,10 @@ namespace {
         }
 
         void updateButtons() {
-            const bool busy = scanning || running || !loaded;
+            const bool busy = scanning || running || !loaded || closing;
             startButton->Enable(!busy);
             scanButton->Enable(!busy);
-            pauseButton->Enable(running && !pauseRequested);
+            pauseButton->Enable(running && !pauseRequested && !closing);
             GetMenuBar()->Enable(ID_MENU_NAVKIT_SETTINGS, !busy);
             GetMenuBar()->Enable(ID_MENU_BULK_TOOL_SETTINGS, !busy);
         }
@@ -865,7 +918,7 @@ namespace {
                 problem = "In Settings > Bulk Tool Settings, choose a source files directory outside the game files "
                           "output directory.";
             } else if (!navpCheck->GetValue() && !airgCheck->GetValue() && !crmdCheck->GetValue() &&
-                !gfxfCheck->GetValue()) {
+                !gfxfCheck->GetValue() && !scdaCheck->GetValue()) {
                 problem = "Select at least one file type.";
             } else if (queueList->GetCount() == 0) {
                 problem = "Add missions to the queue.";
@@ -873,6 +926,20 @@ namespace {
                 problem = "Set the Hitman folder in Settings > NavKit Settings first.";
             } else if (!std::filesystem::is_regular_file(blenderExecutable)) {
                 problem = "Set the Blender executable in Settings > NavKit Settings first.";
+            }
+            const std::filesystem::path smfV3 = std::filesystem::u8path(smfV3Directory.utf8_string());
+            std::vector<std::string> partitionNames;
+            if (problem.empty() && useSmfV3) {
+                try {
+                    problem = NavKit::Bulk::smfV3Problem(smfV3, output);
+                    if (problem.empty()) {
+                        partitionNames = NavKit::Bulk::readPartitionNames(hitmanDirectory);
+                    } else {
+                        problem += " See Settings > Bulk Tool Settings.";
+                    }
+                } catch (const std::exception& smfV3Error) {
+                    problem = std::string("SMF v3: ") + smfV3Error.what();
+                }
             }
             if (!problem.empty()) {
                 wxMessageBox(problem, toolTitle, wxOK | wxICON_INFORMATION, this);
@@ -893,10 +960,12 @@ namespace {
             options.hitmanDirectory = hitmanDirectory;
             options.blenderExecutable = blenderExecutable;
             options.contentDirectory = output;
-            options.types = {
-                navpCheck->GetValue(), airgCheck->GetValue(), crmdCheck->GetValue(), gfxfCheck->GetValue()};
+            options.types = {navpCheck->GetValue(), airgCheck->GetValue(), crmdCheck->GetValue(), gfxfCheck->GetValue(),
+                scdaCheck->GetValue()};
             options.keepSceneFiles = keepSourceFiles;
             options.sourceDirectory = source;
+            options.smfV3Directory = useSmfV3 ? smfV3 : std::filesystem::path();
+            options.partitionNames = std::move(partitionNames);
             if (workRoot.empty()) {
                 const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
                 workRoot = std::filesystem::path(wxStandardPaths::Get().GetTempDir().ToStdWstring()) /
@@ -919,15 +988,76 @@ namespace {
         }
 
         void onClose(wxCloseEvent& event) {
-            if ((running || scanning) && event.CanVeto()) {
-                wxMessageBox(scanning ? "Wait for the mission scan to finish before closing."
-                                      : "Press Pause and wait for the current mission to finish before closing.",
-                    toolTitle, wxOK | wxICON_INFORMATION, this);
+            if (running || scanning) {
+                if (!event.CanVeto()) {
+                    // Windows is ending the session and will not wait: stop what can be stopped at once.
+                    NavKit::LivePipeline::cancel();
+                    stopChildProcesses();
+                    closeTimer.Stop();
+                    if (worker.joinable()) {
+                        worker.detach();
+                    }
+                    saveSettings();
+                    Destroy();
+                    return;
+                }
                 event.Veto();
+                if (closing) {
+                    return;
+                }
+                const wxString message = scanning
+                    ? "The mission scan is still running.\n\nClose the tool anyway? The scan stops and its results "
+                      "are not saved."
+                    : deploying
+                    ? "Simple Mod Framework is deploying the mod.\n\nClose the tool anyway? The deployment is "
+                      "stopped part way, so the game may be left with a partly deployed mod until you deploy again."
+                    : "A mission is being generated.\n\nClose the tool anyway? HITMAN is closed, Blender and the "
+                      "tool's other processes are stopped, and the files of the mission in progress are discarded. "
+                      "Missions already finished keep their files, but the mod is not deployed.";
+                if (wxMessageBox(message, toolTitle, wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES) {
+                    return;
+                }
+                // The work may have finished while the question was open.
+                if (!running && !scanning) {
+                    saveSettings();
+                    Destroy();
+                    return;
+                }
+                beginClosing();
                 return;
             }
             saveSettings();
             Destroy();
+        }
+
+        /// Stops the work in progress; the window closes once the worker has finished cleaning up.
+        void beginClosing() {
+            closing = true;
+            pauseRequested = true;
+            NavKit::LivePipeline::cancel();
+            updateButtons();
+            statusText->ChangeValue("Closing: stopping the work in progress...");
+            logOperation("Closing: stopping the work in progress, closing HITMAN and stopping the tool's processes.");
+            stopChildProcesses();
+            // A step that was starting a process when the cancel came may still start it.
+            closeTimer.Start(500);
+        }
+
+        /// Called on the UI thread once the worker has stopped after beginClosing.
+        void finishClosing() {
+            closeTimer.Stop();
+            stopChildProcesses();
+            if (worker.joinable()) {
+                worker.join();
+            }
+            saveSettings();
+            Destroy();
+        }
+
+        static void stopChildProcesses() {
+#ifdef _WIN32
+            NavKit::LivePipeline::terminateChildProcesses();
+#endif
         }
 
         // ------------------------------------------------------------------------------------------------- scan
@@ -963,6 +1093,10 @@ namespace {
                 }
                 CallAfter([this, found = std::move(found), error] {
                     scanning = false;
+                    if (closing) {
+                        finishClosing();
+                        return;
+                    }
                     if (worker.joinable()) {
                         worker.join();
                     }
@@ -1112,6 +1246,10 @@ namespace {
             if (automation.sourceDirectory) {
                 sourceDirectory = wxString::FromUTF8(*automation.sourceDirectory);
             }
+            if (automation.smfV3Directory) {
+                useSmfV3 = true;
+                smfV3Directory = wxString::FromUTF8(*automation.smfV3Directory);
+            }
             if (automation.keepSceneFiles) {
                 keepSceneFilesCheck->SetValue(true);
             }
@@ -1181,18 +1319,31 @@ namespace {
                             setStatus(mission.scene + ": " + description + "...");
                             setProgress(overallFraction(phaseStart(phase)));
                         });
+                    // A step that stopped for the cancel may have ended as a warning.
+                    NavKit::LivePipeline::throwIfCancelled();
                     std::map<std::string, size_t> counts;
                     for (const auto& file : result.files) {
                         ++counts[file.type];
                     }
                     logOperation("Finished " + mission.scene + ": " + std::to_string(counts["NAVP"]) + " NAVP, " +
                         std::to_string(counts["AIRG"]) + " AIRG, " + std::to_string(counts["CRMD"]) + " CRMD, " +
-                        std::to_string(counts["GFXF"]) + " GFXF.");
+                        std::to_string(counts["GFXF"]) + " GFXF, " + std::to_string(counts["SCDA"]) + " SCDA.");
                     for (const std::string& warning : result.warnings) {
                         appendLog(LogLevel::Warning, mission.scene + ": " + warning);
                     }
                     std::error_code ignored;
                     std::filesystem::remove_all(workDirectory, ignored);
+                } catch (const NavKit::LivePipeline::Cancelled&) {
+                    logOperation("Stopped " + mission.scene + "; its files are discarded.");
+                    try {
+                        NavKit::Bulk::ensureHitmanClosed(options.hitmanDirectory);
+                    } catch (const std::exception& closeError) {
+                        appendLog(LogLevel::Error, std::string("Could not close HITMAN: ") + closeError.what());
+                    }
+                    NavKit::Bulk::clearMissionFolders(options.contentDirectory, mission);
+                    std::error_code ignored;
+                    std::filesystem::remove_all(workDirectory, ignored);
+                    break;
                 } catch (const std::exception& error) {
                     result.error = error.what();
                     appendLog(LogLevel::Error,
@@ -1212,6 +1363,10 @@ namespace {
             }
             currentMissionName.clear();
 
+            if (closing) {
+                finishRun("Closing...");
+                return;
+            }
             if (pauseRequested) {
                 size_t remaining = 0;
                 {
@@ -1229,24 +1384,35 @@ namespace {
             const size_t generated = static_cast<size_t>(std::ranges::count_if(
                 pendingResults, [](const MissionResult& result) { return result.error.empty(); }));
             const size_t failed = pendingResults.size() - generated;
+            const bool smfV3 = !options.smfV3Directory.empty();
             const std::optional<std::filesystem::path> smfDirectory =
-                NavKit::Bulk::smfDirectoryForContent(options.contentDirectory);
+                smfV3 ? options.smfV3Directory : NavKit::Bulk::smfDirectoryForContent(options.contentDirectory);
+            const std::string smfName = smfV3 ? "Simple Mod Framework v3" : "Simple Mod Framework";
             bool deployedAndChecked = false;
             if (generated > 0 && smfDirectory) {
                 try {
-                    setStatus("Deploying the mod with Simple Mod Framework...");
-                    const NavKit::Bulk::SmfMod mod = NavKit::Bulk::smfModForContent(options.contentDirectory);
-                    if (NavKit::Bulk::enableSmfMod(*smfDirectory, mod)) {
-                        logOperation(
-                            "Enabled " + mod.name + " (" + mod.id + ") in Simple Mod Framework's config.json.");
+                    setStatus("Deploying the mod with " + smfName + "...");
+                    const NavKit::Bulk::SmfMod mod = smfV3
+                        ? NavKit::Bulk::smfV3ModForContent(*smfDirectory, options.contentDirectory)
+                        : NavKit::Bulk::smfModForContent(options.contentDirectory);
+                    if (smfV3 ? NavKit::Bulk::enableSmfV3Mod(*smfDirectory, mod)
+                              : NavKit::Bulk::enableSmfMod(*smfDirectory, mod)) {
+                        logOperation("Enabled " + mod.name + " (" + mod.id + ") in " + smfName + "'s config.json.");
                     }
-                    logOperation("Deploying the mod with Simple Mod Framework.");
-                    NavKit::Bulk::deployWithSmf(options.hitmanDirectory, *smfDirectory, workRoot / "deploy.log");
+                    logOperation("Deploying the mod with " + smfName + ".");
+                    deploying = true;
+                    if (smfV3) {
+                        NavKit::Bulk::deployWithSmfV3(options.hitmanDirectory, *smfDirectory, workRoot / "deploy.log");
+                    } else {
+                        NavKit::Bulk::deployWithSmf(options.hitmanDirectory, *smfDirectory, workRoot / "deploy.log");
+                    }
+                    deploying = false;
                     setStatus("Verifying the deployed files...");
                     logOperation("Verifying the deployed files.");
                     NavKit::Bulk::verifyDeployedFiles(options, pendingResults, workRoot);
                     deployedAndChecked = true;
                 } catch (const std::exception& error) {
+                    deploying = false;
                     appendLog(LogLevel::Error, std::string("Deploying or verifying failed: ") + error.what());
                 }
             } else if (generated > 0) {
@@ -1279,6 +1445,11 @@ namespace {
         void finishRun(const std::string& status) {
             setStatus(status);
             CallAfter([this] {
+                if (closing) {
+                    running = false;
+                    finishClosing();
+                    return;
+                }
                 const bool paused = pauseRequested;
                 running = false;
                 pauseRequested = false;
@@ -1295,12 +1466,15 @@ namespace {
         bool automationApplied = false;
         wxString outputDirectory;
         wxString sourceDirectory;
+        bool useSmfV3 = false;
+        wxString smfV3Directory;
         /// Set once the settings are loaded, after the window is shown.
         bool loaded = false;
         CSimpleIniA toolSettings;
         wxCheckBox* navpCheck = nullptr;
         wxCheckBox* airgCheck = nullptr;
         wxCheckBox* crmdCheck = nullptr;
+        wxCheckBox* scdaCheck = nullptr;
         wxCheckBox* gfxfCheck = nullptr;
         wxCheckBox* keepSceneFilesCheck = nullptr;
         wxListBox* missionList = nullptr;
@@ -1329,6 +1503,11 @@ namespace {
         std::atomic<bool> scanning = false;
         std::atomic<bool> running = false;
         std::atomic<bool> pauseRequested = false;
+        /// Set once closing was confirmed while work was running; the worker stops and the window then closes.
+        std::atomic<bool> closing = false;
+        std::atomic<bool> deploying = false;
+        /// While closing, stops any process a step started after the cancel.
+        wxTimer closeTimer;
         std::atomic<int> logLevel = 0;
     };
 
@@ -1355,6 +1534,8 @@ namespace {
                     automation.outputDirectory = value();
                 } else if (argument == "--source-output") {
                     automation.sourceDirectory = value();
+                } else if (argument == "--smf-v3") {
+                    automation.smfV3Directory = value();
                 } else if (argument == "--queue") {
                     automation.queue.push_back(value());
                 } else if (argument == "--start") {

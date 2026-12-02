@@ -4,6 +4,7 @@
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Grid.h"
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Gfxf.h"
@@ -82,6 +83,7 @@ wxMenuBar* Menu::createMenuBar() {
     settings->Append(IDM_SETTINGS_AIRG, "&Airg Settings");
     settings->Append(IDM_SETTINGS_GFXF, "&Gfxf Settings");
     settings->Append(IDM_SETTINGS_CRMD, "&Crmd Settings");
+    settings->Append(IDM_SETTINGS_SCDA, "Sc&da Settings");
     bar->Append(settings, "&Settings");
 
     auto* view = new wxMenu();
@@ -128,7 +130,6 @@ wxMenuBar* Menu::createMenuBar() {
     build->Append(IDM_BUILD_GLB_FROM_SCENE, "Build GLB from &Scene");
     build->Append(IDM_BUILD_GLB_FROM_NAVP, "Build GLB from &Navp");
     build->Append(IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, "Build GLB and Blend from &Scene");
-    build->Append(IDM_BUILD_BLEND_AND_GLB_AND_GFX_FROM_SCENE, "Build GLB and Blend and GFX from &Scene");
     build->Append(IDM_BUILD_BLEND_FROM_SCENE, "Build Blend from &Scene");
     build->AppendSeparator();
     build->Append(IDM_BUILD_NAVP, "Build &Navp from GLB and Scene");
@@ -136,6 +137,10 @@ wxMenuBar* Menu::createMenuBar() {
     build->Append(IDM_BUILD_AIRG, "Build &Airg from Navp and GLB");
     build->AppendSeparator();
     build->Append(IDM_BUILD_ALL_CRMDS, "Build &All Crmds from Scene, Navp and GLB");
+    build->AppendSeparator();
+    build->Append(IDM_BUILD_GFX, "Build G&FX from Scene, Navp and GLB");
+    build->AppendSeparator();
+    build->Append(IDM_BUILD_SCDAS, "Build S&CDAs from Scene and GLB");
     bar->Append(build, "&Build");
 
 #ifdef _WIN32
@@ -281,7 +286,8 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_BUILD_GLB_FROM_NAVP, obj.canBuildGlbFromNavp());
     setMenuItemEnabled(IDM_BUILD_BLEND_FROM_SCENE, obj.canBuildBlendFromScene());
     setMenuItemEnabled(IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, obj.canBuildBlendAndGlbFromScene());
-    setMenuItemEnabled(IDM_BUILD_BLEND_AND_GLB_AND_GFX_FROM_SCENE, obj.canBuildBlendAndGlbFromScene());
+    setMenuItemEnabled(IDM_BUILD_GFX, gfxf.canBuildGfx());
+    setMenuItemEnabled(IDM_BUILD_SCDAS, Scda::getInstance().canBuild());
 
     setMenuItemEnabled(IDM_EXTRACT_SCENE, sceneExtract.canExtractFromGame());
     setMenuItemEnabled(IDM_EXTRACT_SCENE_AND_BUILD_GLB, sceneExtract.canExtractFromGameAndBuildGlb());
@@ -312,12 +318,13 @@ void Menu::updateMenuState() {
                  IDM_EDIT_NAVP_PLANNER_EXCLUDED, IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT,
                  IDM_EXTRACT_SCENE, IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL,
                  IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE,
-                 IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_BLEND_AND_GLB_AND_GFX_FROM_SCENE, IDM_BUILD_NAVP,
-                 IDM_BUILD_AIRG, IDM_BUILD_ALL_CRMDS}) {
+                 IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG,
+                 IDM_BUILD_ALL_CRMDS}) {
             setMenuItemEnabled(menuId, false);
         }
     }
     Crmd::updateCrmdSettingsDialogList();
+    Scda::updateSettingsDialogList();
 }
 
 void Menu::setMenuItemChecked(const int menuId, const bool isChecked, const char* itemName) {
@@ -573,8 +580,11 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_BUILD_BLEND_AND_GLB_FROM_SCENE:
         obj.handleBuildBlendAndGlbFromSceneClicked();
         break;
-    case IDM_BUILD_BLEND_AND_GLB_AND_GFX_FROM_SCENE:
-        obj.handleBuildBlendAndGlbAndGfxFromSceneClicked();
+    case IDM_BUILD_GFX:
+        Gfxf::getInstance().startGfxBuild();
+        break;
+    case IDM_BUILD_SCDAS:
+        Scda::getInstance().handleBuildClicked();
         break;
     case IDM_BUILD_GLB_FROM_SCENE:
         obj.handleBuildGlbFromSceneClicked();
@@ -641,6 +651,10 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_SETTINGS_CRMD:
         Crmd::getInstance().showCrmdSettingsDialog();
         Logger::log(NK_DEBUG, "Settings -> Crmd Settings clicked");
+        break;
+    case IDM_SETTINGS_SCDA:
+        Scda::getInstance().showSettingsDialog();
+        Logger::log(NK_DEBUG, "Settings -> Scda Settings clicked");
         break;
 
     default:

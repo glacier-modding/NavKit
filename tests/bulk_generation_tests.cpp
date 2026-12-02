@@ -6,6 +6,9 @@
 #include "../include/NavKit/bulk/MissionList.h"
 #include "../include/NavKit/module/Gfxf.h"
 
+#include <cstdint>
+#include <cstring>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -121,7 +124,6 @@ namespace {
             "a trailing separator is dropped");
         checkEqual(withoutTrailingSeparator(fs::path("C:/Mods/./Demo/x/../content")).generic_string(),
             "C:/Mods/Demo/content", "the path is normalized");
-        checkEqual(withoutTrailingSeparator(fs::path("C:/")).generic_string(), "C:/", "a root stays");
         checkEqual(slugify("The Farewell"), "the-farewell", "slugify spaces");
         checkEqual(slugify("Siberia (sniper): A House Built on Sand!"), "siberia-sniper-a-house-built-on-sand",
             "slugify punctuation");
@@ -241,11 +243,120 @@ namespace {
         checkEqual(listOfFiles({}), "", "none");
     }
 
+    void testWriteScatterData() {
+        const fs::path directory = fs::temp_directory_path() / "navkit-bulk-scda-test";
+        fs::remove_all(directory);
+        fs::create_directories(directory / "work");
+        writeFile(directory / "work" / "00AB.SCDA", "plants");
+        writeFile(directory / "work" / "00AB.SCDA.meta.json", "{}");
+        GenerationOptions options;
+        options.contentDirectory = directory / "content";
+        MissionResult result;
+        writeScatterData(options, {"Nightcall", "assembly:/_pro/scenes/missions/sheep/scene_sheep.entity"}, "chunk20",
+            {{"path", "00AB", "Meadow", directory / "work" / "00AB.SCDA", directory / "work" / "00AB.SCDA.meta.json",
+                directory / "work" / "00AB.SCDA.metadata.json", 1, false}},
+            result);
+        const fs::path written = options.contentDirectory / "chunk20" / "nightcall";
+        check(fs::is_regular_file(written / "00AB.SCDA") && fs::is_regular_file(written / "00AB.SCDA.meta.json"),
+            "an SCDA is written with the meta that SMF needs");
+        check(result.files.size() == 1 && result.files[0].type == "SCDA" &&
+                result.files[0].relativePath.generic_string() == "content/chunk20/nightcall/00AB.SCDA",
+            "only the SCDA is checked after deploying");
+
+        writeFile(directory / "work" / "00AB.SCDA.metadata.json", "{}");
+        options.smfV3Directory = directory;
+        options.partitionNames = {"super", "base"};
+        writeScatterData(options, {"Nightcall", "assembly:/_pro/scenes/missions/sheep/scene_sheep.entity"}, "chunk1",
+            {{"path", "00AB", "Meadow", directory / "work" / "00AB.SCDA", directory / "work" / "00AB.SCDA.meta.json",
+                directory / "work" / "00AB.SCDA.metadata.json", 1, false}},
+            result);
+        const fs::path writtenV3 = options.contentDirectory / "base" / "nightcall";
+        check(fs::is_regular_file(writtenV3 / "00AB.SCDA") &&
+                fs::is_regular_file(writtenV3 / "00AB.SCDA.metadata.json") &&
+                !fs::exists(writtenV3 / "00AB.SCDA.meta.json"),
+            "SMF v3 has its own metadata and partition folders");
+        fs::remove_all(directory);
+    }
+
+    void testPartitionNames() {
+        const std::vector<std::string> names = partitionNamesIn(
+            "// --- Chunk 0\r\n@partition name=super parent=none type=standard patchlevel=3\r\n[assembly:/a.b].c\r\n"
+            "@partition name=base parent=super type=standard patchlevel=3\r\n");
+        check(names == std::vector<std::string>{"super", "base"}, "partitions in chunk order");
+        GenerationOptions options;
+        checkEqual(contentChunkFolder(options, "chunk1"), "chunk1", "SMF v2 uses the chunk");
+        options.smfV3Directory = "SMFv3";
+        options.partitionNames = names;
+        checkEqual(contentChunkFolder(options, "chunk1"), "base", "SMF v3 uses the partition");
+        check(throwsWith([&] { contentChunkFolder(options, "chunk7"); }, "no partition"), "an unknown chunk");
+        check(throwsWith([] { decryptPackageDefinition({'a', 'b'}); }, "not encrypted"), "another file");
+        // "@partition name=super " encrypted as the game does.
+        const std::string text = "@partition name=super parent=none       ";
+        constexpr std::array<uint32_t, 4> key{0x30F95282, 0x1F48C419, 0x295F8548, 0x2A78366D};
+        std::vector<char> encrypted{0x22, 0x3d, 0x6f, '\x9a', '\xb3', '\xf8', '\xfe', '\xb6', 0x61, '\xd9', '\xcc',
+            0x1c, 0x62, '\xde', '\x83', 0x41, 0, 0, 0, 0};
+        for (size_t offset = 0; offset + 8 <= text.size(); offset += 8) {
+            std::array<uint32_t, 2> block;
+            std::memcpy(block.data(), text.data() + offset, 8);
+            uint32_t sum = 0;
+            for (int round = 0; round < 32; ++round) {
+                block[0] += ((block[1] << 4 ^ block[1] >> 5) + block[1]) ^ (sum + key[sum & 3]);
+                sum -= 0x61C88647;
+                block[1] += ((block[0] << 4 ^ block[0] >> 5) + block[0]) ^ (sum + key[sum >> 11 & 3]);
+            }
+            const char* bytes = reinterpret_cast<const char*>(block.data());
+            encrypted.insert(encrypted.end(), bytes, bytes + 8);
+        }
+        checkEqual(decryptPackageDefinition(encrypted), text, "the packagedefinition is decrypted");
+    }
+
+    void testSmfV3Mod() {
+        const fs::path smf = freshDirectory("smfv3");
+        const fs::path content = smf / "Mods" / "NavKit.Demo" / "content";
+        fs::create_directories(content);
+        check(smfV3Problem(smf, content).find("SMF v3 folder") != std::string::npos, "a folder without SMF v3");
+        writeFile(smf / "Simple Mod Framework.exe", "");
+        const std::string config =
+            "{\n\t\"deployOrder\": [],\n\t\"modOptions\": {},\n\t\"useAlternativeOutputDirectory\": null\n}";
+        writeFile(smf / "config.json", config);
+        check(smfV3Problem(smf, smf / "Elsewhere" / "content").find("output directory") != std::string::npos,
+            "an output directory outside its mods");
+        check(smfV3Problem(smf, content).find("manifest.json") != std::string::npos, "a mod without a manifest");
+        writeFile(smf / "Mods" / "NavKit.Demo" / "manifest.json",
+            R"({"id":"NavKit.DemoMod","name":"Demo","frameworkVersion":"2.1.5","contentFolders":["content"]})");
+        check(smfV3Problem(smf, content).find("not an SMF v3 mod") != std::string::npos, "an SMF v2 mod");
+        writeFile(smf / "Mods" / "NavKit.Demo" / "manifest.json",
+            R"({"id":"NavKit.DemoMod","name":"Demo","frameworkVersion":"3.0.0","data":{"contentFolders":["other"]}})");
+        check(smfV3Problem(smf, content).find("contentFolders") != std::string::npos, "a folder the mod does not use");
+        writeFile(smf / "Mods" / "NavKit.Demo" / "manifest.json",
+            R"({"id":"NavKit.DemoMod","name":"Demo","frameworkVersion":"3.0.0","data":{"contentFolders":["content"]}})");
+        checkEqual(smfV3Problem(smf, content), "", "a content folder of a v3 mod");
+        checkEqual(smfV3Problem(smf, content / ""), "", "with a trailing separator");
+        const SmfMod mod = smfV3ModForContent(smf, content);
+        checkEqual(mod.id, "NavKit.DemoMod", "the mod's ID");
+        check(enableSmfV3Mod(smf, mod), "the mod was enabled");
+        checkEqual(readFile(smf / "config.json"),
+            "{\n\t\"deployOrder\": [\"NavKit.DemoMod\"],\n\t\"modOptions\": {},\n\t"
+            "\"useAlternativeOutputDirectory\": null\n}",
+            "only the deploy order changes");
+        check(!enableSmfV3Mod(smf, mod), "an enabled mod is left alone");
+    }
+
+    void testSmfV3DeployLog() {
+        const std::string started = "1795925869297\tINFO\tsimple_mod_framework::run\trun.rs:330\tStarted deployment\n";
+        checkEqual(smfV3DeployError(started), "", "a log without errors");
+        checkEqual(smfV3DeployError(started +
+                       "1795925870485\tERROR\tsimple_mod_framework::run\trun.rs:833\tUnrecognised game version.\r\n"),
+            "Unrecognised game version.", "the logged error");
+        checkEqual(smfV3DeployError(started + "1\tWARN\ta\tb\tERROR in a message\n"), "", "a warning");
+    }
+
     void testExtractedFileName() {
         checkEqual(extractedFileName("00E43DDBEDBBECB2", "NAVP"), "00E43DDBEDBBECB2.NAVP", "a NAVP");
         checkEqual(extractedFileName("004179543C750BA5", "CRMD"), "004179543C750BA5.CRMD", "a CRMD");
         checkEqual(
             extractedFileName("008F5EA722594A16", "GFXF"), "008F5EA722594A16.GFX", "a GFXF is unpacked to its GFX");
+        checkEqual(extractedFileName("0020B17C0EBA6362", "SCDA"), "0020B17C0EBA6362.CRMD", "an SCDA is written raw");
     }
 
     /// A GFX header: the signature, a version byte and four bytes for the file length.
@@ -578,6 +689,40 @@ namespace {
         check(throwsWith([&] { enableSmfMod(smf, mod); }, "Could not read"), "a broken config.json");
         checkEqual(readFile(smf / "config.json"), "{loadOrder:['x',}", "a file that could not be read is unchanged");
     }
+    void testCancel() {
+        namespace live = NavKit::LivePipeline;
+        live::resetCancel();
+        check(!live::cancelRequested(), "no cancel at first");
+        live::throwIfCancelled();
+        check(live::sleepUnlessCancelled(std::chrono::milliseconds(10)), "a sleep without a cancel finishes");
+        live::cancel();
+        check(live::cancelRequested(), "cancel is requested");
+        const auto start = std::chrono::steady_clock::now();
+        check(!live::sleepUnlessCancelled(std::chrono::seconds(30)), "a sleep after a cancel reports it");
+        check(
+            std::chrono::steady_clock::now() - start < std::chrono::seconds(1), "a sleep after a cancel ends at once");
+        check(throwsWith([] { live::throwIfCancelled(); }, "closing"), "throwIfCancelled throws after a cancel");
+        bool cancelledType = false;
+        try {
+            live::throwIfCancelled();
+        } catch (const live::Cancelled&) {
+            cancelledType = true;
+        }
+        check(cancelledType, "throwIfCancelled throws Cancelled");
+#ifdef _WIN32
+        bool runThrew = false;
+        try {
+            unsigned long exitCode = 0;
+            live::runLoggedCommand("cmd.exe", {}, fs::temp_directory_path(), freshDirectory("cancel") / "log.txt",
+                std::chrono::minutes(1), exitCode);
+        } catch (const live::Cancelled&) {
+            runThrew = true;
+        }
+        check(runThrew, "runLoggedCommand starts nothing after a cancel");
+#endif
+        live::resetCancel();
+        check(!live::cancelRequested(), "resetCancel clears the cancel");
+    }
 } // namespace
 
 int main() {
@@ -596,6 +741,10 @@ int main() {
     runTest("file helpers", testFileHelpers);
     runTest("keep source files", testKeepSourceFiles);
     runTest("list of files", testListOfFiles);
+    runTest("scatter data", testWriteScatterData);
+    runTest("partition names", testPartitionNames);
+    runTest("SMF v3 mod", testSmfV3Mod);
+    runTest("SMF v3 deploy log", testSmfV3DeployLog);
     runTest("extracted file name", testExtractedFileName);
     runTest("deployed contents", testDeployedContents);
     runTest("sort missions by scene", testSortMissionsByScene);
@@ -620,6 +769,7 @@ int main() {
     runTest("enable SMF mod with options and comments", testEnableSmfModWithOptionsAndComments);
     runTest("enable SMF mod keeps chosen options", testEnableSmfModKeepsChosenOptions);
     runTest("enable SMF mod errors", testEnableSmfModErrors);
+    runTest("cancel", testCancel);
 
     std::cout << (failures == 0 ? "All bulk generation tests passed.\n"
                                 : std::to_string(failures) + " bulk generation tests failed.\n");

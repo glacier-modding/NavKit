@@ -88,6 +88,9 @@ public:
     std::vector<Json::Crowd> crowds;
     std::vector<Json::MapSpaceConfig> mapSpaceConfigs;
     std::vector<Json::UIControl> uiControls;
+    std::vector<Json::Scatter> scatters;
+    // Large visible meshes that are no part of the collision, such as distant buildings and terrain.
+    std::vector<Json::Mesh> backdrops;
     std::vector<Json::Mesh> meshes;
     std::vector<Json::Mesh> prims;
     Json::PfBox includeBox;

@@ -39,6 +39,7 @@ set(MODULE_SOURCES
         module/ProjectSettings.cpp
         module/Renderer.cpp
         module/Rpkg.cpp
+        module/Scda.cpp
         module/Scene.cpp
         module/SceneExtract.cpp
         module/SceneMesh.cpp
@@ -60,9 +61,11 @@ set(UTIL_SOURCES
         util/FilteredListPicker.cpp
         util/GfxMapAlignment.cpp
         util/GfxMapLayerSwf.cpp
+        util/GfxMapStyle.cpp
         util/GridGenerator.cpp
         util/Math.cpp
         util/Pathfinding.cpp
+        util/ScatterData.cpp
         util/UpdateChecker.cpp
 )
 add_library(NavKitLib STATIC
@@ -142,6 +145,8 @@ elseif (APPLE)
     set(NAVKIT_BUNDLE_RESOURCES
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/DroidSans.ttf"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/Glacier2Glb.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resource/GfxMap.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resource/gfx_map_styles.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/hash_list_filtered.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/res.blend"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/map_template.gfx"
@@ -178,6 +183,8 @@ set(RUNTIME_FILE_DEPENDENCIES
         "${NavKit_SOURCE_DIR}/src/resource/DroidSans.ttf"
         "${NavKit_SOURCE_DIR}/src/resource/NavKit.ini"
         "${NavKit_SOURCE_DIR}/src/resource/Glacier2Glb.py"
+        "${NavKit_SOURCE_DIR}/src/resource/GfxMap.py"
+        "${NavKit_SOURCE_DIR}/src/resource/gfx_map_styles.json"
         "${NavKit_SOURCE_DIR}/src/resource/hash_list_filtered.txt"
         "${NavKit_SOURCE_DIR}/src/resource/res.blend"
         "${NavKit_SOURCE_DIR}/src/resource/map_template.gfx"

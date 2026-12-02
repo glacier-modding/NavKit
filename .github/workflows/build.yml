@@ -132,7 +132,7 @@ jobs:
               f"Full Changelog: https://github.com/glacier-modding/NavKit/compare/{previous_tag}...{tag}",
               "",
               "_Note: As of the time of this release you will need to use at least this version of the ZHMModSDK:_",
-              "https://github.com/OrfeasZ/ZHMModSDK/actions/runs/45357349609",
+              "https://github.com/dbierek/ZHMModSDK/actions/runs/46785024050",
               "",
           ])
 
