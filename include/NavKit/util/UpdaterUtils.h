@@ -2,10 +2,36 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 namespace NavKit::Updater {
+    /// Finds the NavKitSDKMod version, such as "v1.0.0", that a NavKit CMakeLists.txt pins with
+    /// set(NAVKIT_SDK_MOD_VERSION "..."). Returns an empty string when it pins none, as releases before the pin do.
+    inline std::string pinnedNavKitSDKModVersion(const std::string_view cmakeLists) {
+        constexpr std::string_view pinStart = "set(NAVKIT_SDK_MOD_VERSION \"";
+        const std::string_view::size_type pinPosition = cmakeLists.find(pinStart);
+        if (pinPosition == std::string_view::npos) {
+            return {};
+        }
+        const std::string_view::size_type versionStart = pinPosition + pinStart.size();
+        const std::string_view::size_type versionEnd = cmakeLists.find('"', versionStart);
+        if (versionEnd == std::string_view::npos) {
+            return {};
+        }
+        return std::string(cmakeLists.substr(versionStart, versionEnd - versionStart));
+    }
+
+    /// Whether NavKit needs a different NavKitSDKMod after updating. An update that pins no version needs none.
+    inline bool needsNavKitSDKModUpdate(const std::string& currentPinnedVersion, const std::string& newPinnedVersion) {
+        return !newPinnedVersion.empty() && newPinnedVersion != currentPinnedVersion;
+    }
+
+    inline std::string navKitSDKModReleaseUrl(const std::string& version) {
+        return "https://github.com/glacier-modding/NavKitSDKMod/releases/tag/" + version;
+    }
+
     inline std::string pathToUtf8(const std::filesystem::path& path) {
         const std::u8string utf8Path = path.u8string();
         return {reinterpret_cast<const char*>(utf8Path.data()), utf8Path.size()};

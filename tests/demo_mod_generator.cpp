@@ -497,7 +497,7 @@ namespace {
             arguments.hitmanDirectory, arguments.hitmanDirectory / "Simple Mod Framework", runRoot / "deploy.log");
     }
 
-    /// Loads the mission with the deployed mod, waits until the scene can be listed through the editor, and checks
+    /// Loads the mission with the deployed mod, waits until the scene can be listed through NavKitSDKMod, and checks
     /// HITMAN is still running a little later.
     void smokeTestMission(const Arguments& arguments, const Mission& mission, const std::filesystem::path& runRoot) {
         watchdog.stage("Smoke testing " + mission.name + " with the deployed mod...");

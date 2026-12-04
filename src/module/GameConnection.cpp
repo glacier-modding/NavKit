@@ -7,21 +7,28 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
 #include "../../extern/simdjson/simdjson.h"
+#include <wx/app.h>
+#include <wx/msgdlg.h>
+#include <wx/utils.h>
 #include "../../include/ConcurrentQueue/ConcurrentQueue.h"
+#include "../../include/NavKit/NavKitConfig.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneExtract.h"
 #include "../../include/NavKit/module/SceneMesh.h"
+#include "../../include/NavKit/module/WxApplication.h"
+#include "../../include/NavKit/util/UpdaterUtils.h"
 #include "../../include/NavWeakness/NavPower.h"
 
-// 46735 is a phoneword for HMSDK
-constinit const char* c_EditorHost = "127.0.0.1";
-constexpr uint16_t c_EditorPort = 46735;
+// NavKitSDKMod's WebSocket server. 62858 is a phoneword for NAVKT.
+const std::string GameConnection::NAVKIT_SDK_MOD_URL = "ws://localhost:62858/socket";
 
 using easywsclient::WebSocket;
 
@@ -45,10 +52,11 @@ int GameConnection::connectToGame(const bool logFailure) {
         winsockInitialized = true;
     }
 #endif
-    ws.reset(WebSocket::from_url("ws://localhost:46735/socket"));
+    ws.reset(WebSocket::from_url(NAVKIT_SDK_MOD_URL));
     if (!ws) {
         if (logFailure) {
-            Logger::log(NK_ERROR, "GameConnection: Could not connect to game. Is the game running?");
+            Logger::log(
+                NK_ERROR, "GameConnection: Could not connect to game. Is the game running with NavKitSDKMod enabled?");
         }
         return 1;
     }
@@ -59,7 +67,8 @@ int GameConnection::connectToGame(const bool logFailure) {
 
 int GameConnection::closeConnection() const {
     if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
-        Logger::log(NK_ERROR, "GameConnection: closeConnection failed because the Editor connection is not open.");
+        Logger::log(
+            NK_ERROR, "GameConnection: closeConnection failed because the NavKitSDKMod connection is not open.");
         return 1;
     }
     const WebSocket::pointer wsp = &*ws;
@@ -82,9 +91,9 @@ int GameConnection::closeConnection() const {
     }
 
     if (ws && ws->getReadyState() == WebSocket::CLOSED) {
-        Logger::log(NK_INFO, "GameConnection: Editor connection closed.");
+        Logger::log(NK_INFO, "GameConnection: NavKitSDKMod connection closed.");
     } else if (!ws) {
-        Logger::log(NK_WARN, "GameConnection: Editor connection became invalid during close polling.");
+        Logger::log(NK_WARN, "GameConnection: NavKitSDKMod connection became invalid during close polling.");
     } else {
         Logger::log(NK_WARN, "GameConnection: Socket state is still '%d' after close attempt.",
             static_cast<int>(ws->getReadyState()));
@@ -105,7 +114,7 @@ int GameConnection::rebuildEntityTree() const {
     bool done = false;
     while (!done) {
         ws->poll();
-        ws->dispatch([&](const std::string& message) {
+        dispatchMessages([&](const std::string& message) {
             Logger::log(NK_INFO, ("Received message: " + message).c_str());
             if (message == R"({"type":"entityTreeRebuilt"})") {
                 done = true;
@@ -118,12 +127,15 @@ int GameConnection::rebuildEntityTree() const {
 int GameConnection::listNavKitSceneEntities() const {
     std::stringstream m;
     std::string onlyCollidableStr = SceneMesh::getInstance().onlyCollidable ? "true" : "false";
-    m << R"({"type":"listAlocPfBoxAndSeedPointEntities","onlyCollidable":)" << onlyCollidableStr << R"(})";
+    // The message ID tells NavKitSDKMod's reply to this request apart from replies to earlier ones.
+    static std::atomic<int64_t> nextMessageId = 1;
+    const int64_t messageId = nextMessageId++;
+    const std::string errorReplyStart = R"({"msgId":)" + std::to_string(messageId) + R"(,"type":"error")";
+    m << R"({"type":"sendNavKitScene","msgId":)" << messageId << R"(,"onlyCollidable":)" << onlyCollidableStr << R"(})";
     const std::string msg = m.str();
     ws->send(msg);
     if (!ws) {
-        Logger::log(
-            NK_ERROR, "GameConnection: listAlocPfBoxAndSeedPointEntities failed because the socket is not open.");
+        Logger::log(NK_ERROR, "GameConnection: sendNavKitScene failed because the socket is not open.");
         return 1;
     }
     const auto file_write_queue = std::make_unique<rsj::ConcurrentQueue<std::string>>();
@@ -199,13 +211,14 @@ int GameConnection::listNavKitSceneEntities() const {
     });
 
     bool done = false;
+    bool requestFailed = false;
     int messagesReceived = 0;
     // A game that stops answering would otherwise leave this waiting forever.
     constexpr auto idleTimeout = std::chrono::minutes(5);
     auto lastMessageTime = std::chrono::steady_clock::now();
     while (!done) {
         if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
-            Logger::log(NK_ERROR, "GameConnection: Editor connection closed unexpectedly.");
+            Logger::log(NK_ERROR, "GameConnection: NavKitSDKMod connection closed unexpectedly.");
             file_write_queue->push(SENTINEL_MESSAGE);
             if (writer_thread.joinable()) {
                 writer_thread.join();
@@ -227,7 +240,7 @@ int GameConnection::listNavKitSceneEntities() const {
             continue;
         }
 
-        ws->dispatch([&](const std::string& message) {
+        dispatchMessages([&](const std::string& message) {
             messagesReceived++;
             lastMessageTime = std::chrono::steady_clock::now();
             if (message == "Done sending entities.") {
@@ -242,13 +255,20 @@ int GameConnection::listNavKitSceneEntities() const {
                 Logger::log(NK_INFO, "Rebuilding Entity Tree...");
                 return;
             }
-            // Editor events, such as sceneLoading, and replies to other requests are not part of the scene.
-            if (message.starts_with(R"({"type":")") || message.starts_with(R"({"msgId":)")) {
+            if (message.find("Unknown NavKitSDKMod message type: sendNavKitScene") != std::string::npos) {
+                Logger::log(NK_ERROR, "Failed to get entities from game. Is NavKitSDKMod up to date?");
+                requestFailed = true;
+                done = true;
                 return;
             }
-            if (message.find("Unknown editor message type: listAlocPfBoxAndSeedPointEntities") != -1) {
-                Logger::log(NK_ERROR, "Failed to get entities from game. Is ZHMModSDK up to date?");
+            if (message.starts_with(errorReplyStart)) {
+                Logger::log(NK_ERROR, "Failed to get entities from game: %s", message.c_str());
+                requestFailed = true;
                 done = true;
+                return;
+            }
+            // NavKitSDKMod events, such as sceneLoading, and replies to other requests are not part of the scene.
+            if (message.starts_with(R"({"type":")") || message.starts_with(R"({"msgId":)")) {
                 return;
             }
 
@@ -260,11 +280,16 @@ int GameConnection::listNavKitSceneEntities() const {
         });
     }
 
-    Logger::log(NK_INFO, "Received all entities (%d). Signaling writer thread to finish.", messagesReceived);
+    if (!requestFailed) {
+        Logger::log(NK_INFO, "Received all entities (%d). Signaling writer thread to finish.", messagesReceived);
+    }
     file_write_queue->push(SENTINEL_MESSAGE);
 
     writer_thread.join();
 
+    if (requestFailed) {
+        return 1;
+    }
     if (writeFailed) {
         Logger::log(NK_ERROR, "Failed to save entities to file.");
         return 1;
@@ -290,10 +315,74 @@ int GameConnection::pollMessages(
     if (!ws || ws->getReadyState() == WebSocket::CLOSED) {
         return 1;
     }
-    ws->dispatch([&onMessage](const std::string& message) { onMessage(message); });
+    dispatchMessages(onMessage);
     return 0;
 }
 
 void GameConnection::sendHelloMessage() const {
     ws->send(R"({"type":"hello","identifier":"NavKit"})");
+}
+
+std::optional<std::string> GameConnection::welcomeVersion(const std::string& message) {
+    simdjson::ondemand::parser parser;
+    const simdjson::padded_string json(message);
+    simdjson::ondemand::document document;
+    if (parser.iterate(json).get(document) != simdjson::SUCCESS) {
+        return std::nullopt;
+    }
+    if (std::string_view type; document["type"].get_string().get(type) != simdjson::SUCCESS || type != "welcome") {
+        return std::nullopt;
+    }
+    std::string_view version;
+    if (document["version"].get_string().get(version) != simdjson::SUCCESS) {
+        return std::string();
+    }
+    return std::string(version);
+}
+
+void GameConnection::dispatchMessages(const std::function<void(const std::string&)>& onMessage) const {
+    ws->dispatch([&onMessage](const std::string& message) {
+        if (message.starts_with(R"({"type":"welcome")")) {
+            if (const std::optional<std::string> version = welcomeVersion(message)) {
+                checkNavKitSDKModVersion(*version);
+            }
+        }
+        onMessage(message);
+    });
+}
+
+void GameConnection::checkNavKitSDKModVersion(const std::string& runningVersion) {
+    const std::string pinnedVersion = NavKitSDKMod_VERSION;
+    if (!NavKit::Updater::needsNavKitSDKModUpdate(runningVersion, pinnedVersion)) {
+        Logger::log(NK_INFO, "Connected to NavKitSDKMod %s.", runningVersion.c_str());
+        return;
+    }
+    static std::mutex warnedMutex;
+    static std::set<std::string> warnedVersions;
+    {
+        std::lock_guard lock(warnedMutex);
+        if (!warnedVersions.insert(runningVersion).second) {
+            return;
+        }
+    }
+
+    const std::string running = runningVersion.empty() ? "an older NavKitSDKMod" : "NavKitSDKMod " + runningVersion;
+    const std::string releaseUrl = NavKit::Updater::navKitSDKModReleaseUrl(pinnedVersion);
+    Logger::log(NK_WARN, "The game is running %s, but NavKit needs NavKitSDKMod %s: %s", running.c_str(),
+        pinnedVersion.c_str(), releaseUrl.c_str());
+    // Messages are read on worker threads, and an unattended run must not wait on a dialog, so show it on the UI
+    // thread without waiting for it.
+    if (wxTheApp == nullptr) {
+        return;
+    }
+    wxTheApp->CallAfter([running, pinnedVersion, releaseUrl] {
+        const std::string message = "The game is running " + running + ", but NavKit needs NavKitSDKMod " +
+            pinnedVersion + ". Extracting scenes from the game may not work until you download NavKitSDKMod.dll " +
+            "from its release page, copy it to the ZHMModSDK mods folder of the game and restart the game." +
+            "\n\nOpen the NavKitSDKMod " + pinnedVersion + " release page?";
+        if (wxMessageBox(wxString::FromUTF8(message), "NavKitSDKMod update needed", wxYES_NO | wxICON_WARNING,
+                getMainFrame()) == wxYES) {
+            wxLaunchDefaultBrowser(wxString::FromUTF8(releaseUrl));
+        }
+    });
 }

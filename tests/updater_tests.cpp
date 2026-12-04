@@ -148,6 +148,30 @@ namespace {
         require(readFile(appMarker) == "old", "failed update did not restore the previous app bundle");
         require(!std::filesystem::exists(backupBundle), "failed update left the backup in place");
     }
+
+    void testNavKitSDKModPin() {
+        using NavKit::Updater::needsNavKitSDKModUpdate;
+        using NavKit::Updater::pinnedNavKitSDKModVersion;
+
+        require(pinnedNavKitSDKModVersion("project(NavKit)\nset(NAVKIT_SDK_MOD_VERSION \"v1.2.3\")\n") == "v1.2.3",
+            "pinned NavKitSDKMod version was not read");
+        require(pinnedNavKitSDKModVersion("set(NAVKIT_RPKG_LIB_VERSION \"v1.11.0\")\n").empty(),
+            "a release without a NavKitSDKMod pin should pin no version");
+        require(pinnedNavKitSDKModVersion("set(NAVKIT_SDK_MOD_VERSION \"v1.2.3").empty(),
+            "an unterminated NavKitSDKMod pin should pin no version");
+
+        require(needsNavKitSDKModUpdate("v1.0.0", "v1.1.0"), "a changed NavKitSDKMod pin should need an update");
+        require(!needsNavKitSDKModUpdate("v1.0.0", "v1.0.0"), "the same NavKitSDKMod pin should not need an update");
+        require(!needsNavKitSDKModUpdate("v1.0.0", ""), "an update without a pin should not need an update");
+        require(NavKit::Updater::navKitSDKModReleaseUrl("v1.1.0") ==
+                "https://github.com/glacier-modding/NavKitSDKMod/releases/tag/v1.1.0",
+            "NavKitSDKMod release URL is incorrect");
+
+        // The updater reads the pin from the CMakeLists.txt of new releases, so it has to match this one's format.
+        const std::string cmakeLists = readFile(std::filesystem::path(NAVKIT_SOURCE_DIR) / "CMakeLists.txt");
+        require(pinnedNavKitSDKModVersion(cmakeLists).starts_with("v"),
+            "CMakeLists.txt does not pin a NavKitSDKMod version the updater can read");
+    }
 } // namespace
 
 int main() {
@@ -157,6 +181,7 @@ int main() {
         testWindowsUpdatePathsAndResult();
         testMacUpdateArgumentValidationAndPaths();
         testMacBundleReplacementAndRollback();
+        testNavKitSDKModPin();
         std::cout << "[pass] Windows and macOS updater regression tests\n";
     } catch (const std::exception& error) {
         std::cerr << "[fail] " << error.what() << '\n';

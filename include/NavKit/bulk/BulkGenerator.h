@@ -52,6 +52,8 @@ namespace NavKit::Bulk {
         bool gfxf = false;
         /// For the scene's NavKit scatter boxes, which mods add.
         bool scda = false;
+        /// For the scene's voxel spaces, which flying agents such as drones find their way through.
+        bool voxl = true;
     };
 
     struct GenerationOptions {
@@ -82,6 +84,7 @@ namespace NavKit::Bulk {
         BuildingAirg,
         BuildingGfxf,
         BuildingScda,
+        BuildingVoxl,
         BuildingCrmd,
         Saving
     };

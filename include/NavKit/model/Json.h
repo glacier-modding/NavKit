@@ -598,6 +598,9 @@ namespace Json {
         std::string instanceName;
         unsigned int seed = 0;
         std::vector<ScatterMaterial> materials;
+        // A container of the game's own, with an SCDA, that NavKit took over when the scene was extracted: it rebuilds
+        // its SCDA from the materials like a NavKit scatter box's, under the SCDA's own hash.
+        bool convertedFromScda = false;
 
         void readJson(simdjson::ondemand::object json);
 

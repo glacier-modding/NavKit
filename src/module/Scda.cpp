@@ -47,8 +47,9 @@ namespace {
     // A NavKit scatter box is named by the template instance it is in; the game's own containers by their own name, as
     // the template they are in is the whole scene.
     const std::string& boxName(const Json::Scatter& scatter) {
-        return ScatterData::isBuiltByNavKit(scatter) && !scatter.instanceName.empty() ? scatter.instanceName
-                                                                                      : scatter.name;
+        return ScatterData::isBuiltByNavKit(scatter) && !scatter.convertedFromScda && !scatter.instanceName.empty()
+            ? scatter.instanceName
+            : scatter.name;
     }
 
     std::vector<const Json::Scatter*> scatterBoxes() {
@@ -94,15 +95,62 @@ namespace {
         glm::vec4(0.75f, 0.6f, 1.0f, 1.0f), glm::vec4(1.0f, 0.6f, 0.3f, 1.0f)};
 } // namespace
 
-Scda::Result Scda::build(const std::vector<Json::Scatter>& scatters,
-    const std::vector<std::array<glm::vec3, 3>>& triangles, const std::filesystem::path& directory) const {
-    Result result;
+Scda::OfficialScdas Scda::readOfficialScdas(const std::vector<Json::Scatter>& scatters,
+    const std::function<std::filesystem::path(const std::string& hash)>& extract, std::vector<std::string>& warnings) {
+    OfficialScdas officials;
     for (const Json::Scatter& scatter : scatters) {
-        const std::string path = ScatterData::scatterDataPath(scatter);
-        if (!ScatterData::isBuiltByNavKit(scatter) || disabled.contains(path)) {
+        if (!ScatterData::isBuiltByNavKit(scatter) || !scatter.convertedFromScda) {
             continue;
         }
-        const std::vector<ScatterData::Kind> kinds = ScatterData::scatter(scatter, triangles, maximumSlope);
+        const std::string hash = ScatterData::builtHash(scatter);
+        if (officials.contains(hash)) {
+            continue;
+        }
+        try {
+            officials[hash] = ScatterData::decode(readFile(extract(hash)));
+        } catch (const std::exception& error) {
+            warnings.push_back("Could not read the official SCDA " + hash + " of scatter container '" +
+                boxName(scatter) + "': " + error.what());
+        }
+    }
+    return officials;
+}
+
+Scda::Result Scda::build(const std::vector<Json::Scatter>& scatters,
+    const std::vector<std::array<glm::vec3, 3>>& triangles, const std::filesystem::path& directory,
+    const OfficialScdas& officials) const {
+    Result result;
+    for (const Json::Scatter& scatter : scatters) {
+        if (!ScatterData::isBuiltByNavKit(scatter)) {
+            continue;
+        }
+        const std::string path = ScatterData::builtPath(scatter);
+        const std::string hash = ScatterData::builtHash(scatter);
+        if (disabled.contains(hash)) {
+            continue;
+        }
+        if (!ScatterData::hasPrimitives(scatter)) {
+            result.warnings.push_back("Scatter box '" + boxName(scatter) +
+                "' has no meshes in its scatter materials, so it gets no SCDA. Extract the scene again with the "
+                "latest NavKitSDKMod.");
+            continue;
+        }
+        const std::vector<ScatterData::Kind>* official = nullptr;
+        if (scatter.convertedFromScda) {
+            const auto found = officials.find(hash);
+            if (found == officials.end()) {
+                result.warnings.push_back("Scatter container '" + boxName(scatter) +
+                    "' keeps the official SCDA, as it could not be read to tell where the plants go.");
+                continue;
+            }
+            official = &found->second;
+            if (std::ranges::all_of(*official, [](const ScatterData::Kind& kind) { return kind.instances.empty(); })) {
+                result.warnings.push_back("Scatter container '" + boxName(scatter) +
+                    "' keeps the official SCDA, as it has no plants to place.");
+                continue;
+            }
+        }
+        const std::vector<ScatterData::Kind> kinds = ScatterData::scatter(scatter, triangles, maximumSlope, official);
         size_t count = 0;
         bool tooLarge = false;
         for (const ScatterData::Kind& kind : kinds) {
@@ -119,15 +167,14 @@ Scda::Result Scda::build(const std::vector<Json::Scatter>& scatters,
             result.warnings.push_back("Scatter box '" + boxName(scatter) +
                 "' has sizes above 5, the most that an SCDA can hold; they become 5.");
         }
-        const std::string hash = ScatterData::pathHash(path);
         Built built{path, hash, boxName(scatter), directory / (hash + ".SCDA"), directory / (hash + ".SCDA.meta.json"),
-            directory / (hash + ".SCDA.metadata.json"), count, scatter.scatterData != hash};
+            directory / (hash + ".SCDA.metadata.json"), count, upper(scatter.scatterData) != hash};
         std::filesystem::create_directories(directory);
         const std::vector<uint8_t> bytes = ScatterData::encode(kinds);
         writeFile(built.file, reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        const std::string meta = ScatterData::metaJson(path, bytes.size(), kinds);
+        const std::string meta = ScatterData::metaJson(path, hash, bytes.size(), kinds);
         writeFile(built.metaFile, meta.data(), meta.size());
-        const std::string metadata = ScatterData::metadataJson(path, kinds);
+        const std::string metadata = ScatterData::metadataJson(path.empty() ? hash : path, kinds);
         writeFile(built.metadataFile, metadata.data(), metadata.size());
         if (built.needsScatterData) {
             result.warnings.push_back(
@@ -164,9 +211,9 @@ void Scda::useBuilt(const std::vector<Built>& built) {
         if (!ScatterData::isBuiltByNavKit(scatter)) {
             continue;
         }
-        const std::string path = ScatterData::scatterDataPath(scatter);
-        if (std::ranges::any_of(built, [&path](const Built& one) { return one.path == path; })) {
-            scatter.scatterData = ScatterData::pathHash(path);
+        const std::string hash = ScatterData::builtHash(scatter);
+        if (std::ranges::any_of(built, [&hash](const Built& one) { return one.hash == hash; })) {
+            scatter.scatterData = hash;
         }
     }
 }
@@ -191,7 +238,20 @@ void Scda::handleBuildClicked() {
         Logger::log(NK_INFO, "Building SCDAs from %zu triangles...", triangles.size());
         Result result;
         try {
-            result = build(scatters, triangles, directory);
+            // The converted containers of the game's only get plants where their official SCDAs have them.
+            std::vector<std::string> readWarnings;
+            const OfficialScdas officials = readOfficialScdas(
+                scatters,
+                [](const std::string& hash) {
+                    if (!Rpkg::canExtract() || Rpkg::extractResourcesFromRpkgs({hash}, SCDA_RESOURCE) != 0) {
+                        throw std::runtime_error("set the HITMAN folder in NavKit Settings to extract it.");
+                    }
+                    return std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / FOLDER_NAME / "rpkg" /
+                        (hash + ".SCDA");
+                },
+                readWarnings);
+            result = build(scatters, triangles, directory, officials);
+            result.warnings.insert(result.warnings.begin(), readWarnings.begin(), readWarnings.end());
             for (const Built& built : result.built) {
                 Logger::log(NK_INFO, "Built SCDA %s of scatter box '%s': %zu instances.", built.hash.c_str(),
                     built.name.c_str(), built.instanceCount);
@@ -273,11 +333,11 @@ void Scda::showSettingsDialog() {
         if (index < 0 || static_cast<size_t>(index) >= boxes.size()) {
             return;
         }
-        const std::string path = ScatterData::scatterDataPath(*boxes[index]);
+        const std::string hash = ScatterData::builtHash(*boxes[index]);
         if (boxList->IsChecked(index)) {
-            disabled.erase(path);
+            disabled.erase(hash);
         } else {
-            disabled.insert(path);
+            disabled.insert(hash);
         }
     });
     slope->Bind(wxEVT_SPINCTRL, [this](const wxSpinEvent& event) {
@@ -326,11 +386,17 @@ void Scda::updateSettingsDialogList() {
     if (boxList->GetStrings() != labels) {
         boxList->Set(labels);
     }
+    // This runs with every menu update, many times a second while SCDAs load: a box is only checked or unchecked when
+    // it changed, as each redraws it, which made the list flicker.
     for (size_t index = 0; index < boxes.size(); ++index) {
-        boxList->Check(
-            static_cast<unsigned int>(index), !scda.disabled.contains(ScatterData::scatterDataPath(*boxes[index])));
+        const auto item = static_cast<unsigned int>(index);
+        if (const bool checked = !scda.disabled.contains(ScatterData::builtHash(*boxes[index]));
+            boxList->IsChecked(item) != checked) {
+            boxList->Check(item, checked);
+        }
     }
-    if (wxWindow* build = hScdaSettingsDialog->FindWindow(IDC_BUTTON_SCDA_BUILD)) {
+    if (wxWindow* build = hScdaSettingsDialog->FindWindow(IDC_BUTTON_SCDA_BUILD);
+        build != nullptr && build->IsEnabled() != scda.canBuild()) {
         build->Enable(scda.canBuild());
     }
 }
@@ -348,8 +414,7 @@ std::optional<size_t> Scda::scatterForFile(
         }
     }
     for (size_t index = 0; index < scatters.size(); ++index) {
-        if (ScatterData::isBuiltByNavKit(scatters[index]) &&
-            ScatterData::pathHash(ScatterData::scatterDataPath(scatters[index])) == hash) {
+        if (ScatterData::isBuiltByNavKit(scatters[index]) && ScatterData::builtHash(scatters[index]) == hash) {
             return index;
         }
     }
@@ -399,9 +464,13 @@ std::vector<CoreProfileVertex> Scda::instanceLines(
     return lines;
 }
 
+std::string Scda::boxKey(const Json::Scatter& scatter) {
+    return scatter.instanceId + "/" + scatter.id;
+}
+
 void Scda::show(const Json::Scatter& scatter, const std::vector<ScatterData::Kind>& kinds, const std::string& name) {
     auto shown = std::make_unique<Loaded>();
-    shown->boxKey = ScatterData::scatterDataPath(scatter);
+    shown->boxKey = boxKey(scatter);
     shown->name = name;
     for (const ScatterData::Kind& kind : kinds) {
         shown->instanceCount += kind.instances.size();

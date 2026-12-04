@@ -499,34 +499,34 @@ namespace {
     void testLaunchThroughMainMenu() {
         // ZHMModSDK reports the main menu, then loads auto_load_scene in its place.
         MissionLaunchTracker tracker(guidedTraining);
-        tracker.onEditorMessage(R"({"type":"welcome"})");
-        tracker.onEditorMessage(noPlayerReply);
+        tracker.onNavKitSDKModMessage(R"({"type":"welcome"})");
+        tracker.onNavKitSDKModMessage(noPlayerReply);
         check(!tracker.launched(), "not launched before the player exists");
-        tracker.onEditorMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/MainMenu.entity"));
-        tracker.onEditorMessage(noPlayerReply);
+        tracker.onNavKitSDKModMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/MainMenu.entity"));
+        tracker.onNavKitSDKModMessage(noPlayerReply);
         check(!tracker.launched(), "not launched while the mission loads");
-        tracker.onEditorMessage(playerReply);
+        tracker.onNavKitSDKModMessage(playerReply);
         check(tracker.launched(), "launched once the player exists");
     }
 
     void testLaunchThroughBoot() {
         MissionLaunchTracker tracker(mendoza);
-        tracker.onEditorMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/Boot.entity"));
-        tracker.onEditorMessage(playerReply);
+        tracker.onNavKitSDKModMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/Boot.entity"));
+        tracker.onNavKitSDKModMessage(playerReply);
         check(tracker.launched(), "the boot load is the mission too");
     }
 
     void testLaunchReportedDirectly() {
         MissionLaunchTracker tracker(guidedTraining);
-        tracker.onEditorMessage(
+        tracker.onNavKitSDKModMessage(
             sceneLoading("ASSEMBLY:/_PRO/Scenes/Missions/TheFacility/_Scene_Mission_Polarbear_Module_002.entity"));
-        tracker.onEditorMessage(playerReply);
+        tracker.onNavKitSDKModMessage(playerReply);
         check(tracker.launched(), "the scene itself, in another case");
     }
 
     void testLaunchOfAnotherScene() {
         MissionLaunchTracker tracker(guidedTraining);
-        tracker.onEditorMessage(sceneLoading(mendoza));
+        tracker.onNavKitSDKModMessage(sceneLoading(mendoza));
         check(throwsWith([&] { (void)tracker.launched(); }, "HITMAN loaded " + mendoza + " instead of"),
             "another scene fails the launch, even before the player exists");
     }
@@ -534,15 +534,15 @@ namespace {
     void testLaunchToMainMenuAfterTheMission() {
         // A second front-end load is the game going back to the menu, not the swapped first load.
         MissionLaunchTracker tracker(guidedTraining);
-        tracker.onEditorMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/MainMenu.entity"));
-        tracker.onEditorMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/MainMenu.entity"));
+        tracker.onNavKitSDKModMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/MainMenu.entity"));
+        tracker.onNavKitSDKModMessage(sceneLoading("assembly:/_PRO/Scenes/Frontend/MainMenu.entity"));
         check(throwsWith([&] { (void)tracker.launched(); }, "instead of"), "the second menu load fails");
     }
 
     void testLaunchNotConfirmed() {
         MissionLaunchTracker tracker(guidedTraining);
-        tracker.onEditorMessage(playerReply);
-        check(throwsWith([&] { (void)tracker.launched(); }, "before the editor connection could confirm"),
+        tracker.onNavKitSDKModMessage(playerReply);
+        check(throwsWith([&] { (void)tracker.launched(); }, "before the NavKitSDKMod connection could confirm"),
             "a running mission whose load was never reported fails");
     }
 
@@ -551,11 +551,11 @@ namespace {
         for (const std::string& message : {std::string("Done sending entities."), std::string("not json {"),
                  std::string(R"({"type":"entitySelected","entity":{}})"), std::string(R"(["a"])"),
                  std::string(R"({"type":"sceneLoading"})")}) {
-            tracker.onEditorMessage(message);
+            tracker.onNavKitSDKModMessage(message);
         }
         check(!tracker.launched(), "nothing launched");
-        tracker.onEditorMessage(sceneLoading(guidedTraining));
-        tracker.onEditorMessage(playerReply);
+        tracker.onNavKitSDKModMessage(sceneLoading(guidedTraining));
+        tracker.onNavKitSDKModMessage(playerReply);
         check(tracker.launched(), "still launches afterwards");
     }
 

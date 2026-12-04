@@ -121,6 +121,23 @@ void SceneExtract::finalizeExtractScene() {
                 sceneScoped.sceneLoaded = true;
                 const std::string& fileNameString = sceneFile;
                 sceneScoped.lastLoadSceneFile = sceneFile;
+                try {
+                    const ScatterData::Conversion conversion = sceneScoped.convertGameScatters(sceneFile);
+                    for (const std::string& name : conversion.converted) {
+                        Logger::log(NK_INFO,
+                            "Converted scatter container '%s' to NavKit scatter data; Build SCDAs from Scene and GLB "
+                            "rebuilds its SCDA.",
+                            name.c_str());
+                    }
+                    for (const std::string& name : conversion.withoutMaterials) {
+                        Logger::log(NK_WARN,
+                            "Scatter container '%s' has an SCDA but no materials to rebuild it from, so it keeps the "
+                            "game's.",
+                            name.c_str());
+                    }
+                } catch (const std::exception& error) {
+                    Logger::log(NK_ERROR, "%s", error.what());
+                }
                 if ((alsoBuildGlb || alsoBuildAll) && !obj.startedSceneMeshGeneration) {
                     obj.extractResourcesAndStartSceneMeshBuild();
                 }

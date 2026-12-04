@@ -90,253 +90,253 @@ void Rpkg::initExtractionData() {
                         if (const size_t commaPos = line.find(','); commaPos != std::string::npos) {
                             const std::string hashPart = line.substr(0, commaPos);
                             std::string ioiString = line.substr(commaPos + 1);
-                            if (!ioiString.empty() && ioiString.back() == '') {
+                            if (!ioiString.empty() && ioiString.back() == '\r') {
                                 ioiString.pop_back();
+                            }
+                            std::lock_guard lock(Voxl::voxlHashIoiStringMapMutex);
+                            Voxl::voxlHashIoiStringMap[hashPart.substr(0, hashPart.find('.'))] = ioiString;
                         }
-                        std::lock_guard lock(Voxl::voxlHashIoiStringMapMutex);
-                        Voxl::voxlHashIoiStringMap[hashPart.substr(0, hashPart.find('.'))] = ioiString;
+                    }
+                    if (line.find(".CRMD") != std::string::npos) {
+                        if (const size_t commaPos = line.find(','); commaPos != std::string::npos) {
+                            std::string hashPart = line.substr(0, commaPos);
+                            std::string ioiString = line.substr(commaPos + 1);
+                            if (!ioiString.empty() && ioiString.back() == '\r') {
+                                ioiString.pop_back();
+                            }
+                            const size_t dotPos = hashPart.find('.');
+                            const std::string crmdHash =
+                                dotPos != std::string::npos ? hashPart.substr(0, dotPos) : hashPart;
+                            std::lock_guard lock(Crmd::crmdHashIoiStringMapMutex);
+                            Crmd::crmdHashIoiStringMap[crmdHash] = ioiString;
+                        }
+                    }
+                    if (line.find(".GFXF") != std::string::npos) {
+                        if (const size_t commaPos = line.find(','); commaPos != std::string::npos) {
+                            std::string hashPart = line.substr(0, commaPos);
+                            std::string ioiString = line.substr(commaPos + 1);
+                            if (!ioiString.empty() && ioiString.back() == '\r') {
+                                ioiString.pop_back();
+                            }
+                            const size_t dotPos = hashPart.find('.');
+                            const std::string gfxfHash =
+                                dotPos != std::string::npos ? hashPart.substr(0, dotPos) : hashPart;
+                            std::lock_guard lock(Gfxf::gfxfHashIoiStringMapMutex);
+                            Gfxf::gfxfHashIoiStringMap[gfxfHash] = ioiString;
+                        }
                     }
                 }
-                if (line.find(".CRMD") != std::string::npos) {
-                    if (const size_t commaPos = line.find(','); commaPos != std::string::npos) {
-                        std::string hashPart = line.substr(0, commaPos);
-                        std::string ioiString = line.substr(commaPos + 1);
-                        if (!ioiString.empty() && ioiString.back() == '\r') {
-                            ioiString.pop_back();
-                        }
-                        const size_t dotPos = hashPart.find('.');
-                        const std::string crmdHash =
-                            dotPos != std::string::npos ? hashPart.substr(0, dotPos) : hashPart;
-                        std::lock_guard lock(Crmd::crmdHashIoiStringMapMutex);
-                        Crmd::crmdHashIoiStringMap[crmdHash] = ioiString;
-                    }
-                }
-                if (line.find(".GFXF") != std::string::npos) {
-                    if (const size_t commaPos = line.find(','); commaPos != std::string::npos) {
-                        std::string hashPart = line.substr(0, commaPos);
-                        std::string ioiString = line.substr(commaPos + 1);
-                        if (!ioiString.empty() && ioiString.back() == '\r') {
-                            ioiString.pop_back();
-                        }
-                        const size_t dotPos = hashPart.find('.');
-                        const std::string gfxfHash =
-                            dotPos != std::string::npos ? hashPart.substr(0, dotPos) : hashPart;
-                        std::lock_guard lock(Gfxf::gfxfHashIoiStringMapMutex);
-                        Gfxf::gfxfHashIoiStringMap[gfxfHash] = ioiString;
-                    }
-                }
-            }
             }
             Logger::log(NK_INFO, "Done reading filtered hash list.");
-    });
+        });
 
-    partitionManager = scan_packages(retailFolder.c_str(), gameVersion.c_str(), Logger::rustLogCallback);
-    extractionDataInitComplete = true;
-    Logger::log(NK_INFO, "Done scanning resource packages.");
+        partitionManager = scan_packages(retailFolder.c_str(), gameVersion.c_str(), Logger::rustLogCallback);
+        extractionDataInitComplete = true;
+        Logger::log(NK_INFO, "Done scanning resource packages.");
 
-    filteredHashListThread.get();
-    auto navpThread = std::async(threadLimit > 1 ? std::launch::async : std::launch::deferred, []() {
-        const auto navpFilesInRpkgsRustStringList =
-            get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "NAVP", Logger::rustLogCallback);
-        std::lock_guard lock(Navp::navpHashIoiStringMapMutex);
-        std::set<std::string> navpFilesInRpkgs;
+        filteredHashListThread.get();
+        auto navpThread = std::async(threadLimit > 1 ? std::launch::async : std::launch::deferred, []() {
+            const auto navpFilesInRpkgsRustStringList =
+                get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "NAVP", Logger::rustLogCallback);
+            std::lock_guard lock(Navp::navpHashIoiStringMapMutex);
+            std::set<std::string> navpFilesInRpkgs;
 
-        for (int i = 0; i < navpFilesInRpkgsRustStringList->length; i++) {
-            navpFilesInRpkgs.insert(std::string(get_string_from_list(navpFilesInRpkgsRustStringList, i)));
-        }
-        // Insert Navp files from RPKG into map
-        for (const auto& navpHash : navpFilesInRpkgs) {
-            if (!Navp::navpHashIoiStringMap.contains(navpHash)) {
-                Navp::navpHashIoiStringMap[navpHash] = navpHash;
+            for (int i = 0; i < navpFilesInRpkgsRustStringList->length; i++) {
+                navpFilesInRpkgs.insert(std::string(get_string_from_list(navpFilesInRpkgsRustStringList, i)));
             }
-        }
-        std::set<std::string> toErase;
-        // Remove Navp files not in RPKG from map
-        for (const auto& navpHash : Navp::navpHashIoiStringMap | std::views::keys) {
-            if (!navpFilesInRpkgs.contains(navpHash)) {
-                toErase.insert(navpHash);
+            // Insert Navp files from RPKG into map
+            for (const auto& navpHash : navpFilesInRpkgs) {
+                if (!Navp::navpHashIoiStringMap.contains(navpHash)) {
+                    Navp::navpHashIoiStringMap[navpHash] = navpHash;
+                }
             }
-        }
-        for (const auto& navpHash : toErase) {
-            Navp::navpHashIoiStringMap.erase(navpHash);
-        }
-    });
+            std::set<std::string> toErase;
+            // Remove Navp files not in RPKG from map
+            for (const auto& navpHash : Navp::navpHashIoiStringMap | std::views::keys) {
+                if (!navpFilesInRpkgs.contains(navpHash)) {
+                    toErase.insert(navpHash);
+                }
+            }
+            for (const auto& navpHash : toErase) {
+                Navp::navpHashIoiStringMap.erase(navpHash);
+            }
+        });
 
-    auto airgThread = std::async(std::launch::deferred, []() {
-        const auto airgFilesInRpkgsRustStringList =
-            get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "AIRG", Logger::rustLogCallback);
-        std::lock_guard lock(Airg::airgHashIoiStringMapMutex);
-        std::set<std::string> airgFilesInRpkgs;
+        auto airgThread = std::async(std::launch::deferred, []() {
+            const auto airgFilesInRpkgsRustStringList =
+                get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "AIRG", Logger::rustLogCallback);
+            std::lock_guard lock(Airg::airgHashIoiStringMapMutex);
+            std::set<std::string> airgFilesInRpkgs;
 
-        for (int i = 0; i < airgFilesInRpkgsRustStringList->length; i++) {
-            airgFilesInRpkgs.insert(std::string(get_string_from_list(airgFilesInRpkgsRustStringList, i)));
-        }
-        // Insert Airg files from RPKG into map
-        for (const auto& airgHash : airgFilesInRpkgs) {
-            if (!Airg::airgHashIoiStringMap.contains(airgHash)) {
-                Airg::airgHashIoiStringMap[airgHash] = airgHash;
+            for (int i = 0; i < airgFilesInRpkgsRustStringList->length; i++) {
+                airgFilesInRpkgs.insert(std::string(get_string_from_list(airgFilesInRpkgsRustStringList, i)));
             }
-        }
-        std::set<std::string> toErase;
-        // Remove Airg files not in RPKG from map
-        for (const auto& airgHash : Airg::airgHashIoiStringMap | std::views::keys) {
-            if (!airgFilesInRpkgs.contains(airgHash)) {
-                toErase.insert(airgHash);
+            // Insert Airg files from RPKG into map
+            for (const auto& airgHash : airgFilesInRpkgs) {
+                if (!Airg::airgHashIoiStringMap.contains(airgHash)) {
+                    Airg::airgHashIoiStringMap[airgHash] = airgHash;
+                }
             }
-        }
-        for (const auto& airgHash : toErase) {
-            Airg::airgHashIoiStringMap.erase(airgHash);
-        }
-    });
+            std::set<std::string> toErase;
+            // Remove Airg files not in RPKG from map
+            for (const auto& airgHash : Airg::airgHashIoiStringMap | std::views::keys) {
+                if (!airgFilesInRpkgs.contains(airgHash)) {
+                    toErase.insert(airgHash);
+                }
+            }
+            for (const auto& airgHash : toErase) {
+                Airg::airgHashIoiStringMap.erase(airgHash);
+            }
+        });
 
-    auto crmdThread = std::async(std::launch::deferred, []() {
-        const auto crmdFilesInRpkgsRustStringList =
-            get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "CRMD", Logger::rustLogCallback);
-        std::lock_guard lock(Crmd::crmdHashIoiStringMapMutex);
-        std::set<std::string> crmdFilesInRpkgs;
+        auto crmdThread = std::async(std::launch::deferred, []() {
+            const auto crmdFilesInRpkgsRustStringList =
+                get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "CRMD", Logger::rustLogCallback);
+            std::lock_guard lock(Crmd::crmdHashIoiStringMapMutex);
+            std::set<std::string> crmdFilesInRpkgs;
 
-        for (int i = 0; i < crmdFilesInRpkgsRustStringList->length; i++) {
-            crmdFilesInRpkgs.insert(std::string(get_string_from_list(crmdFilesInRpkgsRustStringList, i)));
-        }
-        // Insert Crmd files from RPKG into map
-        for (const auto& crmdHash : crmdFilesInRpkgs) {
-            if (!Crmd::crmdHashIoiStringMap.contains(crmdHash)) {
-                Crmd::crmdHashIoiStringMap[crmdHash] = crmdHash;
+            for (int i = 0; i < crmdFilesInRpkgsRustStringList->length; i++) {
+                crmdFilesInRpkgs.insert(std::string(get_string_from_list(crmdFilesInRpkgsRustStringList, i)));
             }
-        }
-        std::set<std::string> toErase;
-        // Remove Crmd files not in RPKG from map
-        for (const auto& crmdHash : Crmd::crmdHashIoiStringMap | std::views::keys) {
-            if (!crmdFilesInRpkgs.contains(crmdHash)) {
-                toErase.insert(crmdHash);
+            // Insert Crmd files from RPKG into map
+            for (const auto& crmdHash : crmdFilesInRpkgs) {
+                if (!Crmd::crmdHashIoiStringMap.contains(crmdHash)) {
+                    Crmd::crmdHashIoiStringMap[crmdHash] = crmdHash;
+                }
             }
-        }
-        for (const auto& crmdHash : toErase) {
-            Crmd::crmdHashIoiStringMap.erase(crmdHash);
-        }
-    });
-    auto gfxfThread = std::async(std::launch::deferred, []() {
-        RustStringList* gfxfFilesInRpkgsRustStringList =
-            get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "GFXF", Logger::rustLogCallback);
-        if (gfxfFilesInRpkgsRustStringList == nullptr) {
-            Logger::log(NK_ERROR, "Failed to list GFXF resources in RPKG files.");
-            return;
-        }
-        std::set<std::string> gfxfFilesInRpkgs;
-        for (uintptr_t i = 0; i < gfxfFilesInRpkgsRustStringList->length; ++i) {
-            if (const char* hash = get_string_from_list(gfxfFilesInRpkgsRustStringList, i); hash != nullptr) {
-                gfxfFilesInRpkgs.insert(hash);
+            std::set<std::string> toErase;
+            // Remove Crmd files not in RPKG from map
+            for (const auto& crmdHash : Crmd::crmdHashIoiStringMap | std::views::keys) {
+                if (!crmdFilesInRpkgs.contains(crmdHash)) {
+                    toErase.insert(crmdHash);
+                }
             }
-        }
-        free_rust_string_list(gfxfFilesInRpkgsRustStringList);
-        std::lock_guard lock(Gfxf::gfxfHashIoiStringMapMutex);
-        for (const auto& gfxfHash : gfxfFilesInRpkgs) {
-            if (!Gfxf::gfxfHashIoiStringMap.contains(gfxfHash)) {
-                Gfxf::gfxfHashIoiStringMap[gfxfHash] = gfxfHash;
+            for (const auto& crmdHash : toErase) {
+                Crmd::crmdHashIoiStringMap.erase(crmdHash);
             }
-        }
-        std::set<std::string> toErase;
-        for (const auto& gfxfHash : Gfxf::gfxfHashIoiStringMap | std::views::keys) {
-            if (!gfxfFilesInRpkgs.contains(gfxfHash)) {
-                toErase.insert(gfxfHash);
+        });
+        auto gfxfThread = std::async(std::launch::deferred, []() {
+            RustStringList* gfxfFilesInRpkgsRustStringList =
+                get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "GFXF", Logger::rustLogCallback);
+            if (gfxfFilesInRpkgsRustStringList == nullptr) {
+                Logger::log(NK_ERROR, "Failed to list GFXF resources in RPKG files.");
+                return;
             }
-        }
-        for (const auto& gfxfHash : toErase) {
-            Gfxf::gfxfHashIoiStringMap.erase(gfxfHash);
-        }
-    });
+            std::set<std::string> gfxfFilesInRpkgs;
+            for (uintptr_t i = 0; i < gfxfFilesInRpkgsRustStringList->length; ++i) {
+                if (const char* hash = get_string_from_list(gfxfFilesInRpkgsRustStringList, i); hash != nullptr) {
+                    gfxfFilesInRpkgs.insert(hash);
+                }
+            }
+            free_rust_string_list(gfxfFilesInRpkgsRustStringList);
+            std::lock_guard lock(Gfxf::gfxfHashIoiStringMapMutex);
+            for (const auto& gfxfHash : gfxfFilesInRpkgs) {
+                if (!Gfxf::gfxfHashIoiStringMap.contains(gfxfHash)) {
+                    Gfxf::gfxfHashIoiStringMap[gfxfHash] = gfxfHash;
+                }
+            }
+            std::set<std::string> toErase;
+            for (const auto& gfxfHash : Gfxf::gfxfHashIoiStringMap | std::views::keys) {
+                if (!gfxfFilesInRpkgs.contains(gfxfHash)) {
+                    toErase.insert(gfxfHash);
+                }
+            }
+            for (const auto& gfxfHash : toErase) {
+                Gfxf::gfxfHashIoiStringMap.erase(gfxfHash);
+            }
+        });
 
-    auto scdaThread = std::async(std::launch::deferred, []() {
-        std::set<std::string> hashes = resourceHashesInRpkgs("SCDA");
-        std::lock_guard lock(Scda::rpkgHashesMutex);
-        Scda::rpkgHashes = std::move(hashes);
-    });
+        auto scdaThread = std::async(std::launch::deferred, []() {
+            std::set<std::string> hashes = resourceHashesInRpkgs("SCDA");
+            std::lock_guard lock(Scda::rpkgHashesMutex);
+            Scda::rpkgHashes = std::move(hashes);
+        });
 
-    auto voxlThread = std::async(std::launch::deferred, []() {
-        RustStringList* voxlFilesInRpkgsRustStringList =
-            get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "VOXL", Logger::rustLogCallback);
-        if (voxlFilesInRpkgsRustStringList == nullptr) {
-            Logger::log(NK_ERROR, "Failed to list VOXL resources in RPKG files.");
-            return;
-        }
-        std::set<std::string> voxlFilesInRpkgs;
-        for (uintptr_t i = 0; i < voxlFilesInRpkgsRustStringList->length; ++i) {
-            if (const char* hash = get_string_from_list(voxlFilesInRpkgsRustStringList, i); hash != nullptr) {
-                voxlFilesInRpkgs.insert(hash);
+        auto voxlThread = std::async(std::launch::deferred, []() {
+            RustStringList* voxlFilesInRpkgsRustStringList =
+                get_all_resources_hashes_by_type_from_rpkg_files(partitionManager, "VOXL", Logger::rustLogCallback);
+            if (voxlFilesInRpkgsRustStringList == nullptr) {
+                Logger::log(NK_ERROR, "Failed to list VOXL resources in RPKG files.");
+                return;
             }
-        }
-        free_rust_string_list(voxlFilesInRpkgsRustStringList);
-        std::lock_guard lock(Voxl::voxlHashIoiStringMapMutex);
-        for (const auto& voxlHash : voxlFilesInRpkgs) {
-            if (!Voxl::voxlHashIoiStringMap.contains(voxlHash)) {
-                Voxl::voxlHashIoiStringMap[voxlHash] = voxlHash;
+            std::set<std::string> voxlFilesInRpkgs;
+            for (uintptr_t i = 0; i < voxlFilesInRpkgsRustStringList->length; ++i) {
+                if (const char* hash = get_string_from_list(voxlFilesInRpkgsRustStringList, i); hash != nullptr) {
+                    voxlFilesInRpkgs.insert(hash);
+                }
             }
-        }
-        std::erase_if(Voxl::voxlHashIoiStringMap,
-            [&voxlFilesInRpkgs](const auto& entry) { return !voxlFilesInRpkgs.contains(entry.first); });
-    });
+            free_rust_string_list(voxlFilesInRpkgsRustStringList);
+            std::lock_guard lock(Voxl::voxlHashIoiStringMapMutex);
+            for (const auto& voxlHash : voxlFilesInRpkgs) {
+                if (!Voxl::voxlHashIoiStringMap.contains(voxlHash)) {
+                    Voxl::voxlHashIoiStringMap[voxlHash] = voxlHash;
+                }
+            }
+            std::erase_if(Voxl::voxlHashIoiStringMap,
+                [&voxlFilesInRpkgs](const auto& entry) { return !voxlFilesInRpkgs.contains(entry.first); });
+        });
 
-    // Disabling for now since it's not actually used yet
-    // std::jthread hashListThread([]() {
-    //     Logger::log(NK_INFO, "Getting full hash list.");
-    //     getHashList();
-    // });
+        // Disabling for now since it's not actually used yet
+        // std::jthread hashListThread([]() {
+        //     Logger::log(NK_INFO, "Getting full hash list.");
+        //     getHashList();
+        // });
 
-    airgThread.get();
-    crmdThread.get();
-    gfxfThread.get();
-    voxlThread.get();
-    scdaThread.get();
-    navpThread.get();
-    // hashListThread.join();
+        airgThread.get();
+        crmdThread.get();
+        gfxfThread.get();
+        voxlThread.get();
+        scdaThread.get();
+        navpThread.get();
+        // hashListThread.join();
 
-    // Logger::log(NK_INFO, "Loading hash list into memory.");
-    // RustStringList* hashListRustStringList = hash_list_get_all_hashes(hashList);
-    // Logger::log(NK_INFO, "Total hash list entries: %d, adding entries...", hashListRustStringList->length);
-    //
-    // const int numThreads = std::thread::hardware_concurrency();
-    // const int entriesPerThread = (hashListRustStringList->length + numThreads - 1) / numThreads;
-    // std::vector<std::jthread> workers;
-    //
-    // for (int t = 0; t < numThreads; ++t) {
-    //     workers.emplace_back([t, entriesPerThread, hashListRustStringList]() {
-    //         const int start = t * entriesPerThread;
-    //         const int end = std::min(start + entriesPerThread, static_cast<int>(hashListRustStringList->length));
-    //         for (int i = start; i < end; i++) {
-    //             std::string hash = hashListRustStringList->entries[i];
-    //             const char* pathCStr = hash_list_get_path_by_hash(hashList, hash.c_str());
-    //             std::string path = pathCStr ? pathCStr : "";
-    //             const char* hintCStr = hash_list_get_hint_by_hash(hashList, hash.c_str());
-    //             std::string ioiString = hintCStr ? hintCStr : "";
-    //             auto typeInt = hash_list_get_resource_type_by_hash(hashList, hash.c_str());
-    //             char typeChars[4];
-    //             std::memcpy(typeChars, &typeInt, sizeof(typeInt));
-    //             std::string type(typeChars, sizeof(typeChars));
-    //
-    //             std::lock_guard lock(hashMapsMutex);
-    //             hashToHashListEntryMap.insert({hash, {hash, ioiString, type}});
-    //             ioiStringToHashListEntryMap.insert({ioiString, {hash, ioiString, type}});
-    //         }
-    //     });
-    // }
-    // workers.clear();
-    // Logger::log(NK_INFO, "Done getting full hash list.");
-    Menu::updateMenuState();
-    Logger::log(NK_INFO, "Done initializing.");
-}
-CPPTRACE_CATCH(const std::exception& e) {
-    ErrorHandler::openErrorDialog(
-        "Could not update NavKit settings. Ensure the Hitman Directory setting points to a valid Hitman World of "
-        "Assassination installation directory.\n\nError message: " +
-        std::string(e.what()) + "\n\nStack Trace:\n" + cpptrace::from_current_exception().to_string());
-}
-catch (...) {
-    ErrorHandler::openErrorDialog(
-        "Could not update NavKit settings. Ensure the Hitman Directory setting points to a valid Hitman World of "
-        "Assassination installation directory.\n\nStack Trace: \n" +
-        cpptrace::from_current_exception().to_string());
-}
-extractionDataInitInProgress = false;
+        // Logger::log(NK_INFO, "Loading hash list into memory.");
+        // RustStringList* hashListRustStringList = hash_list_get_all_hashes(hashList);
+        // Logger::log(NK_INFO, "Total hash list entries: %d, adding entries...", hashListRustStringList->length);
+        //
+        // const int numThreads = std::thread::hardware_concurrency();
+        // const int entriesPerThread = (hashListRustStringList->length + numThreads - 1) / numThreads;
+        // std::vector<std::jthread> workers;
+        //
+        // for (int t = 0; t < numThreads; ++t) {
+        //     workers.emplace_back([t, entriesPerThread, hashListRustStringList]() {
+        //         const int start = t * entriesPerThread;
+        //         const int end = std::min(start + entriesPerThread, static_cast<int>(hashListRustStringList->length));
+        //         for (int i = start; i < end; i++) {
+        //             std::string hash = hashListRustStringList->entries[i];
+        //             const char* pathCStr = hash_list_get_path_by_hash(hashList, hash.c_str());
+        //             std::string path = pathCStr ? pathCStr : "";
+        //             const char* hintCStr = hash_list_get_hint_by_hash(hashList, hash.c_str());
+        //             std::string ioiString = hintCStr ? hintCStr : "";
+        //             auto typeInt = hash_list_get_resource_type_by_hash(hashList, hash.c_str());
+        //             char typeChars[4];
+        //             std::memcpy(typeChars, &typeInt, sizeof(typeInt));
+        //             std::string type(typeChars, sizeof(typeChars));
+        //
+        //             std::lock_guard lock(hashMapsMutex);
+        //             hashToHashListEntryMap.insert({hash, {hash, ioiString, type}});
+        //             ioiStringToHashListEntryMap.insert({ioiString, {hash, ioiString, type}});
+        //         }
+        //     });
+        // }
+        // workers.clear();
+        // Logger::log(NK_INFO, "Done getting full hash list.");
+        Menu::updateMenuState();
+        Logger::log(NK_INFO, "Done initializing.");
+    }
+    CPPTRACE_CATCH(const std::exception& e) {
+        ErrorHandler::openErrorDialog(
+            "Could not update NavKit settings. Ensure the Hitman Directory setting points to a valid Hitman World of "
+            "Assassination installation directory.\n\nError message: " +
+            std::string(e.what()) + "\n\nStack Trace:\n" + cpptrace::from_current_exception().to_string());
+    }
+    catch (...) {
+        ErrorHandler::openErrorDialog(
+            "Could not update NavKit settings. Ensure the Hitman Directory setting points to a valid Hitman World of "
+            "Assassination installation directory.\n\nStack Trace: \n" +
+            cpptrace::from_current_exception().to_string());
+    }
+    extractionDataInitInProgress = false;
 }
 /**
 

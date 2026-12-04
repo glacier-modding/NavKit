@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -29,7 +31,9 @@ public:
     }
 
     struct Built {
-        std::string path; // the SCDA's IOI path, which the box's m_ScatterData must be set to
+        // The SCDA's IOI path, which the box's m_ScatterData must be set to; empty for a converted container of the
+        // game's, which keeps its own.
+        std::string path;
         std::string hash;
         std::string name; // of the box
         std::filesystem::path file;
@@ -44,10 +48,21 @@ public:
         std::vector<std::string> warnings;
     };
 
+    /// The game's SCDAs, by hash.
+    using OfficialScdas = std::map<std::string, std::vector<ScatterData::Kind>>;
+
     /// Builds the scatter boxes' SCDAs, with their .meta.json files for Simple Mod Framework, in @p directory.
-    /// @p triangles are in game coordinates. Throws when a file can't be written.
+    /// @p triangles are in game coordinates. A converted container of the game's only gets plants where its official
+    /// SCDA in @p officials has them, and is left out when that is missing. Throws when a file can't be written.
     [[nodiscard]] Result build(const std::vector<Json::Scatter>& scatters,
-        const std::vector<std::array<glm::vec3, 3>>& triangles, const std::filesystem::path& directory) const;
+        const std::vector<std::array<glm::vec3, 3>>& triangles, const std::filesystem::path& directory,
+        const OfficialScdas& officials = {}) const;
+
+    /// Reads the official SCDAs of the converted containers among @p scatters: @p extract gives the file of a hash,
+    /// and throws when it can't. Those that can't be read are left out, with a warning each in @p warnings.
+    static OfficialScdas readOfficialScdas(const std::vector<Json::Scatter>& scatters,
+        const std::function<std::filesystem::path(const std::string& hash)>& extract,
+        std::vector<std::string>& warnings);
 
     /// The triangles of a GLB in game coordinates, without those of water when it is skipped.
     [[nodiscard]] std::vector<std::array<glm::vec3, 3>> groundTriangles(const rcMeshLoaderGlb& mesh) const;
@@ -81,6 +96,10 @@ public:
 
     /// Shows @p kinds in the box of @p scatter, in place of any SCDA shown in that box before.
     void show(const Json::Scatter& scatter, const std::vector<ScatterData::Kind>& kinds, const std::string& name);
+
+    /// What tells a scatter box apart from the others, so that each box shows one SCDA: its entity and the instance it
+    /// is in, as the game's containers of a scene are all in the same instance.
+    [[nodiscard]] static std::string boxKey(const Json::Scatter& scatter);
 
     /// Loads SCDA files and shows them in their scatter boxes. When a file matches no scatter, asks which box to show
     /// it in if @p askForBox, and otherwise skips it.
@@ -130,14 +149,14 @@ public:
     float maximumSlope = DEFAULT_MAXIMUM_SLOPE;
     bool skipWater = true;
     std::atomic_bool building = false;
-    /// The scatter boxes that are not built, by their SCDA's path.
+    /// The scatter boxes that are not built, by the hash of the SCDA NavKit builds for them.
     std::set<std::string> disabled;
 
 private:
     Scda() = default;
 
     struct Loaded {
-        std::string boxKey; // the box's SCDA path, which identifies it
+        std::string boxKey; // boxKey() of the box it is shown in
         std::string name;
         size_t instanceCount = 0;
         std::vector<CoreProfileVertex> lines;

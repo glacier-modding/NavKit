@@ -131,8 +131,18 @@ jobs:
               "",
               f"Full Changelog: https://github.com/glacier-modding/NavKit/compare/{previous_tag}...{tag}",
               "",
-              "_Note: As of the time of this release you will need to use at least this version of the ZHMModSDK:_",
-              "https://github.com/dbierek/ZHMModSDK/actions/runs/46785024050",
+              "_Note: Scene extraction needs at least the latest ZHMModSDK release:_",
+              "https://github.com/OrfeasZ/ZHMModSDK/releases/latest",
+              "",
+          ])
+
+          sdk_mod_pin = re.search(r'set\(NAVKIT_SDK_MOD_VERSION\s+"([^"]+)"\)', cmake)
+          if not sdk_mod_pin:
+              raise SystemExit("Could not find the NavKitSDKMod version in CMakeLists.txt.")
+          sdk_mod_version = sdk_mod_pin.group(1)
+          notes.extend([
+              f"_Note: This release needs NavKitSDKMod {sdk_mod_version} in the game's ZHMModSDK mods folder:_",
+              f"https://github.com/glacier-modding/NavKitSDKMod/releases/tag/{sdk_mod_version}",
               "",
           ])
 
@@ -332,7 +342,7 @@ jobs:
           sudo apt-get install -y libgl-dev libglu1-mesa-dev libegl-dev libxi-dev libxrandr-dev \
             libxcursor-dev libxinerama-dev libxxf86vm-dev libxss-dev libxmu-dev libxtst-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols autoconf autoconf-archive automake libtool libltdl-dev bison flex nasm python3-jinja2 python3-setuptools python3-venv \
-            file
+            file xvfb xauth
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -358,7 +368,7 @@ jobs:
         run: |
           cmake --preset linux-release -D BUILD_TESTING=ON
           cmake --build --preset linux-release --parallel 4
-          ctest --test-dir build/linux-release --output-on-failure
+          xvfb-run -a ctest --test-dir build/linux-release --output-on-failure
 
       - name: Save vcpkg cache
         uses: actions/cache/save@v4
@@ -575,7 +585,7 @@ jobs:
           sudo apt-get install -y libgl-dev libglu1-mesa-dev libegl-dev libxi-dev libxrandr-dev \
             libxcursor-dev libxinerama-dev libxxf86vm-dev libxss-dev libxmu-dev libxtst-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols autoconf autoconf-archive automake libtool libltdl-dev bison flex nasm python3-jinja2 python3-setuptools python3-venv \
-            file
+            file xvfb xauth
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -602,7 +612,7 @@ jobs:
         run: |
           cmake --preset linux-release -D BUILD_TESTING=ON
           cmake --build --preset linux-release --parallel 4
-          ctest --test-dir build/linux-release --output-on-failure
+          xvfb-run -a ctest --test-dir build/linux-release --output-on-failure
 
       - name: Install linuxdeploy
         run: |

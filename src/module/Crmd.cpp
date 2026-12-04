@@ -326,6 +326,7 @@ namespace {
                 }
             });
         }
+        // Two segments: the relocations and an empty type ID list.
         std::vector<uint8_t> file = writer.finish(0x80, 2);
         Bin1::appendEmptyTypeSegment(file);
         return file;
@@ -1059,8 +1060,11 @@ void Crmd::updateCrmdSettingsDialogList() {
     if (visibleList->GetStrings() != labels) {
         visibleList->Set(labels);
     }
+    // This runs with every menu update: a crowd map is only checked or unchecked when it changed, as each redraws it.
     for (size_t index = 0; index < visibility.size() && index < labels.size(); ++index) {
-        visibleList->Check(static_cast<unsigned int>(index), visibility[index]);
+        if (const auto item = static_cast<unsigned int>(index); visibleList->IsChecked(item) != visibility[index]) {
+            visibleList->Check(item, visibility[index]);
+        }
     }
 }
 

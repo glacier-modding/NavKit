@@ -530,6 +530,7 @@ void ReasoningGrid::writeAirg(const std::filesystem::path& path) const {
     while (!m_alignedBin1 && writer.data.size() % 4 != 0) {
         writer.data.push_back(0);
     }
+    // The relocations, and for an aligned AIRG a type ID list as well.
     std::vector<uint8_t> file = writer.finish(m_alignedBin1 ? 0x10 : 0x04, m_alignedBin1 ? 2 : 1);
     if (!m_bin1Extensions.empty()) {
         file.insert(file.end(), m_bin1Extensions.begin(), m_bin1Extensions.end());

@@ -135,9 +135,12 @@ namespace Bin1 {
             return begin;
         }
 
-        std::vector<uint8_t> finish(const uint8_t alignment, const uint8_t version) {
+        // Writes the header, the data and the relocation segment. The header is "BIN1", a zero byte, the data's
+        // alignment, the number of segments after the data, a zero byte, the data size (big endian) and four zero
+        // bytes. @p segmentCount counts the relocation segment and any segments the caller appends after it.
+        std::vector<uint8_t> finish(const uint8_t alignment, const uint8_t segmentCount) {
             const uint32_t dataSize = checkedUint32(data.size());
-            std::vector<uint8_t> file = {'B', 'I', 'N', '1', 0, alignment, version, 0,
+            std::vector<uint8_t> file = {'B', 'I', 'N', '1', 0, alignment, segmentCount, 0,
                 static_cast<uint8_t>(dataSize >> 24), static_cast<uint8_t>(dataSize >> 16),
                 static_cast<uint8_t>(dataSize >> 8), static_cast<uint8_t>(dataSize), 0, 0, 0, 0};
             file.insert(file.end(), data.begin(), data.end());

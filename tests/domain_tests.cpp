@@ -10,6 +10,7 @@
 #include "../include/NavKit/module/Voxl.h"
 #include "../include/NavKit/module/Airg.h"
 #include "../include/NavKit/module/Crmd.h"
+#include "../include/NavKit/module/GameConnection.h"
 #include "../include/NavKit/module/Grid.h"
 #include "../include/NavKit/module/Gfxf.h"
 #include "../include/NavKit/module/Menu.h"
@@ -531,7 +532,7 @@ namespace {
                 R"({"id":"19ff0b745b2d8b47","name":"_Scene_Mission_Polarbear_Module_005_SLICE_00",)"
                 R"("m_sClassName":{"type":"ZString",)"
                 R"("value":"_Scene_Mission_Polarbear_Module_005.SLICE_00"}})",
-            "UI controls should be saved in the format the Editor exports");
+            "UI controls should be saved in the format NavKitSDKMod exports");
 
         check(load("") == 0 && scene.uiControls.empty(), "scenes without UI controls should load and clear them");
         scene.uiControls = originalControls;
@@ -579,6 +580,13 @@ namespace {
                 scene.scatters[0].materials[0].primitives[0].prim == "00AA" &&
                 scene.scatters[0].materials[0].primitives[0].randomRotation.z == 120,
             "a saved scatter should load back");
+        check(!scene.scatters[0].convertedFromScda && written.str().find("convertedFromScda") == std::string::npos,
+            "a scatter of the game's is not converted until the scene is extracted");
+        scene.scatters[0].convertedFromScda = true;
+        written.str("");
+        scene.scatters[0].writeJson(written);
+        check(load(R"(,"scatters":[)" + written.str() + "]") == 0 && scene.scatters[0].convertedFromScda,
+            "a converted scatter should load back converted");
 
         check(load("") == 0 && scene.scatters.empty(), "scenes without scatters should load and clear them");
 
@@ -792,9 +800,17 @@ namespace {
         scda.maximumSlope = Scda::DEFAULT_MAXIMUM_SLOPE;
         scda.saveSettings();
 
-        scda.disabled.insert(path);
+        scda.disabled.insert(hash);
         check(scda.build({box}, triangles, directory).built.empty(), "boxes can be left out");
         scda.disabled.clear();
+
+        // As the game's templated scatter materials were extracted before NavKitSDKMod looked inside them.
+        Json::Scatter meshless = box;
+        meshless.materials[0].primitives.clear();
+        result = scda.build({meshless}, triangles, directory);
+        check(result.built.empty() && result.warnings.size() == 1 &&
+                result.warnings[0].find("no meshes") != std::string::npos,
+            "a box whose materials have no meshes should say so, not that it has no ground");
 
         Scene& scene = Scene::getInstance();
         const std::vector<Json::Scatter> originalScatters = scene.scatters;
@@ -804,6 +820,175 @@ namespace {
         check(scene.scatters[0].scatterData.empty() && scene.scatters[1].scatterData == hash,
             "built SCDAs should be used for the scene's boxes");
         scene.scatters = originalScatters;
+        std::filesystem::remove_all(directory);
+
+        // As Hawke's Bay's containers, which are all in the scene's own instance.
+        Json::Scatter east = official;
+        east.id = "13986857d3ef3aae";
+        east.instanceId = "00cbb0ededadbdf7";
+        Json::Scatter northEast = east;
+        northEast.id = "e3ea03f08d64efca";
+        check(Scda::boxKey(east) != Scda::boxKey(northEast) && Scda::boxKey(east) == Scda::boxKey(Json::Scatter(east)),
+            "boxes in the same instance should each show their own SCDA");
+        Json::Scatter otherMeadow = box;
+        otherMeadow.instanceId = "00bb";
+        check(Scda::boxKey(box) != Scda::boxKey(otherMeadow),
+            "two instances of NavKit's scatter box template should each show their own SCDA");
+    }
+
+    void testConvertGameScatters() {
+        Json::ScatterPrimitive grass;
+        grass.prim = "00AA";
+        Json::ScatterMaterial material;
+        material.density = 2;
+        material.primitives = {grass};
+        Json::Scatter official;
+        official.id = "00bb";
+        official.name = "ScatterContainer_Island";
+        official.instanceId = "00cc";
+        official.instanceName = "Scene";
+        official.halfSize = {4, 4, 10};
+        official.scatterData = "0047244ca1174ed4";
+        official.materials = {material};
+        Json::Scatter withoutMaterials = official;
+        withoutMaterials.name = "ScatterContainer_Old";
+        withoutMaterials.materials.clear();
+        Json::Scatter withoutScda = official;
+        withoutScda.name = "ScatterContainer_Empty";
+        withoutScda.scatterData.clear();
+        Json::Scatter box = official;
+        box.name = "NavKitScatterContainer";
+        box.instanceName = "Meadow";
+        box.scatterData = ScatterData::pathHash(ScatterData::scatterDataPath(box));
+
+        check(!ScatterData::isBuiltByNavKit(official), "the game's containers are not built before they are converted");
+        std::vector<Json::Scatter> scatters = {official, withoutMaterials, withoutScda, box};
+        const ScatterData::Conversion conversion = ScatterData::convertGameScatters(scatters);
+        check(conversion.converted == std::vector<std::string>{"ScatterContainer_Island"} &&
+                conversion.withoutMaterials == std::vector<std::string>{"ScatterContainer_Old"},
+            "only the game's containers with an SCDA and materials are converted");
+        check(scatters[0].convertedFromScda && !scatters[1].convertedFromScda && !scatters[2].convertedFromScda &&
+                !scatters[3].convertedFromScda,
+            "the converted container should be marked");
+        check(ScatterData::isBuiltByNavKit(scatters[0]) && ScatterData::isBuiltByNavKit(scatters[3]),
+            "a converted container is built like a NavKit scatter box");
+        check(ScatterData::builtHash(scatters[0]) == "0047244CA1174ED4" && ScatterData::builtPath(scatters[0]).empty(),
+            "a converted container's SCDA keeps the game's hash");
+        check(ScatterData::builtHash(scatters[3]) == box.scatterData &&
+                ScatterData::builtPath(scatters[3]) == ScatterData::scatterDataPath(box),
+            "a NavKit scatter box's SCDA keeps NavKit's path");
+        check(ScatterData::convertGameScatters(scatters).converted.empty(), "converting twice changes nothing");
+
+        const std::vector<std::array<glm::vec3, 3>> triangles = {
+            {glm::vec3(-5, -5, 0), glm::vec3(5, -5, 0), glm::vec3(5, 5, 0)},
+            {glm::vec3(-5, -5, 0), glm::vec3(5, 5, 0), glm::vec3(-5, 5, 0)}};
+        const std::filesystem::path directory = std::filesystem::temp_directory_path() / "navkit-scda-convert-test";
+        std::filesystem::remove_all(directory);
+        const Scda::Result unread = Scda::getInstance().build({scatters[0]}, triangles, directory);
+        check(unread.built.empty() && unread.warnings.size() == 1 &&
+                unread.warnings[0].find("keeps the official SCDA") != std::string::npos,
+            "a converted container whose official SCDA can't be read keeps it");
+
+        // The official SCDA has plants only in the box's quarter of lowest x and y. The material's grid has cells of
+        // 1 m, 8 by 8 of them over the box.
+        ScatterData::Kind officialKind;
+        for (int row = 0; row < 4; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                officialKind.instances.push_back({glm::vec3((column + 0.5f) / 8, (row + 0.5f) / 8, 0.5f)});
+            }
+        }
+        const std::vector<ScatterData::Kind> officialKinds = {officialKind};
+        const std::vector<ScatterData::Kind> everywhere = ScatterData::scatter(scatters[0], triangles);
+        const std::vector<ScatterData::Kind> matched =
+            ScatterData::scatter(scatters[0], triangles, 60.0f, &officialKinds);
+        check(everywhere.size() == 1 && everywhere[0].instances.size() == 64, "the whole box gets plants");
+        check(matched.size() == 1 && matched[0].instances.size() == 16 &&
+                std::ranges::all_of(matched[0].instances,
+                    [](const ScatterData::Instance& instance) {
+                        return instance.position.x < 0.5f && instance.position.y < 0.5f;
+                    }),
+            "with the official SCDA, plants only go in the cells where it has them");
+        check(std::ranges::all_of(matched[0].instances,
+                  [&everywhere](const ScatterData::Instance& instance) {
+                      return std::ranges::any_of(
+                          everywhere[0].instances, [&instance](const ScatterData::Instance& one) {
+                              return one.position == instance.position && one.scale == instance.scale;
+                          });
+                  }),
+            "the cells that are kept get the same plants");
+
+        // A balcony 3 m above the ground over the whole box, as at Hawke's Bay's house.
+        std::vector<std::array<glm::vec3, 3>> withBalcony = triangles;
+        for (const auto& triangle : triangles) {
+            withBalcony.push_back(
+                {triangle[0] + glm::vec3(0, 0, 3), triangle[1] + glm::vec3(0, 0, 3), triangle[2] + glm::vec3(0, 0, 3)});
+        }
+        // Heights in the box: the ground (0 m) is 0.5 and the balcony (3 m) 0.65, as the box is 20 m high.
+        const auto allAt = [](const std::vector<ScatterData::Kind>& kinds, const float height) {
+            return !kinds.empty() && !kinds[0].instances.empty() &&
+                std::ranges::all_of(kinds[0].instances, [height](const ScatterData::Instance& instance) {
+                    return std::abs(instance.position.z - height) < 0.001f;
+                });
+        };
+        check(allAt(ScatterData::scatter(scatters[0], withBalcony), 0.65f),
+            "without an official SCDA, plants go on what lies on top");
+        check(allAt(ScatterData::scatter(scatters[0], withBalcony, 60.0f, &officialKinds), 0.5f),
+            "plants go on the ground under a balcony where the official SCDA has them there");
+        ScatterData::Kind onBalcony = officialKind;
+        for (ScatterData::Instance& instance : onBalcony.instances) {
+            instance.position.z = 0.65f;
+        }
+        const std::vector<ScatterData::Kind> balconyKinds = {onBalcony};
+        check(allAt(ScatterData::scatter(scatters[0], withBalcony, 60.0f, &balconyKinds), 0.65f),
+            "plants stay on a balcony where the official SCDA has them there");
+
+        std::vector<std::string> readWarnings;
+        const Scda::OfficialScdas officials = Scda::readOfficialScdas(
+            scatters,
+            [&directory](const std::string& hash) {
+                std::filesystem::create_directories(directory);
+                const std::filesystem::path file = directory / (hash + ".official");
+                const std::vector<uint8_t> bytes = ScatterData::encode({ScatterData::Kind{
+                    "00AA", false, 0, 0, 0, {ScatterData::Instance{glm::vec3(0.0625f, 0.0625f, 0.5f)}}}});
+                std::ofstream(file, std::ios::binary)
+                    .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                return file;
+            },
+            readWarnings);
+        check(readWarnings.empty() && officials.size() == 1 && officials.contains("0047244CA1174ED4") &&
+                officials.at("0047244CA1174ED4")[0].instances.size() == 1,
+            "only the converted containers' official SCDAs are read");
+        std::vector<std::string> failedWarnings;
+        check(Scda::readOfficialScdas(
+                  scatters, [](const std::string&) -> std::filesystem::path { throw std::runtime_error("no RPKG"); },
+                  failedWarnings)
+                    .empty() &&
+                failedWarnings.size() == 1 && failedWarnings[0].find("no RPKG") != std::string::npos,
+            "an official SCDA that can't be read is left out with a warning");
+
+        const Scda::Result result = Scda::getInstance().build({scatters[0]}, triangles, directory, officials);
+        check(result.built.size() == 1 && result.built[0].instanceCount == 1 &&
+                result.built[0].hash == "0047244CA1174ED4" && result.built[0].path.empty() &&
+                result.built[0].name == "ScatterContainer_Island" && !result.built[0].needsScatterData &&
+                result.warnings.empty(),
+            "a converted container's SCDA is built under its own hash, with nothing to set");
+        std::ifstream meta(directory / "0047244CA1174ED4.SCDA.meta.json");
+        const std::string metaText((std::istreambuf_iterator<char>(meta)), std::istreambuf_iterator<char>());
+        check(metaText.find(R"("hash_value":"0047244CA1174ED4","hash_path":"")") != std::string::npos,
+            "its meta should name the game's hash");
+        std::ifstream metadata(directory / "0047244CA1174ED4.SCDA.metadata.json");
+        const std::string metadataText((std::istreambuf_iterator<char>(metadata)), std::istreambuf_iterator<char>());
+        check(metadataText.starts_with(R"({"id":"0047244CA1174ED4")"), "its SMF v3 metadata should name the hash");
+        meta.close();
+        metadata.close();
+
+        // As Hawke's Bay's ScatterContainer_Beach_Dry_Cliff, whose official SCDA has no plants.
+        Scda::OfficialScdas emptyOfficials = officials;
+        emptyOfficials.at("0047244CA1174ED4")[0].instances.clear();
+        const Scda::Result empty = Scda::getInstance().build({scatters[0]}, triangles, directory, emptyOfficials);
+        check(empty.built.empty() && empty.warnings.size() == 1 &&
+                empty.warnings[0].find("no plants to place") != std::string::npos,
+            "a converted container whose official SCDA is empty keeps it, and says so instead of blaming the ground");
         std::filesystem::remove_all(directory);
     }
 
@@ -1000,6 +1185,16 @@ namespace {
         check(areas.size() == 5 && areas[0].m_edges[2]->m_pAdjArea == areas[4].m_area &&
                 areas[1].m_edges[0]->m_pAdjArea == areas[4].m_area,
             "the pads inside the box should be joined, not the closer edges that only touch its side");
+    }
+
+    void testNavKitSDKModWelcomeVersion() {
+        check(GameConnection::welcomeVersion(R"({"type":"welcome","version":"v1.0.0"})") == "v1.0.0",
+            "the welcome message's version was not read");
+        check(GameConnection::welcomeVersion(R"({"type":"welcome"})") == "",
+            "a welcome message without a version should give an empty version");
+        check(!GameConnection::welcomeVersion(R"({"type":"sceneLoading"})").has_value(),
+            "other messages are not welcome messages");
+        check(!GameConnection::welcomeVersion("Done sending entities.").has_value(), "text is not a welcome message");
     }
 
     void testUpdateVersionComparison() {
@@ -2831,6 +3026,27 @@ namespace {
         check(VoxelSpace::write(VoxelSpace::read(bytes)) == bytes, "a VOXL should write back byte for byte");
     }
 
+    void testVoxlGridComparison() {
+        VoxelSpace::Grid first(glm::uvec3(2, 2, 1));
+        VoxelSpace::Grid second(glm::uvec3(2, 2, 1));
+        first.setBlocked(0, 0, 0);
+        second.setBlocked(0, 0, 0);
+        second.setBlocked(1, 0, 0);
+        const VoxelSpace::GridComparison comparison = VoxelSpace::compare(first, second);
+        check(comparison.voxels == 4 && comparison.freeInBoth == 2 && comparison.freeOnlyInFirst == 1 &&
+                comparison.freeOnlyInSecond == 0,
+            "the comparison should count the voxels free in each grid");
+        checkNear(static_cast<float>(comparison.agreement()), 0.75f);
+        checkNear(static_cast<float>(comparison.freeOverlap()), 2.0f / 3.0f);
+        bool rejected = false;
+        try {
+            static_cast<void>(VoxelSpace::compare(first, VoxelSpace::Grid(glm::uvec3(1, 1, 1))));
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        check(rejected, "grids of different sizes should not be compared");
+    }
+
     void testVoxlEmptyAndFullGrids() {
         const VoxelSpace::Grid open(glm::uvec3(8, 8, 8));
         const VoxelSpace::Data openData = VoxelSpace::build(open);
@@ -2898,6 +3114,31 @@ namespace {
         const std::vector<std::array<glm::vec3, 3>> inside = VoxelSpace::trianglesInVoxels(triangles, placement);
         check(inside.size() == 1 && glm::length(inside[0][1] - glm::vec3(2, 0, 0)) < 1e-3f,
             "triangles should move into voxel coordinates, without those far from the box");
+    }
+
+    void testVoxlPath() {
+        const std::string path =
+            VoxelSpace::voxlPath("assembly:/_pro/scenes/missions/opulent/scene_greentini.entity", "Underground");
+        check(path == "[assembly:/_pro/scenes/missions/opulent/scene_greentini_underground.voxelspace].pc_voxl",
+            "a voxel space's VOXL should be named after the scene and the entity");
+        check(ScatterData::pathHash(path) == "00C30495ACD7992A", "it should be the hash of greentini's official VOXL");
+        check(VoxelSpace::voxlPath("[assembly:/_pro/scenes/missions/opulent/scene_greentini.entity].pc_entitytype",
+                  "Underground") == path,
+            "a bracketed scene path should give the same");
+        check(VoxelSpace::voxlPath("assembly:/_pro/scenes/missions/opulent/scene_greentini.entity", "").empty(),
+            "an entity with no name should have no path");
+        check(
+            VoxelSpace::voxlPath("assembly:/_pro/scenes/missions/opulent/scene_greentini.brick", "Underground").empty(),
+            "a scene that is not an .entity should have no path");
+        const std::string meta = VoxelSpace::metaJson(path, "00C30495ACD7992A", 100);
+        check(meta.find(R"("hash_value":"00C30495ACD7992A")") != std::string::npos &&
+                meta.find(R"("hash_path":")" + path + "\"") != std::string::npos &&
+                meta.find(R"("hash_resource_type":"VOXL")") != std::string::npos &&
+                meta.find(R"("hash_size":2147483748)") != std::string::npos &&
+                meta.find(R"("hash_reference_data":[])") != std::string::npos,
+            "the meta should name the VOXL with no references");
+        check(VoxelSpace::metadataJson(path) == R"({"id":")" + path + R"(","type":"VOXL","references":[]})",
+            "the metadata should name the VOXL with no references");
     }
 
     void testVoxelSpacesLoadAndSave() {
@@ -3031,10 +3272,13 @@ void runDomainTests() {
     run("Scatter data round trip", testScatterDataRoundTrip);
     run("Scatter placement", testScatterPlacement);
     run("SCDA options", testScdaOptions);
+    run("Converting the game's scatter containers", testConvertGameScatters);
     run("VOXL build from a synthetic grid", testVoxlBuildFromSyntheticGrid);
+    run("VOXL grid comparison", testVoxlGridComparison);
     run("VOXL empty and full grids", testVoxlEmptyAndFullGrids);
     run("VOXL voxelization", testVoxlVoxelize);
     run("VOXL directions and placement", testVoxlDirectionsAndPlacement);
+    run("VOXL path and meta of a voxel space", testVoxlPath);
     run("Voxel spaces load and save", testVoxelSpacesLoadAndSave);
     runWithGameFile("VOXL game file round trip", gameVoxl, testVoxlGameFileRoundTrip);
     runWithGameFile("VOXL build matches the game's octree", gameVoxl, testVoxlBuildMatchesGameOctree);
@@ -3044,6 +3288,7 @@ void runDomainTests() {
     run("Bridge join across a gap", testBridgeJoinAcrossGap);
     run("Bridge join finds edges longer than the box", testBridgeJoinFindsEdgesLongerThanTheBox);
     run("Bridge join ignores edges touching the box side", testBridgeJoinIgnoresEdgesTouchingTheBoxSide);
+    run("NavKitSDKMod welcome version", testNavKitSDKModWelcomeVersion);
     run("Update version comparison", testUpdateVersionComparison);
     run("Scene mesh lookup", testSceneMeshLookup);
     run("Grid bounds from AIRG", testGridBoundsFromAirg);

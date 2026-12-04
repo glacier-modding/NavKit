@@ -159,4 +159,5 @@ set_tests_properties(GfxBuilderTests PROPERTIES WORKING_DIRECTORY "${PROJECT_SOU
 
 add_executable(UpdaterTests updater_tests.cpp)
 target_include_directories(UpdaterTests PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_compile_definitions(UpdaterTests PRIVATE NAVKIT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME UpdaterTests COMMAND UpdaterTests)

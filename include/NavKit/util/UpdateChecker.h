@@ -32,6 +32,13 @@ public:
 private:
     static void performUpdateCheck();
 
+    /// Reads the NavKitSDKMod version that a NavKit release pins. Returns an empty string if it pins none, or if
+    /// GitHub cannot be reached.
+    static std::string fetchPinnedNavKitSDKModVersion(const std::string& tag);
+
+    /// Tells the user that the update needs a different NavKitSDKMod, and offers to open its release page.
+    void showNavKitSDKModUpdateDialog();
+
     void performUpdate();
 
     std::thread updateThread;
@@ -40,6 +47,7 @@ private:
     bool updateCheckCompleted;
     bool isUpdateAvailable;
     std::string latestVersion;
+    std::string latestNavKitSDKModVersion;
     std::string updateUrl;
     uint64_t updateSize = 0;
     std::string updateSha256;

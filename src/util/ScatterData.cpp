@@ -131,8 +131,11 @@ namespace ScatterData {
                 }
             }
 
-            [[nodiscard]] std::optional<Hit> at(const float x, const float y) const {
-                std::optional<Hit> highest;
+            /// The ground at (x, y): the highest surface in the box, or, given the height a plant of the official SCDA
+            /// stands at there, the surface nearest it, as under a balcony the ground below is where it grows.
+            [[nodiscard]] std::optional<Hit> at(
+                const float x, const float y, const std::optional<float> near = std::nullopt) const {
+                std::optional<Hit> chosen;
                 for (const uint32_t index :
                     cells[static_cast<size_t>(cell(y, half.y, rows)) * columns + cell(x, half.x, columns)]) {
                     const auto& [a, b, c] = triangles[index];
@@ -147,13 +150,18 @@ namespace ScatterData {
                         continue;
                     }
                     const float height = u * a.z + v * b.z + w * c.z;
-                    if (std::abs(height) > half.z || (highest && highest->height >= height)) {
+                    if (std::abs(height) > half.z) {
                         continue;
                     }
-                    highest = Hit{height, glm::normalize(glm::cross(b - a, c - a))};
+                    if (chosen &&
+                        (near ? std::abs(chosen->height - *near) <= std::abs(height - *near)
+                              : chosen->height >= height)) {
+                        continue;
+                    }
+                    chosen = Hit{height, glm::normalize(glm::cross(b - a, c - a))};
                 }
                 // What lies on top decides, so nothing grows under a wall or a ceiling.
-                return highest && highest->normal.z >= minimumNormal ? highest : std::nullopt;
+                return chosen && chosen->normal.z >= minimumNormal ? chosen : std::nullopt;
             }
 
         private:
@@ -253,7 +261,7 @@ namespace ScatterData {
     }
 
     std::vector<Kind> scatter(const Json::Scatter& scatter, const std::vector<std::array<glm::vec3, 3>>& triangles,
-        const float maximumSlope) {
+        const float maximumSlope, const std::vector<Kind>* official) {
         const glm::vec3 half = toGlm(scatter.halfSize);
         std::vector<Kind> kinds;
         if (half.x <= 0 || half.y <= 0 || half.z <= 0) {
@@ -278,6 +286,23 @@ namespace ScatterData {
             const float spacing = 2.0f / material.density;
             const auto columns = static_cast<int>(std::ceil(2 * half.x / spacing));
             const auto rows = static_cast<int>(std::ceil(2 * half.y / spacing));
+            // The cells where the official SCDA has a plant, with the height it stands at.
+            std::vector<std::optional<float>> officialCells;
+            if (official != nullptr) {
+                officialCells.assign(static_cast<size_t>(columns) * rows, std::nullopt);
+                for (const Kind& kind : *official) {
+                    for (const Instance& instance : kind.instances) {
+                        const int column =
+                            std::clamp(static_cast<int>(instance.position.x * 2 * half.x / spacing), 0, columns - 1);
+                        const int row =
+                            std::clamp(static_cast<int>(instance.position.y * 2 * half.y / spacing), 0, rows - 1);
+                        std::optional<float>& cell = officialCells[static_cast<size_t>(row) * columns + column];
+                        if (!cell) {
+                            cell = (instance.position.z * 2.0f - 1.0f) * half.z;
+                        }
+                    }
+                }
+            }
             for (int row = 0; row < rows; ++row) {
                 for (int column = 0; column < columns; ++column) {
                     const float x = (static_cast<float>(column) + random()) * spacing - half.x;
@@ -296,7 +321,15 @@ namespace ScatterData {
                     if (x >= half.x || y >= half.y) {
                         continue;
                     }
-                    const std::optional<Hit> hit = ground.at(x, y);
+                    // After the random numbers, so that the cells that are kept get the same plants either way.
+                    std::optional<float> officialHeight;
+                    if (!officialCells.empty()) {
+                        officialHeight = officialCells[static_cast<size_t>(row) * columns + column];
+                        if (!officialHeight) {
+                            continue;
+                        }
+                    }
+                    const std::optional<Hit> hit = ground.at(x, y, officialHeight);
                     if (!hit) {
                         continue;
                     }
@@ -345,9 +378,14 @@ namespace ScatterData {
     }
 
     std::string metaJson(const std::string& ioiPath, const size_t size, const std::vector<Kind>& kinds) {
+        return metaJson(ioiPath, pathHash(ioiPath), size, kinds);
+    }
+
+    std::string metaJson(
+        const std::string& ioiPath, const std::string& hash, const size_t size, const std::vector<Kind>& kinds) {
         std::ostringstream json;
-        json << R"({"hash_value":")" << pathHash(ioiPath) << R"(","hash_path":")" << ioiPath
-             << R"(","hash_offset":0,"hash_size":)" << 0x80000000u + static_cast<uint32_t>(size)
+        json << R"({"hash_value":")" << hash << R"(","hash_path":")" << ioiPath << R"(","hash_offset":0,"hash_size":)"
+             << 0x80000000u + static_cast<uint32_t>(size)
              << R"(,"hash_resource_type":"SCDA","hash_reference_table_size":)"
              << (kinds.empty() ? 0 : 4 + 9 * kinds.size()) << R"(,"hash_reference_table_dummy":0,"hash_size_final":)"
              << size << R"(,"hash_size_in_memory":)" << size
@@ -372,6 +410,44 @@ namespace ScatterData {
     }
 
     bool isBuiltByNavKit(const Json::Scatter& scatter) {
-        return scatter.name.starts_with("NavKit") && !scatter.materials.empty();
+        return (scatter.name.starts_with("NavKit") || scatter.convertedFromScda) && !scatter.materials.empty();
+    }
+
+    bool hasPrimitives(const Json::Scatter& scatter) {
+        return std::ranges::any_of(scatter.materials, [](const Json::ScatterMaterial& material) {
+            return material.density > 0 &&
+                std::ranges::any_of(
+                    material.primitives, [](const Json::ScatterPrimitive& primitive) { return primitive.weight > 0; });
+        });
+    }
+
+    std::string builtPath(const Json::Scatter& scatter) {
+        return scatter.convertedFromScda ? std::string() : scatterDataPath(scatter);
+    }
+
+    std::string builtHash(const Json::Scatter& scatter) {
+        if (!scatter.convertedFromScda) {
+            return pathHash(scatterDataPath(scatter));
+        }
+        std::string hash = scatter.scatterData;
+        std::ranges::transform(
+            hash, hash.begin(), [](const unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return hash;
+    }
+
+    Conversion convertGameScatters(std::vector<Json::Scatter>& scatters) {
+        Conversion conversion;
+        for (Json::Scatter& scatter : scatters) {
+            if (scatter.convertedFromScda || scatter.scatterData.empty() || scatter.name.starts_with("NavKit")) {
+                continue;
+            }
+            if (scatter.materials.empty()) {
+                conversion.withoutMaterials.push_back(scatter.name);
+                continue;
+            }
+            scatter.convertedFromScda = true;
+            conversion.converted.push_back(scatter.name);
+        }
+        return conversion;
     }
 } // namespace ScatterData

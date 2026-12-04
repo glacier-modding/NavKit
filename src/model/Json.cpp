@@ -903,6 +903,9 @@ void Json::Scatter::readJson(simdjson::ondemand::object json) {
             materials.push_back(material);
         }
     }
+    if (bool value; json["convertedFromScda"].get_bool().get(value) == simdjson::SUCCESS) {
+        convertedFromScda = value;
+    }
 }
 
 void Json::Scatter::writeJson(std::ostream& f) const {
@@ -921,7 +924,11 @@ void Json::Scatter::writeJson(std::ostream& f) const {
         material.writeJson(f);
         separator = ",";
     }
-    f << "]}";
+    f << "]";
+    if (convertedFromScda) {
+        f << R"(,"convertedFromScda":true)";
+    }
+    f << "}";
 }
 
 Json::Scatters::Scatters(simdjson::ondemand::array scattersJson) {

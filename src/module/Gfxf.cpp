@@ -1254,14 +1254,14 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
             layerNames.size(), layerCount);
         layerNames.clear();
     }
-    // Scenes extracted before the editor exported the map spaces' bounds lack a background of markers only (Paris).
+    // Scenes extracted before NavKitSDKMod exported the map spaces' bounds lack a background of markers only (Paris).
     if (!background.valid() && std::ranges::any_of(mapSpaceConfigs, [](const auto& config) {
             return GfxMapLayerSwf::isBackgroundMapSpaceName(config.name);
         })) {
         Logger::log(NK_WARN,
             "The scene's map background has no extent, so the map may be offset from the level in the game. Extract "
             "the "
-            "scene again with the latest ZHMModSDK.");
+            "scene again with the latest NavKitSDKMod.");
     }
     const auto topLeft = [](const Bounds& bounds) -> std::optional<GfxMapLayerSwf::Point> {
         if (!bounds.valid()) {

@@ -5,11 +5,13 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 #include <glm/glm.hpp>
 
-/// The VOXL resource (SVoxelSpaceData): a sparse voxel octree of the air in a ZVoxelSpaceEntity's box, which flying
-/// agents such as drones find their way through.
+/// The VOXL resource: a plain BIN1 resource of SVoxelSpaceData (see ResourceLib's ZHMGen.h). It is a sparse voxel
+/// octree of the air in a ZVoxelSpaceEntity's box, which flying agents such as drones find their way through.
 ///
 /// The octree's root is a cube of 2^n voxels with its corner at the box's minimum corner, in the box's own space. Each
 /// node is one of:
@@ -30,7 +32,8 @@ namespace VoxelSpace {
     constexpr uint16_t noDirection = 0xffff;
     /// The size of a voxel in metres when the entity's bake options are not known: what the game's VOXL uses.
     constexpr float defaultVoxelSize = 0.5f;
-    /// The size of SVoxelSpaceData, before its arrays.
+    /// The size of SVoxelSpaceData, before its arrays. Its SVoxelSpaceDataHeader (nVersionType, aReserved) is 0xC bytes
+    /// rather than 8, and the nodes' TArray, 8-byte aligned, follows at 0x10; the game's VOXLs have zeros in between.
     constexpr size_t dataRootSize = 0x78;
     /// The size of SVoxelSVONavLeaf.
     constexpr size_t leafSize = 0x14;
@@ -126,6 +129,23 @@ namespace VoxelSpace {
     /// The blocked voxels of a VOXL, as far as the leaves tell: every voxel inside @p size not in a leaf.
     [[nodiscard]] Grid gridFromData(const Data& data, glm::uvec3 size);
 
+    /// How far two grids of the same size agree about which voxels are free.
+    struct GridComparison {
+        size_t voxels = 0;
+        size_t freeInBoth = 0;
+        size_t freeOnlyInFirst = 0;
+        size_t freeOnlyInSecond = 0;
+
+        /// The share of all voxels that both grids call free or both call blocked.
+        [[nodiscard]] double agreement() const;
+
+        /// The share of the voxels free in either grid that are free in both.
+        [[nodiscard]] double freeOverlap() const;
+    };
+
+    /// Throws when the grids differ in size.
+    [[nodiscard]] GridComparison compare(const Grid& first, const Grid& second);
+
     /// Builds the octree, leaves, clearances and neighbours of a grid.
     [[nodiscard]] Data build(const Grid& grid);
 
@@ -168,4 +188,16 @@ namespace VoxelSpace {
     };
 
     [[nodiscard]] Summary summarize(const Data& data);
+    /// The IOI path that the game names the VOXL of a voxel space by: the scene's, with "_<entity name>" added in lower
+    /// case and ".voxelspace" for ".entity". The voxel space "Underground" of
+    /// assembly:/_pro/scenes/missions/opulent/scene_greentini.entity has
+    /// [assembly:/_pro/scenes/missions/opulent/scene_greentini_underground.voxelspace].pc_voxl. @p scenePath may be
+    /// bracketed or not. Empty when it is not an .entity or the entity has no name.
+    [[nodiscard]] std::string voxlPath(std::string_view scenePath, std::string_view entityName);
+
+    /// The .meta.json of a VOXL for Simple Mod Framework. A VOXL references no other resource.
+    [[nodiscard]] std::string metaJson(const std::string& ioiPath, const std::string& hash, size_t size);
+
+    /// The .metadata.json of a VOXL for Simple Mod Framework v3.
+    [[nodiscard]] std::string metadataJson(const std::string& ioiPath);
 } // namespace VoxelSpace

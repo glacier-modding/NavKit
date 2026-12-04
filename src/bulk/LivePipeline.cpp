@@ -331,9 +331,9 @@ namespace NavKit::LivePipeline {
             std::chrono::steady_clock::time_point nextReport = start + std::chrono::seconds(5);
         };
 
-        /// The "type" of an editor message and, for a sceneLoading event, its "scene". A message that is not a JSON
-        /// object with a type gives an empty type.
-        std::pair<std::string, std::string> editorEvent(const std::string& message) {
+        /// The "type" of a NavKitSDKMod message and, for a sceneLoading event, its "scene". A message that is not a
+        /// JSON object with a type gives an empty type.
+        std::pair<std::string, std::string> navKitSDKModEvent(const std::string& message) {
             simdjson::ondemand::parser parser;
             const simdjson::padded_string json(message);
             simdjson::ondemand::document document;
@@ -529,7 +529,7 @@ namespace NavKit::LivePipeline {
             "RPKG initialization failed; ensure this is a supported Hitman installation.");
     }
 
-    void launchHitmanAndWaitForEditor(
+    void launchHitmanAndWaitForNavKitSDKMod(
         const std::filesystem::path& hitmanDirectory, const std::string_view gameVersion, const Deadline deadline) {
         const std::filesystem::path hitmanExecutable = hitmanDirectory / "Retail" / "HITMAN3.exe";
         require(std::filesystem::is_regular_file(hitmanExecutable), "Could not find Retail\\HITMAN3.exe.");
@@ -556,9 +556,9 @@ namespace NavKit::LivePipeline {
         const long processId = wxExecute(command, wxEXEC_ASYNC, nullptr, &environment);
         require(processId > 0, "Could not start HITMAN 3 through Steam.exe -applaunch 1659040.");
 #endif
-        LogStream(LogLevel::Detail) << "Requested HITMAN 3 launch through Steam; trying the editor connection every "
-                                       "second...\n"
-                                    << std::flush;
+        LogStream(LogLevel::Detail)
+            << "Requested HITMAN 3 launch through Steam; trying the NavKitSDKMod connection every second...\n"
+            << std::flush;
 
         GameConnection& gameConnection = GameConnection::getInstance();
         WaitReporter reporter("HITMAN");
@@ -567,25 +567,26 @@ namespace NavKit::LivePipeline {
             const auto attemptStart = std::chrono::steady_clock::now();
             if (gameConnection.connectToGame(false) == 0) {
                 LogStream(LogLevel::Detail)
-                    << "Connected to the HITMAN editor endpoint (ws://localhost:46735/socket).\n";
+                    << "Connected to NavKitSDKMod (" << GameConnection::NAVKIT_SDK_MOD_URL << ").\n";
                 return;
             }
             std::this_thread::sleep_until(std::min(attemptStart + std::chrono::seconds(1), deadline));
             reporter.report();
         }
 
-        throw std::runtime_error("Could not connect to the HITMAN editor endpoint before the timeout.");
+        throw std::runtime_error("Could not connect to NavKitSDKMod in HITMAN before the timeout.");
     }
 
     MissionLaunchTracker::MissionLaunchTracker(std::string scenePath) :
         scenePath(std::move(scenePath)), wanted(lowerCase(this->scenePath)) {}
 
-    void MissionLaunchTracker::onEditorMessage(const std::string& message) {
-        const auto [type, scene] = editorEvent(message);
+    void MissionLaunchTracker::onNavKitSDKModMessage(const std::string& message) {
+        const auto [type, scene] = navKitSDKModEvent(message);
         if (type == "sceneLoading") {
             const std::string loading = lowerCase(scene);
-            // ZHMModSDK swaps the game's first front-end load (Boot or MainMenu) for auto_load_scene after the editor
-            // has reported it, so that load is the mission. Any other scene the game loads is reported as itself.
+            // ZHMModSDK swaps the game's first front-end load (Boot or MainMenu) for auto_load_scene after
+            // NavKitSDKMod has reported it, so that load is the mission. Any other scene the game loads is reported as
+            // itself.
             if (!loadConfirmed && otherScene.empty() && loading.starts_with("assembly:/_pro/scenes/frontend/")) {
                 loadConfirmed = true;
                 LogStream(LogLevel::Detail) << "HITMAN is loading " << scenePath << " in place of " << scene << ".\n";
@@ -609,14 +610,14 @@ namespace NavKit::LivePipeline {
             return false;
         }
         require(loadConfirmed,
-            "HITMAN started a mission before the editor connection could confirm it is " + scenePath + ".");
+            "HITMAN started a mission before the NavKitSDKMod connection could confirm it is " + scenePath + ".");
         return true;
     }
 
     void waitForMissionToLoad(const std::string& scenePath, const Deadline deadline) {
         GameConnection& gameConnection = GameConnection::getInstance();
-        const std::string connectionLost =
-            "The editor connection closed while waiting for " + scenePath + " to launch; HITMAN may have crashed.";
+        const std::string connectionLost = "The NavKitSDKMod connection closed while waiting for " + scenePath +
+            " to launch; HITMAN may have crashed.";
         MissionLaunchTracker tracker(scenePath);
         WaitReporter reporter(scenePath);
         while (std::chrono::steady_clock::now() < deadline) {
@@ -626,7 +627,7 @@ namespace NavKit::LivePipeline {
             for (auto now = std::chrono::steady_clock::now(); now < checkEnd; now = std::chrono::steady_clock::now()) {
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(checkEnd - now);
                 const int pollResult = gameConnection.pollMessages(std::max(remaining, std::chrono::milliseconds(1)),
-                    [&tracker](const std::string& message) { tracker.onEditorMessage(message); });
+                    [&tracker](const std::string& message) { tracker.onNavKitSDKModMessage(message); });
                 require(pollResult == 0, connectionLost);
             }
             if (tracker.launched()) {
@@ -777,7 +778,7 @@ namespace NavKit::LivePipeline {
         const std::filesystem::path sceneFile = outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME;
         const std::filesystem::path previousSceneFile = outputDirectory / "output.previous.nav.json";
         std::filesystem::remove(previousSceneFile);
-        // The editor writes the scene to NavKit's output folder.
+        // NavKit writes the scene NavKitSDKMod sends to its output folder.
         NavKitSettings::getInstance().outputFolder = outputDirectory.string();
         GameConnection& gameConnection = GameConnection::getInstance();
         Scene& scene = Scene::getInstance();
@@ -799,17 +800,18 @@ namespace NavKit::LivePipeline {
                 [&gameConnection, &useExistingConnection, &extractionAttempt] {
                     if (useExistingConnection) {
                         useExistingConnection = false;
-                        LogStream(LogLevel::Detail) << "Socket call: reuse open editor connection (scene attempt "
+                        LogStream(LogLevel::Detail) << "Socket call: reuse open NavKitSDKMod connection (scene attempt "
                                                     << extractionAttempt << ").\n"
                                                     << std::flush;
                         return 0;
                     }
                     LogStream(LogLevel::Detail)
-                        << "Socket call: open editor connection (scene attempt " << extractionAttempt << ")...\n"
+                        << "Socket call: open NavKitSDKMod connection (scene attempt " << extractionAttempt << ")...\n"
                         << std::flush;
                     const int result = gameConnection.connectToGame();
                     if (result == 0) {
-                        LogStream(LogLevel::Detail) << "Socket opened: ws://localhost:46735/socket\n" << std::flush;
+                        LogStream(LogLevel::Detail) << "Socket opened: " << GameConnection::NAVKIT_SDK_MOD_URL << "\n"
+                                                    << std::flush;
                     } else {
                         LogStream(LogLevel::Detail) << "Socket open failed.\n" << std::flush;
                     }
@@ -826,7 +828,7 @@ namespace NavKit::LivePipeline {
                     return result;
                 },
                 [&gameConnection] {
-                    LogStream(LogLevel::Detail) << "Socket call: close editor connection...\n" << std::flush;
+                    LogStream(LogLevel::Detail) << "Socket call: close NavKitSDKMod connection...\n" << std::flush;
                     const int result = gameConnection.closeConnection();
                     LogStream(LogLevel::Detail) << "Socket " << (result == 0 ? "closed" : "close failed") << ".\n"
                                                 << std::flush;

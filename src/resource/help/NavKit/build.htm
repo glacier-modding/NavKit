@@ -48,9 +48,9 @@
 <p><b>Requirement:</b> Load a scene, a Navp and the GLB, set Blender and the output folder in NavKit Settings, and make sure FFDec is available. Map layers use the configured map-level volume boxes.</p>
 
 <h3><a name="build-scdas-from-scene-and-glb">Build SCDAs from Scene and GLB</a></h3>
-<p>Builds the scatter data (SCDA) of the scene's NavKit scatter boxes, such as tall grass.</p>
-<p>Spreads each box's mesh over the GLB's ground inside it and writes &lt;hash&gt;.SCDA and &lt;hash&gt;.SCDA.meta.json to the output folder's scda folder. The log names the m_ScatterData that a new box needs. Settings &gt; Scda Settings chooses the boxes, the steepest ground and whether water is skipped. The built SCDAs are shown in their boxes, as with File &gt; Open Scda.</p>
-<p><b>Requirement:</b> Load a scene with a NavKit scatter box (see docs/scatter-box) and the GLB, and set the output folder in NavKit Settings.</p>
+<p>Builds the scatter data (SCDA) of the scene's NavKit scatter boxes, such as tall grass, and of the game's own scatter containers.</p>
+<p>Spreads each box's mesh over the GLB's ground inside it and writes &lt;hash&gt;.SCDA and &lt;hash&gt;.SCDA.meta.json to the output folder's scda folder. The log names the m_ScatterData that a new box needs. When a scene is extracted from the game, each of the game's scatter containers that links to an SCDA is converted to NavKit scatter data in nav.json, from the materials it has in the game; its SCDA is rebuilt under the game's own hash, so it replaces the official one and the container needs no change. As the game paints its scatter over only part of the box, the rebuilt SCDA only has plants where the official one, extracted from the game, has them; a container whose official SCDA can't be extracted keeps it. Settings &gt; Scda Settings chooses the boxes, the steepest ground and whether water is skipped. The built SCDAs are shown in their boxes, as with File &gt; Open Scda.</p>
+<p><b>Requirement:</b> Load a scene with a NavKit scatter box (see docs/scatter-box) or a converted scatter container of the game's, and the GLB, and set the output folder in NavKit Settings.</p>
 
 <h3><a name="build-voxls-from-scene-and-glb">Build Voxls from Scene and GLB</a></h3>
 <p>Builds a VOXL for each of the scene's voxel spaces (ZVoxelSpaceEntity), replacing earlier builds of the same one.</p>

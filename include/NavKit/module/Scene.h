@@ -6,6 +6,7 @@
 #include <thread>
 #include "../model/FileSource.h"
 #include "../model/Json.h"
+#include "../util/ScatterData.h"
 
 class Scene {
 public:
@@ -25,6 +26,10 @@ public:
         simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
 
     bool saveScene(const std::string& fileName) const;
+
+    /// Converts the game's scatter containers that link to an SCDA to NavKit scatter data (see
+    /// ScatterData::convertGameScatters), and saves the scene to @p sceneFile when any were. Throws when saving fails.
+    ScatterData::Conversion convertGameScatters(const std::string& sceneFile);
 
     void handleOpenSceneClicked();
 

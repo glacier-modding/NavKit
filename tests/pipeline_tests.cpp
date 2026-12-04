@@ -96,7 +96,7 @@ namespace {
         ScopedAutoLoadScene autoLoadScene(hitmanDirectory / "Retail" / "mods.ini", scenePath);
         constexpr auto integrationTimeout = std::chrono::minutes(2);
         const Deadline deadline = std::chrono::steady_clock::now() + integrationTimeout;
-        launchHitmanAndWaitForEditor(hitmanDirectory, gameVersion, deadline);
+        launchHitmanAndWaitForNavKitSDKMod(hitmanDirectory, gameVersion, deadline);
         waitForMissionToLoad(scenePath, deadline);
 
         const std::filesystem::path outputDirectory = makeRunDirectory(outputRoot);

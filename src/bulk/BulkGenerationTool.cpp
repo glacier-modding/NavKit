@@ -122,6 +122,8 @@ namespace {
             return 0.5;
         case Phase::BuildingScda:
             return 0.46;
+        case Phase::BuildingVoxl:
+            return 0.465;
         case Phase::BuildingGfxf:
             return 0.93;
         case Phase::Saving:
@@ -215,9 +217,12 @@ namespace {
 #endif
             buildMenuBar();
             buildLayout();
+            openLogFile();
             NavKit::LivePipeline::setLogSink([this](const LogLevel level, const std::string& message) {
-                // Detail is step-by-step progress; the operations themselves are shown at every level.
+                // Detail is step-by-step progress; the operations themselves are shown at every level. The log file
+                // gets every step.
                 if (level == LogLevel::Detail && logLevel.load() == 0) {
+                    writeLogFile(logLine(level, message));
                     return;
                 }
                 appendLog(level, message);
@@ -270,9 +275,12 @@ namespace {
             gfxfCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "GFXF");
             gfxfCheck->SetToolTip("Builds the mission's map from the scene. Needs Java, which FFDec runs on.");
             scdaCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "SCDA");
-            scdaCheck->SetToolTip("Builds the scatter data (such as tall grass) of the NavKit scatter boxes that a "
-                                  "deployed mod adds to the scene.");
-            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck}) {
+            scdaCheck->SetToolTip("Builds the scatter data (such as tall grass) of the scene's scatter containers, "
+                                  "replacing the official SCDAs, and of the NavKit scatter boxes that a deployed mod "
+                                  "adds.");
+            voxlCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "VOXL");
+            voxlCheck->SetToolTip("Builds the voxel spaces that flying agents such as drones find their way through.");
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck}) {
                 typesBox->Add(check, 0, wxALL, 6);
             }
             typesBox->AddStretchSpacer();
@@ -377,7 +385,8 @@ namespace {
                 logLevel = logLevelChoice->GetSelection();
                 saveSettings();
             });
-            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, keepSceneFilesCheck}) {
+            for (wxCheckBox* check :
+                {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck, keepSceneFilesCheck}) {
                 check->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { saveSettings(); });
             }
         }
@@ -587,6 +596,7 @@ namespace {
             crmdCheck->SetValue(flag("crmd"));
             gfxfCheck->SetValue(flag("gfxf"));
             scdaCheck->SetValue(std::string(toolSettings.GetValue(settingsSection, "scda", "false")) == "true");
+            voxlCheck->SetValue(flag("voxl"));
             keepSceneFilesCheck->SetValue(
                 std::string(toolSettings.GetValue(settingsSection, "keepSceneFiles", "false")) == "true");
             const int level = std::clamp(std::atoi(toolSettings.GetValue(settingsSection, "logLevel", "0")), 0, 2);
@@ -611,6 +621,7 @@ namespace {
             setValue("crmd", crmdCheck->GetValue() ? "true" : "false");
             setValue("gfxf", gfxfCheck->GetValue() ? "true" : "false");
             setValue("scda", scdaCheck->GetValue() ? "true" : "false");
+            setValue("voxl", voxlCheck->GetValue() ? "true" : "false");
             setValue("keepSceneFiles", keepSceneFilesCheck->GetValue() ? "true" : "false");
             setValue("logLevel", std::to_string(logLevelChoice->GetSelection()));
             if (toolSettings.SaveFile(toolSettingsPath().c_str()) < 0) {
@@ -621,11 +632,33 @@ namespace {
         // ------------------------------------------------------------------------------------------------- UI updates
 
         /// Adds a timestamped line to the log; may be called from any thread.
-        void appendLog(const LogLevel level, const std::string& message) {
+        static std::string logLine(const LogLevel level, const std::string& message) {
             const std::string prefix = level == LogLevel::Error ? "[error] "
                 : level == LogLevel::Warning                    ? "[warning] "
                                                                 : "";
-            const wxString line = wxString::FromUTF8("[" + timestamp() + "] " + prefix + message + "\n");
+            return "[" + timestamp() + "] " + prefix + message + "\n";
+        }
+
+        /// The log is also written to NavKitBulkGeneration.log beside the tool, from the start each time it opens.
+        void openLogFile() {
+            const std::filesystem::path path = toolSettingsPath().parent_path() / "NavKitBulkGeneration.log";
+            logFile.open(path, std::ios::out | std::ios::trunc);
+            if (!logFile) {
+                appendLog(LogLevel::Warning, "Could not open the log file " + path.string() + ".");
+            }
+        }
+
+        void writeLogFile(const std::string& line) {
+            std::lock_guard lock(logFileMutex);
+            if (logFile.is_open()) {
+                logFile << line << std::flush;
+            }
+        }
+
+        void appendLog(const LogLevel level, const std::string& message) {
+            const std::string text = logLine(level, message);
+            writeLogFile(text);
+            const wxString line = wxString::FromUTF8(text);
             CallAfter([this, line, level] {
                 const long end = logText->GetLastPosition();
                 logText->AppendText(line);
@@ -768,7 +801,7 @@ namespace {
                 problem = "In Settings > Bulk Tool Settings, choose a source files directory outside the game files "
                           "output directory.";
             } else if (!navpCheck->GetValue() && !airgCheck->GetValue() && !crmdCheck->GetValue() &&
-                !gfxfCheck->GetValue() && !scdaCheck->GetValue()) {
+                !gfxfCheck->GetValue() && !scdaCheck->GetValue() && !voxlCheck->GetValue()) {
                 problem = "Select at least one file type.";
             } else if (queueList->GetCount() == 0) {
                 problem = "Add missions to the queue.";
@@ -811,7 +844,7 @@ namespace {
             options.blenderExecutable = blenderExecutable;
             options.contentDirectory = output;
             options.types = {navpCheck->GetValue(), airgCheck->GetValue(), crmdCheck->GetValue(), gfxfCheck->GetValue(),
-                scdaCheck->GetValue()};
+                scdaCheck->GetValue(), voxlCheck->GetValue()};
             options.keepSceneFiles = keepSourceFiles;
             options.sourceDirectory = source;
             options.smfV3Directory = useSmfV3 ? smfV3 : std::filesystem::path();
@@ -1177,7 +1210,8 @@ namespace {
                     }
                     logOperation("Finished " + mission.scene + ": " + std::to_string(counts["NAVP"]) + " NAVP, " +
                         std::to_string(counts["AIRG"]) + " AIRG, " + std::to_string(counts["CRMD"]) + " CRMD, " +
-                        std::to_string(counts["GFXF"]) + " GFXF, " + std::to_string(counts["SCDA"]) + " SCDA.");
+                        std::to_string(counts["GFXF"]) + " GFXF, " + std::to_string(counts["SCDA"]) + " SCDA, " +
+                        std::to_string(counts["VOXL"]) + " VOXL.");
                     for (const std::string& warning : result.warnings) {
                         appendLog(LogLevel::Warning, mission.scene + ": " + warning);
                     }
@@ -1326,6 +1360,9 @@ namespace {
         wxCheckBox* airgCheck = nullptr;
         wxCheckBox* crmdCheck = nullptr;
         wxCheckBox* scdaCheck = nullptr;
+        wxCheckBox* voxlCheck = nullptr;
+        std::ofstream logFile;
+        std::mutex logFileMutex;
         wxCheckBox* gfxfCheck = nullptr;
         wxCheckBox* keepSceneFilesCheck = nullptr;
         wxListBox* missionList = nullptr;

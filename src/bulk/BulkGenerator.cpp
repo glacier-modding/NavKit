@@ -2,6 +2,7 @@
 
 #include "../../include/NavKit/bulk/LivePipeline.h"
 #include "../../include/NavKit/model/Json.h"
+#include "../../include/NavKit/model/VoxelSpace.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Crmd.h"
 #include "../../include/NavKit/module/Scda.h"
@@ -11,6 +12,7 @@
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneMesh.h"
+#include "../../include/NavKit/module/Voxl.h"
 #include "../../include/QuickDigest/quickdigest5.hpp"
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
 #include "../../include/NavKit/util/ScatterData.h"
@@ -257,6 +259,109 @@ namespace NavKit::Bulk {
                         "; it keeps the official file.");
                 }
             }
+        }
+
+        struct BuiltVoxl {
+            SceneResource resource; // with no chunk for a new VOXL, which goes in the scene's
+            std::filesystem::path file;
+            // For a new VOXL, which Simple Mod Framework needs them for; empty for one replacing the game's.
+            std::filesystem::path metaFile;
+            std::filesystem::path metadataFile;
+        };
+
+        /// Builds the VOXL of each of the scene's voxel spaces from the scene's GLB, and checks that it reads back the
+        /// same. One the game has a VOXL for replaces it, and one that a mod adds gets a new VOXL, named after the
+        /// scene and the entity as the game names its own. A voxel space whose VOXL can't be built keeps the official
+        /// one.
+        std::vector<BuiltVoxl> buildVoxls(const GenerationOptions& options, const Mission& mission,
+            const std::filesystem::path& workDirectory, MissionResult& result) {
+            std::vector<BuiltVoxl> built;
+            const std::vector<Json::VoxelSpace> voxelSpaces = Scene::getInstance().voxelSpaces;
+            if (voxelSpaces.empty()) {
+                info() << "The scene has no voxel spaces.";
+                return built;
+            }
+            rcMeshLoaderGlb mesh;
+            require(mesh.load((workDirectory / "output.glb").string()), "Could not read the GLB.");
+            const std::vector<std::array<glm::vec3, 3>> triangles = Voxl::glbTriangles(mesh);
+            const std::filesystem::path folder = workDirectory / "voxl";
+            std::filesystem::create_directories(folder);
+            for (const Json::VoxelSpace& voxelSpace : voxelSpaces) {
+                throwIfCancelled();
+                const std::string name = voxelSpace.name.empty() ? voxelSpace.id : voxelSpace.name;
+                const std::string newPath = VoxelSpace::voxlPath(mission.scene, voxelSpace.name);
+                const std::string newHash = newPath.empty() ? std::string() : ScatterData::pathHash(newPath);
+                const std::string linkedHash =
+                    voxelSpace.voxelData.empty() ? std::string() : normalizeHash(voxelSpace.voxelData);
+                const std::optional<ResourceInfo> resource =
+                    linkedHash.empty() ? std::nullopt : getResourceInfo(linkedHash);
+                // A voxel space with no VOXL in the game is one that a mod adds.
+                const bool isNew = !resource.has_value();
+                if (isNew && newPath.empty()) {
+                    result.warnings.push_back("Voxel space " + name +
+                        " has no VOXL in the game, and no name to name a "
+                        "new one by; none was generated.");
+                    continue;
+                }
+                if (isNew && !linkedHash.empty() && linkedHash != newHash) {
+                    result.warnings.push_back("Voxel space " + name + " uses VOXL " + linkedHash +
+                        ", which is not in the RPKG files and is not the one NavKit names it by, " + newPath + " (" +
+                        newHash + "); none was generated.");
+                    continue;
+                }
+                const std::string hash = isNew ? newHash : linkedHash;
+                try {
+                    const VoxelSpace::Placement placement = Voxl::placementOf(voxelSpace);
+                    const glm::uvec3 size = placement.gridSize();
+                    require(static_cast<size_t>(size.x) * size.y * size.z <= VoxelSpace::maximumGridVoxels,
+                        "Its box has too many voxels to build.");
+                    VoxelSpace::Grid grid(size);
+                    VoxelSpace::voxelize(grid, VoxelSpace::trianglesInVoxels(triangles, placement));
+                    const VoxelSpace::Data data = VoxelSpace::build(grid);
+                    const std::filesystem::path file = folder / (hash + ".VOXL");
+                    VoxelSpace::writeFile(data, file);
+                    require(VoxelSpace::readFile(file) == data, "The written VOXL reads back differently.");
+                    const VoxelSpace::Summary summary = VoxelSpace::summarize(data);
+                    info() << "Built " << (isNew ? "new " : "") << "VOXL " << hash << " of voxel space " << name << ": "
+                           << size.x << "x" << size.y << "x" << size.z << " voxels of " << placement.voxelSize << " m, "
+                           << summary.nodes << " nodes, " << summary.leaves << " leaves, " << summary.neighbours
+                           << " neighbours";
+                    if (isNew) {
+                        const std::filesystem::path metaFile = folder / (hash + ".VOXL.meta.json");
+                        const std::filesystem::path metadataFile = folder / (hash + ".VOXL.metadata.json");
+                        const uintmax_t fileSize = std::filesystem::file_size(file);
+                        std::ofstream(metaFile, std::ios::binary)
+                            << VoxelSpace::metaJson(newPath, hash, static_cast<size_t>(fileSize));
+                        std::ofstream(metadataFile, std::ios::binary) << VoxelSpace::metadataJson(newPath);
+                        info() << "  It is a new VOXL, " << newPath << ".";
+                        if (linkedHash.empty()) {
+                            result.warnings.push_back("Set m_pVoxelDataResource of voxel space " + name + " to " +
+                                newPath + " (" + hash + ").");
+                        }
+                        built.push_back({{hash, "VOXL", {}, {}}, file, metaFile, metadataFile});
+                        continue;
+                    }
+                    try {
+                        const VoxelSpace::Data official = VoxelSpace::readFile(
+                            extractResource(options.hitmanDirectory, hash, "VOXL", workDirectory / "vanilla"));
+                        const VoxelSpace::Summary officialSummary = VoxelSpace::summarize(official);
+                        const VoxelSpace::GridComparison comparison = VoxelSpace::compare(
+                            VoxelSpace::gridFromData(official, size), VoxelSpace::gridFromData(data, size));
+                        info() << "  Compared with the official VOXL (" << officialSummary.nodes << " nodes, "
+                               << officialSummary.leaves << " leaves, " << officialSummary.neighbours
+                               << " neighbours): " << std::fixed << std::setprecision(1)
+                               << comparison.agreement() * 100.0 << "% of the voxels agree, and "
+                               << comparison.freeOverlap() * 100.0 << "% of the free air is free in both.";
+                    } catch (const std::exception& error) {
+                        detail() << "  Could not read the official VOXL to compare: " << error.what();
+                    }
+                    built.push_back({{hash, "VOXL", baseChunk(resource->partition), {}}, file});
+                } catch (const std::exception& error) {
+                    result.warnings.push_back("Could not build the VOXL of voxel space " + name + ": " + error.what() +
+                        (isNew ? " It gets no VOXL." : " It keeps the official VOXL."));
+                }
+            }
+            return built;
         }
 
         const std::map<std::string, std::string> locationNames = {{"ancestral", "Dartmoor"}, {"bangkok", "Bangkok"},
@@ -1012,7 +1117,7 @@ namespace NavKit::Bulk {
             ScopedAutoLoadScene autoLoadScene(options.hitmanDirectory / "Retail" / "mods.ini", mission.scene);
             const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::minutes(4) + settleTimes[attempt];
             try {
-                launchHitmanAndWaitForEditor(options.hitmanDirectory, options.gameVersion, deadline);
+                launchHitmanAndWaitForNavKitSDKMod(options.hitmanDirectory, options.gameVersion, deadline);
                 waitForMissionToLoad(mission.scene, deadline);
                 extractSceneFromRunningGame(directory, deadline, settleTimes[attempt]);
                 if (smokeTest) {
@@ -1067,8 +1172,8 @@ namespace NavKit::Bulk {
                 onPhase(value, description);
             }
         };
-        require(
-            options.types.navp || options.types.airg || options.types.crmd || options.types.gfxf || options.types.scda,
+        require(options.types.navp || options.types.airg || options.types.crmd || options.types.gfxf ||
+                options.types.scda || options.types.voxl,
             "No file type is selected.");
         std::filesystem::create_directories(workDirectory);
         NavKitSettings::getInstance().outputFolder = workDirectory.string();
@@ -1146,7 +1251,8 @@ namespace NavKit::Bulk {
         } else if (gfxfs.empty()) {
             result.warnings.push_back("The scene references no GFXF of its own; no map was generated.");
         }
-        require(!navps.empty() || !airgs.empty() || !gfxfs.empty() || options.types.crmd || options.types.scda,
+        require(!navps.empty() || !airgs.empty() || !gfxfs.empty() || options.types.crmd || options.types.scda ||
+                options.types.voxl,
             "Every selected file the scene uses belongs to another mission.");
         if (gfxfs.size() > 1) {
             result.warnings.push_back("The scene references " + std::to_string(gfxfs.size()) +
@@ -1159,6 +1265,19 @@ namespace NavKit::Bulk {
 
         phase(Phase::LoadingScene, "Loading the scene in HITMAN and extracting it");
         runMissionInGame(options, mission, workDirectory, false);
+        {
+            // The game's scatter containers that link to an SCDA become NavKit scatter data in the saved scene, so
+            // that their SCDAs can be rebuilt.
+            const ScatterData::Conversion conversion =
+                Scene::getInstance().convertGameScatters(Scene::getInstance().lastLoadSceneFile);
+            for (const std::string& name : conversion.converted) {
+                info() << "Converted scatter container " << name << " to NavKit scatter data.";
+            }
+            for (const std::string& name : conversion.withoutMaterials) {
+                result.warnings.push_back("Scatter container " + name +
+                    " has an SCDA but no materials to rebuild it from, so it keeps the official SCDA.");
+            }
+        }
         phase(Phase::BuildingGlb,
             "Extracted " + std::to_string(Scene::getInstance().meshes.size()) + " meshes and " +
                 std::to_string(Scene::getInstance().crowds.size()) + " crowds; building the GLB with Blender");
@@ -1173,11 +1292,25 @@ namespace NavKit::Bulk {
                 try {
                     rcMeshLoaderGlb mesh;
                     require(mesh.load((workDirectory / "output.glb").string()), "Could not read the GLB.");
-                    Scda::Result built = Scda::getInstance().build(
-                        scatters, Scda::getInstance().groundTriangles(mesh), workDirectory / Scda::FOLDER_NAME);
+                    // The converted containers of the game's only get plants where their official SCDAs have them.
+                    const Scda::OfficialScdas officials = Scda::readOfficialScdas(
+                        scatters,
+                        [&options, &workDirectory](const std::string& hash) {
+                            return extractResource(options.hitmanDirectory, hash, "SCDA", workDirectory / "vanilla");
+                        },
+                        result.warnings);
+                    Scda::Result built = Scda::getInstance().build(scatters, Scda::getInstance().groundTriangles(mesh),
+                        workDirectory / Scda::FOLDER_NAME, officials);
                     for (const Scda::Built& one : built.built) {
                         info() << "Built SCDA " << one.hash << " of scatter box " << one.name << ": "
                                << one.instanceCount << " instances";
+                        if (const auto official = officials.find(one.hash); official != officials.end()) {
+                            size_t officialCount = 0;
+                            for (const ScatterData::Kind& kind : official->second) {
+                                officialCount += kind.instances.size();
+                            }
+                            info() << "  It replaces the official SCDA, which has " << officialCount << " instances.";
+                        }
                     }
                     result.warnings.insert(result.warnings.end(), built.warnings.begin(), built.warnings.end());
                     Scda::useBuilt(built.built);
@@ -1186,8 +1319,13 @@ namespace NavKit::Bulk {
                     result.warnings.push_back(std::string("Could not build the SCDAs: ") + error.what());
                 }
             } else {
-                result.warnings.push_back("The scene has no NavKit scatter boxes; no SCDA was generated.");
+                result.warnings.push_back("The scene has no scatter boxes to build; no SCDA was generated.");
             }
+        }
+        std::vector<BuiltVoxl> voxls;
+        if (options.types.voxl) {
+            phase(Phase::BuildingVoxl, "Building the VOXLs of the voxel spaces");
+            voxls = buildVoxls(options, mission, workDirectory, result);
         }
         // AIRG, CRMD and GFXF generation all read the NAVP, so it is built even when it is not written.
         std::filesystem::path navpFile;
@@ -1241,6 +1379,22 @@ namespace NavKit::Bulk {
         if (!gfxfFile.empty()) {
             for (const SceneResource* gfxf : gfxfs) {
                 writeMissionFile(options, mission, *gfxf, gfxfFile, result);
+            }
+        }
+        for (BuiltVoxl voxl : voxls) {
+            if (voxl.resource.chunk.empty()) {
+                const std::optional<ResourceInfo> scene = getResourceInfo(result.sceneHash);
+                require(scene.has_value(), "Could not find the scene's chunk for its new VOXLs.");
+                voxl.resource.chunk = baseChunk(scene->partition);
+            }
+            writeMissionFile(options, mission, voxl.resource, voxl.file, result);
+            if (!voxl.metaFile.empty()) {
+                const std::filesystem::path& metadata =
+                    options.smfV3Directory.empty() ? voxl.metaFile : voxl.metadataFile;
+                std::filesystem::copy_file(metadata,
+                    options.contentDirectory / contentChunkFolder(options, voxl.resource.chunk) /
+                        slugify(mission.name) / metadata.filename(),
+                    std::filesystem::copy_options::overwrite_existing);
             }
         }
         if (!scdas.empty()) {
@@ -1417,10 +1571,17 @@ namespace NavKit::Bulk {
     void writeScatterData(const GenerationOptions& options, const Mission& mission, const std::string& chunk,
         const std::vector<Scda::Built>& built, MissionResult& result) {
         for (const Scda::Built& one : built) {
-            writeMissionFile(options, mission, {one.hash, "SCDA", chunk, {}}, one.file, result);
+            // A converted container's SCDA replaces the official one, in its own chunk.
+            std::string oneChunk = chunk;
+            if (one.path.empty()) {
+                if (const std::optional<ResourceInfo> resource = getResourceInfo(one.hash)) {
+                    oneChunk = baseChunk(resource->partition);
+                }
+            }
+            writeMissionFile(options, mission, {one.hash, "SCDA", oneChunk, {}}, one.file, result);
             const std::filesystem::path& metadata = options.smfV3Directory.empty() ? one.metaFile : one.metadataFile;
             std::filesystem::copy_file(metadata,
-                options.contentDirectory / contentChunkFolder(options, chunk) / slugify(mission.name) /
+                options.contentDirectory / contentChunkFolder(options, oneChunk) / slugify(mission.name) /
                     metadata.filename(),
                 std::filesystem::copy_options::overwrite_existing);
         }

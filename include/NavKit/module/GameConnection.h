@@ -9,6 +9,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace NavPower {
@@ -22,6 +23,9 @@ class GameConnection {
     explicit GameConnection();
 
 public:
+    /// The address of NavKitSDKMod's WebSocket server in the game.
+    static const std::string NAVKIT_SDK_MOD_URL;
+
     static GameConnection& getInstance() {
         static GameConnection instance;
         return instance;
@@ -29,7 +33,7 @@ public:
 
     ~GameConnection();
 
-    /// Opens the editor connection. With @p logFailure false, a failed attempt is not logged.
+    /// Opens the NavKitSDKMod connection. With @p logFailure false, a failed attempt is not logged.
     int connectToGame(bool logFailure = true);
 
     [[nodiscard]] int closeConnection() const;
@@ -38,16 +42,27 @@ public:
 
     [[nodiscard]] int listNavKitSceneEntities() const;
 
-    /// Sends @p message to the editor. Returns 1 if the editor connection is not open.
+    /// Sends @p message to NavKitSDKMod. Returns 1 if the NavKitSDKMod connection is not open.
     [[nodiscard]] int sendMessage(const std::string& message) const;
 
-    /// Waits up to @p timeout for messages from the editor and passes each to @p onMessage. Returns 1 if the editor
-    /// connection is not open.
+    /// Waits up to @p timeout for messages from NavKitSDKMod and passes each to @p onMessage. Returns 1 if the
+    /// NavKitSDKMod connection is not open.
     [[nodiscard]] int pollMessages(
         std::chrono::milliseconds timeout, const std::function<void(const std::string&)>& onMessage) const;
 
+    /// The NavKitSDKMod version in its welcome message, such as "v1.0.0". It is empty when the welcome message has no
+    /// version, and nothing when @p message is not a welcome message.
+    [[nodiscard]] static std::optional<std::string> welcomeVersion(const std::string& message);
+
 private:
     void sendHelloMessage() const;
+
+    /// Passes the messages NavKitSDKMod has sent to @p onMessage, after checking its welcome message's version.
+    void dispatchMessages(const std::function<void(const std::string&)>& onMessage) const;
+
+    /// Tells the user to install the NavKitSDKMod version NavKit pins when the game runs another one. Shown once for
+    /// each version the game runs.
+    static void checkNavKitSDKModVersion(const std::string& runningVersion);
 
 #ifdef _WIN32
     WSADATA wsaData{};

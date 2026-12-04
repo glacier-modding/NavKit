@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <limits>
 #include <ranges>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <glm/gtc/matrix_transform.hpp>
@@ -325,7 +327,8 @@ std::vector<uint8_t> VoxelSpace::write(const Data& data) {
             writer.append(clearance);
         }
     });
-    std::vector<uint8_t> file = writer.finish(8, 2);
+    // Two segments: the relocations and an empty type ID list.
+    std::vector<uint8_t> file = writer.finish(alignof(uint64_t), 2);
     Bin1::appendEmptyTypeSegment(file);
     return file;
 }
@@ -381,6 +384,32 @@ VoxelSpace::Grid::Grid(const glm::uvec3 size) : size(size) {
             std::to_string(size.z) + " voxels is too large; use larger voxels.");
     }
     cells.assign(static_cast<size_t>(count), 0);
+}
+
+double VoxelSpace::GridComparison::agreement() const {
+    return voxels == 0 ? 1.0
+                       : static_cast<double>(voxels - freeOnlyInFirst - freeOnlyInSecond) / static_cast<double>(voxels);
+}
+
+double VoxelSpace::GridComparison::freeOverlap() const {
+    const size_t freeInEither = freeInBoth + freeOnlyInFirst + freeOnlyInSecond;
+    return freeInEither == 0 ? 1.0 : static_cast<double>(freeInBoth) / static_cast<double>(freeInEither);
+}
+
+VoxelSpace::GridComparison VoxelSpace::compare(const Grid& first, const Grid& second) {
+    if (first.size != second.size) {
+        throw std::invalid_argument("VOXL grids of different sizes can't be compared.");
+    }
+    GridComparison comparison;
+    comparison.voxels = first.cells.size();
+    for (size_t i = 0; i < first.cells.size(); ++i) {
+        const bool firstFree = first.cells[i] == 0;
+        const bool secondFree = second.cells[i] == 0;
+        comparison.freeInBoth += firstFree && secondFree;
+        comparison.freeOnlyInFirst += firstFree && !secondFree;
+        comparison.freeOnlyInSecond += !firstFree && secondFree;
+    }
+    return comparison;
 }
 
 size_t VoxelSpace::Grid::blockedCount() const {
@@ -740,4 +769,36 @@ VoxelSpace::Summary VoxelSpace::summarize(const Data& data) {
     summary.rootSize = rootSize(data);
     summary.extent = data.leafExtent();
     return summary;
+}
+
+std::string VoxelSpace::voxlPath(std::string_view scenePath, const std::string_view entityName) {
+    if (scenePath.starts_with('[')) {
+        scenePath.remove_prefix(1);
+        if (const size_t end = scenePath.find(']'); end != std::string_view::npos) {
+            scenePath = scenePath.substr(0, end);
+        }
+    }
+    constexpr std::string_view extension = ".entity";
+    if (entityName.empty() || !scenePath.ends_with(extension)) {
+        return {};
+    }
+    std::string path = "[" + std::string(scenePath.substr(0, scenePath.size() - extension.size())) + "_" +
+        std::string(entityName) + ".voxelspace].pc_voxl";
+    std::ranges::transform(
+        path, path.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return path;
+}
+
+std::string VoxelSpace::metaJson(const std::string& ioiPath, const std::string& hash, const size_t size) {
+    std::ostringstream json;
+    json << R"({"hash_value":")" << hash << R"(","hash_path":")" << ioiPath << R"(","hash_offset":0,"hash_size":)"
+         << 0x80000000u + static_cast<uint32_t>(size)
+         << R"(,"hash_resource_type":"VOXL","hash_reference_table_size":0,"hash_reference_table_dummy":0,)"
+         << R"("hash_size_final":)" << size << R"(,"hash_size_in_memory":)" << size
+         << R"(,"hash_size_in_video_memory":0,"hash_reference_data":[]})";
+    return json.str();
+}
+
+std::string VoxelSpace::metadataJson(const std::string& ioiPath) {
+    return R"({"id":")" + ioiPath + R"(","type":"VOXL","references":[]})";
 }

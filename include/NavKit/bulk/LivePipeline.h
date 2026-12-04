@@ -9,7 +9,7 @@
 #include <vector>
 
 /// The live-game steps shared by the end-to-end integration test and the demo mod generator: launching HITMAN on a
-/// scene, extracting the scene through the editor connection, and building the GLB, NAVP and AIRG from it.
+/// scene, extracting the scene through the NavKitSDKMod connection, and building the GLB, NAVP and AIRG from it.
 namespace NavKit::LivePipeline {
     using Deadline = std::chrono::steady_clock::time_point;
 
@@ -80,18 +80,18 @@ namespace NavKit::LivePipeline {
     void initRpkg(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& blenderExecutable,
         const std::filesystem::path& outputDirectory);
 
-    /// Launches HITMAN through Steam and connects to the editor, trying every second.
-    void launchHitmanAndWaitForEditor(
+    /// Launches HITMAN through Steam and connects to NavKitSDKMod, trying every second.
+    void launchHitmanAndWaitForNavKitSDKMod(
         const std::filesystem::path& hitmanDirectory, std::string_view gameVersion, Deadline deadline);
 
-    /// Follows the editor's messages while HITMAN launches with auto_load_scene set to a scene, to tell when that
+    /// Follows NavKitSDKMod's messages while HITMAN launches with auto_load_scene set to a scene, to tell when that
     /// mission is running and that it is the scene HITMAN loaded.
     class MissionLaunchTracker {
     public:
         explicit MissionLaunchTracker(std::string scenePath);
 
-        /// Takes a message from the editor: a sceneLoading event, or the reply to getHitmanEntity.
-        void onEditorMessage(const std::string& message);
+        /// Takes a message from NavKitSDKMod: a sceneLoading event, or the reply to getHitmanEntity.
+        void onNavKitSDKModMessage(const std::string& message);
 
         /// Whether the mission is running. Throws when HITMAN loaded another scene, or a mission is running but the
         /// editor never reported loading it.
@@ -105,8 +105,8 @@ namespace NavKit::LivePipeline {
         std::string otherScene;
     };
 
-    /// On the open editor connection, waits until a mission is running, checking every second, and requires the scene
-    /// HITMAN loaded to be @p scenePath. Logs every 5 seconds while it waits.
+    /// On the open NavKitSDKMod connection, waits until a mission is running, checking every second, and requires the
+    /// scene HITMAN loaded to be @p scenePath. Logs every 5 seconds while it waits.
     void waitForMissionToLoad(const std::string& scenePath, Deadline deadline);
 
     /// Requests a normal shutdown of every HITMAN3.exe from @p hitmanDirectory and waits for each to exit.

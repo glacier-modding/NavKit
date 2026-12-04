@@ -19,6 +19,7 @@
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/WxApplication.h"
 #include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/UpdaterUtils.h"
 #include <wx/msgdlg.h>
 
 namespace {
@@ -248,9 +249,11 @@ void UpdateChecker::performUpdateCheck() {
         }
 
         if (foundPlatformAsset && !latestVersionStr.empty()) {
+            const std::string navKitSDKModVersion = fetchPinnedNavKitSDKModVersion("v" + latestVersionStr);
             {
                 std::lock_guard lock(updateChecker.mutex);
                 updateChecker.latestVersion = "v" + latestVersionStr;
+                updateChecker.latestNavKitSDKModVersion = navKitSDKModVersion;
                 updateChecker.updateUrl = platformUpdateUrl;
                 updateChecker.updateSize = platformUpdateSize;
                 updateChecker.updateSha256 = platformUpdateSha256;
@@ -271,24 +274,75 @@ void UpdateChecker::performUpdateCheck() {
     }
 }
 
+std::string UpdateChecker::fetchPinnedNavKitSDKModVersion(const std::string& tag) {
+    try {
+        httplib::Client cli("https://raw.githubusercontent.com");
+        cli.set_follow_location(true);
+        const auto res = cli.Get("/glacier-modding/NavKit/" + tag + "/CMakeLists.txt");
+        if (res == nullptr || res->status != 200) {
+            Logger::log(NK_WARN, "Could not read the NavKitSDKMod version that NavKit %s needs.", tag.c_str());
+            return {};
+        }
+        std::string version = NavKit::Updater::pinnedNavKitSDKModVersion(res->body);
+        if (!version.empty()) {
+            Logger::log(NK_INFO, "NavKit %s needs NavKitSDKMod %s.", tag.c_str(), version.c_str());
+        }
+        return version;
+    } catch (const std::exception& e) {
+        Logger::log(NK_WARN, "Could not read the NavKitSDKMod version that NavKit %s needs: %s", tag.c_str(), e.what());
+        return {};
+    }
+}
+
 void UpdateChecker::renderUpdatePopup() {
     std::string localLatestVersion;
+    std::string localNavKitSDKModVersion;
     bool localUpdateCheckCompleted;
     bool localIsUpdateAvailable;
     {
         std::lock_guard lock(mutex);
         localLatestVersion = latestVersion;
+        localNavKitSDKModVersion = latestNavKitSDKModVersion;
         localUpdateCheckCompleted = updateCheckCompleted;
         localIsUpdateAvailable = isUpdateAvailable;
     }
 
     if (localUpdateCheckCompleted && localIsUpdateAvailable) {
+        std::string message = "A new version is available: " + localLatestVersion + ".";
+        if (NavKit::Updater::needsNavKitSDKModUpdate(NavKitSDKMod_VERSION, localNavKitSDKModVersion)) {
+            message += " It needs NavKitSDKMod " + localNavKitSDKModVersion + " in the game (this version uses " +
+                NavKitSDKMod_VERSION + ").";
+        }
 #ifdef __APPLE__
-        openUpdateDialog("A new version is available: " + localLatestVersion +
-            ". Would you like to download and install the macOS update?");
+        openUpdateDialog(message + " Would you like to download and install the macOS update?");
 #else
-        openUpdateDialog("A new version is available: " + localLatestVersion + ". Would you like to update?");
+        openUpdateDialog(message + " Would you like to update?");
 #endif
+    }
+}
+
+void UpdateChecker::showNavKitSDKModUpdateDialog() {
+    std::string localLatestVersion;
+    std::string localNavKitSDKModVersion;
+    {
+        std::lock_guard lock(mutex);
+        localLatestVersion = latestVersion;
+        localNavKitSDKModVersion = latestNavKitSDKModVersion;
+    }
+    if (!NavKit::Updater::needsNavKitSDKModUpdate(NavKitSDKMod_VERSION, localNavKitSDKModVersion)) {
+        return;
+    }
+
+    const std::string releaseUrl = NavKit::Updater::navKitSDKModReleaseUrl(localNavKitSDKModVersion);
+    Logger::log(NK_INFO, "NavKit %s needs NavKitSDKMod %s: %s", localLatestVersion.c_str(),
+        localNavKitSDKModVersion.c_str(), releaseUrl.c_str());
+    const std::string message = "NavKit " + localLatestVersion + " needs NavKitSDKMod " + localNavKitSDKModVersion +
+        ". Extracting scenes from the game will not work until you download NavKitSDKMod.dll from its release page "
+        "and copy it to the ZHMModSDK mods folder of the game.\n\nOpen the NavKitSDKMod " +
+        localNavKitSDKModVersion + " release page?";
+    if (wxMessageBox(wxString::FromUTF8(message), "NavKitSDKMod update needed", wxYES_NO | wxICON_WARNING,
+            getMainFrame()) == wxYES) {
+        wxLaunchDefaultBrowser(wxString::FromUTF8(releaseUrl));
     }
 }
 
@@ -527,6 +581,8 @@ void UpdateChecker::performUpdate() {
 void UpdateChecker::openUpdateDialog(const std::string& message) {
     if (wxMessageBox(wxString::FromUTF8(message), "Update available", wxYES_NO | wxICON_INFORMATION, getMainFrame()) ==
         wxYES) {
+        // Updating closes NavKit, so point to the NavKitSDKMod release first.
+        showNavKitSDKModUpdateDialog();
         performUpdate();
     }
 }

@@ -36,6 +36,16 @@ Repeat steps 3 to 5 (without setting `m_ScatterData` again) after moving a box o
 below it. Nothing is placed on slopes steeper than 60 degrees and on water (by default), or where something lies over the ground inside
 the box.
 
+## The game's own scatter
+
+When NavKit extracts a scene, each of the game's scatter containers that links to an SCDA is converted to NavKit
+scatter data: nav.json marks it `"convertedFromScda": true` and keeps the materials it has in the game. **Build SCDAs
+from Scene and GLB** (and the Bulk Generation Tool's **SCDA**) then rebuild its SCDA from those materials and the GLB,
+under the game's own hash, so the rebuilt file replaces the official one and the container needs no change. The game
+paints its scatter over only part of the box, so a rebuilt container only gets plants in the cells of its grid where
+the official SCDA has one, which NavKit extracts from the game; it keeps the official SCDA when that can't be read, as
+does a container without materials. **Settings > Scda Settings** can leave any of them out.
+
 ## Hiding in it
 
 Scattered plants are only drawn. To let characters hide in them, add box volumes over them to a `ZAIAreaEntity`

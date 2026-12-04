@@ -5,6 +5,7 @@
 #include <limits>
 #include <array>
 #include <sstream>
+#include <stdexcept>
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/Logger.h"
@@ -202,8 +203,8 @@ void Scene::loadRoomsAndVolumes(
             Logger::log(NK_INFO, "No Backdrops found in scene file.");
         }
     } catch (const std::exception& e) {
-        recordLoadError(
-            section + " (and every later section of gates/rooms/AI areas/volumes). Are you using the latest ZHMModSDK?",
+        recordLoadError(section +
+                " (and every later section of gates/rooms/AI areas/volumes). Are you using the latest NavKitSDKMod?",
             e.what());
     } catch (...) {
         recordLoadError(section, "unknown error");
@@ -323,6 +324,14 @@ void Scene::showLoadErrorsIfAny() {
     wxTheApp->CallAfter([message] {
         wxMessageBox(wxString::FromUTF8(message), "Scene load failed", wxOK | wxICON_ERROR, getMainFrame());
     });
+}
+
+ScatterData::Conversion Scene::convertGameScatters(const std::string& sceneFile) {
+    ScatterData::Conversion conversion = ScatterData::convertGameScatters(scatters);
+    if (!conversion.converted.empty() && !saveScene(sceneFile)) {
+        throw std::runtime_error("Could not save the converted scatter data to " + sceneFile + ".");
+    }
+    return conversion;
 }
 
 bool Scene::saveScene(const std::string& fileName) const {
