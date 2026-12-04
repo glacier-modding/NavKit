@@ -4,6 +4,8 @@
 #include <charconv>
 #include <limits>
 #include <wx/spinctrl.h>
+#include "../../include/NavKit/util/AbsolutionResources.h"
+#include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/Threading.h"
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/module/Airg.h"
@@ -52,6 +54,7 @@ void NavKitSettings::resetDefaults(DialogSettings& settings) {
     settings.hitmanFolder.clear();
     settings.outputFolder = defaultOutputFolder();
     settings.blenderPath.clear();
+    settings.absolutionFolder.clear();
     settings.showDebugLogs = false;
     settings.darkMode = true;
     settings.maxThreads = Threading::defaultMaxThreads();
@@ -66,6 +69,8 @@ void NavKitSettings::setDialogInputs(wxDialog* dialog, const DialogSettings& tem
         ->ChangeValue(wxString::FromUTF8(tempSettings.outputFolder));
     static_cast<wxTextCtrl*>(dialog->FindWindow(IDC_EDIT_BLENDER_PATH))
         ->ChangeValue(wxString::FromUTF8(tempSettings.blenderPath));
+    static_cast<wxTextCtrl*>(dialog->FindWindow(IDC_EDIT_ABSOLUTION_PATH))
+        ->ChangeValue(wxString::FromUTF8(tempSettings.absolutionFolder));
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_SHOW_DEBUG_LOGS))->SetValue(tempSettings.showDebugLogs);
 #ifdef __WXMSW__
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_DARK_MODE))->SetValue(tempSettings.darkMode);
@@ -83,10 +88,10 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         return;
     }
     auto* dialog = new wxDialog(
-        parent != nullptr ? parent : getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(640, 380));
+        parent != nullptr ? parent : getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(680, 420));
     hSettingsDialog = dialog;
-    auto settings = std::make_shared<DialogSettings>(DialogSettings{
-        backgroundColor, hitmanFolder, outputFolder, blenderPath, showDebugLogs, Threading::getMaxThreads(), darkMode});
+    auto settings = std::make_shared<DialogSettings>(DialogSettings{backgroundColor, hitmanFolder, outputFolder,
+        blenderPath, absolutionFolder, showDebugLogs, Threading::getMaxThreads(), darkMode});
     auto* layout = new wxFlexGridSizer(0, 3, 10, 8);
 #ifdef __WXMSW__
     layout->Add(new wxStaticText(dialog, wxID_ANY, "Appearance:"), 0, wxALIGN_CENTER_VERTICAL);
@@ -98,10 +103,11 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
     layout->Add(new wxStaticText(dialog, wxID_ANY, "Background Color:"), 0, wxALIGN_CENTER_VERTICAL);
     layout->Add(new wxSlider(dialog, IDC_SLIDER_BG_COLOR, 0, 0, 100), 1, wxEXPAND);
     layout->AddSpacer(1);
-    const std::array<std::tuple<int, int, const char*>, 3> paths = {{
+    const std::array<std::tuple<int, int, const char*>, 4> paths = {{
         {IDC_EDIT_HITMAN_PATH, IDC_BUTTON_BROWSE_HITMAN, "Hitman Directory:"},
         {IDC_EDIT_OUTPUT_PATH, IDC_BUTTON_BROWSE_OUTPUT, "Output Directory:"},
         {IDC_EDIT_BLENDER_PATH, IDC_BUTTON_BROWSE_BLENDER, "Blender Executable:"},
+        {IDC_EDIT_ABSOLUTION_PATH, IDC_BUTTON_BROWSE_ABSOLUTION, "Absolution Directory (optional):"},
     }};
     for (const auto& [textId, buttonId, label] : paths) {
         layout->Add(new wxStaticText(dialog, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
@@ -150,6 +156,10 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
             if (const char* file = SceneMesh::openSetBlenderFileDialog()) {
                 settings->blenderPath = file;
             }
+        } else if (event.GetId() == IDC_BUTTON_BROWSE_ABSOLUTION) {
+            if (const char* folder = FileUtil::openNfdFolderDialog(absolutionFolder.data())) {
+                settings->absolutionFolder = folder;
+            }
         } else if (event.GetId() == IDC_BUTTON_RESET_DEFAULTS) {
             resetDefaults(*settings);
         }
@@ -172,6 +182,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         setHitmanFolder(settings->hitmanFolder);
         setOutputFolder(settings->outputFolder);
         setBlenderFile(settings->blenderPath);
+        setAbsolutionFolder(settings->absolutionFolder);
         showDebugLogs = settings->showDebugLogs;
         darkMode = settings->darkMode;
         PersistedSettings& persisted = PersistedSettings::getInstance();
@@ -179,6 +190,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         persisted.setValue("NavKit", "hitman", settings->hitmanFolder);
         persisted.setValue("NavKit", "output", settings->outputFolder);
         persisted.setValue("NavKit", "blender", settings->blenderPath);
+        persisted.setValue("NavKit", "absolution", settings->absolutionFolder);
         persisted.setValue("NavKit", "showDebugLogs", settings->showDebugLogs ? "true" : "false");
         persisted.setValue("NavKit", "maxThreads", std::to_string(settings->maxThreads));
         persisted.setValue("NavKit", "darkMode", darkMode ? "true" : "false");
@@ -218,6 +230,7 @@ void NavKitSettings::loadSettings(const bool scanRpkgFiles) {
     setHitmanFolder(hitmanFolder, scanRpkgFiles);
     setOutputFolder(outputFolder);
     setBlenderFile(blenderPath);
+    setAbsolutionFolder(persistedSettings.getValue("NavKit", "absolution", ""));
     showDebugLogs = strcmp(persistedSettings.getValue("NavKit", "showDebugLogs", "false"), "true") == 0;
     darkMode = strcmp(persistedSettings.getValue("NavKit", "darkMode", "true"), "true") == 0;
 }
@@ -260,5 +273,20 @@ void NavKitSettings::setBlenderFile(const std::string& fileName) {
     } else {
         Logger::log(NK_WARN, ("Could not find Blender exe path: " + fileName).c_str());
         shouldOpenSettingsDialog = true;
+    }
+}
+
+void NavKitSettings::setAbsolutionFolder(const std::string& folderName) {
+    // Optional, so an unset or missing folder does not open the settings dialog as the required folders do.
+    if (folderName.empty()) {
+        absolutionFolder.clear();
+        return;
+    }
+    if (!AbsolutionResources::runtimeFolder(std::filesystem::u8path(folderName)).empty()) {
+        absolutionFolder = folderName;
+        Logger::log(NK_INFO, ("Setting Absolution folder to: " + absolutionFolder).c_str());
+    } else {
+        absolutionFolder.clear();
+        Logger::log(NK_WARN, ("Not a Hitman: Absolution folder: " + folderName).c_str());
     }
 }

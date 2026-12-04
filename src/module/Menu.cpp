@@ -49,6 +49,7 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_OPEN_GLB, "Open &GLB");
     file->Append(IDM_FILE_OPEN_NAVP, "Open &Navp");
     file->Append(IDM_FILE_OPEN_NAVP_FROM_RPKG, "Open Navp from &Rpkg");
+    file->Append(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, "Open Navp from A&bsolution");
     file->Append(IDM_FILE_OPEN_AIRG, "Open &Airg");
     file->Append(IDM_FILE_OPEN_AIRG_FROM_RPKG, "Open Airg from &Rpkg");
     file->Append(IDM_FILE_OPEN_CRMD, "Open &Crmd");
@@ -263,6 +264,8 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_OPEN_AIRG, airg.canLoad());
     setMenuItemEnabled(IDM_FILE_OPEN_GLB, obj.canLoad());
     setMenuItemEnabled(IDM_FILE_OPEN_NAVP_FROM_RPKG, Rpkg::canExtract());
+    setMenuItemEnabled(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION,
+        !NavKitSettings::getInstance().absolutionFolder.empty() && !navp.loading && !navp.building);
     setMenuItemEnabled(IDM_FILE_OPEN_AIRG_FROM_RPKG, Rpkg::canExtract());
     const bool crmdBusy = crmd.loading || crmd.saving || crmd.building;
     const bool projectBusy = Project::getInstance().isBusy();
@@ -337,16 +340,17 @@ void Menu::updateMenuState() {
     if (projectBusy) {
         for (const int menuId : {IDM_FILE_NEW_SCENE, IDM_FILE_NEW_SCENE_MESH, IDM_FILE_NEW_NAVP, IDM_FILE_NEW_AIRG,
                  IDM_FILE_NEW_CRMD, IDM_FILE_NEW_GFXF, IDM_FILE_OPEN_SCENE, IDM_FILE_OPEN_GLB, IDM_FILE_OPEN_NAVP,
-                 IDM_FILE_OPEN_NAVP_FROM_RPKG, IDM_FILE_OPEN_AIRG, IDM_FILE_OPEN_AIRG_FROM_RPKG, IDM_FILE_OPEN_CRMD,
-                 IDM_FILE_OPEN_CRMD_FROM_RPKG, IDM_FILE_OPEN_GFXF, IDM_FILE_OPEN_GFXF_FROM_RPKG, IDM_FILE_OPEN_GFX,
-                 IDM_FILE_SAVE_SCENE, IDM_FILE_SAVE_GLB, IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP, IDM_FILE_SAVE_AIRG,
-                 IDM_FILE_SAVE_CRMD, IDM_FILE_SAVE_GFXF, IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS,
-                 IDM_EDIT_NAVP_PLANNER_EXCLUDED, IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT,
-                 IDM_EXTRACT_SCENE, IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL,
-                 IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE,
-                 IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG,
-                 IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL, IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG,
-                 IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS, IDM_FILE_OPEN_SCDA, IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
+                 IDM_FILE_OPEN_NAVP_FROM_RPKG, IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, IDM_FILE_OPEN_AIRG,
+                 IDM_FILE_OPEN_AIRG_FROM_RPKG, IDM_FILE_OPEN_CRMD, IDM_FILE_OPEN_CRMD_FROM_RPKG, IDM_FILE_OPEN_GFXF,
+                 IDM_FILE_OPEN_GFXF_FROM_RPKG, IDM_FILE_OPEN_GFX, IDM_FILE_SAVE_SCENE, IDM_FILE_SAVE_GLB,
+                 IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP, IDM_FILE_SAVE_AIRG, IDM_FILE_SAVE_CRMD, IDM_FILE_SAVE_GFXF,
+                 IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS, IDM_EDIT_NAVP_PLANNER_EXCLUDED,
+                 IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT, IDM_EXTRACT_SCENE,
+                 IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL, IDM_BUILD_GLB_FROM_SCENE,
+                 IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE, IDM_BUILD_BLEND_AND_GLB_FROM_SCENE,
+                 IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG, IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL,
+                 IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG, IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS,
+                 IDM_FILE_OPEN_SCDA, IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
             setMenuItemEnabled(menuId, false);
         }
     }
@@ -448,6 +452,10 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_FILE_OPEN_NAVP_FROM_RPKG:
         Navp::getInstance().showExtractNavpDialog();
         Logger::log(NK_DEBUG, "File -> Open Navp from Rpkg clicked");
+        break;
+    case IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION:
+        Navp::getInstance().showOpenNavpFromAbsolutionDialog();
+        Logger::log(NK_DEBUG, "File -> Open Navp from Absolution clicked");
         break;
     case IDM_FILE_OPEN_AIRG:
         Airg::getInstance().handleOpenAirgClicked();

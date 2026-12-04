@@ -66,13 +66,18 @@
 <p><b>Requirement:</b> Another GLB load must not be in progress.</p>
 
 <h3><a name="open-navp">Open Navp</a></h3>
-<p>Loads a NavPower navigation mesh.</p>
-<p>Provides an existing navigation mesh to inspect or edit.</p>
+<p>Loads a NavPower navigation mesh, or a Hitman: Absolution navmesh (NMSH).</p>
+<p>Provides an existing navigation mesh to inspect or edit. An NMSH is converted to a Navp JSON in the output folder's nmsh folder and loaded from it, so it can be saved as a Navp.</p>
 
 <h3><a name="open-navp-from-rpkg">Open Navp from Rpkg</a></h3>
 <p>Opens a picker to extract and load a Navp from game resource packages.</p>
 <p>Loads a Navp from game resource packages without a separate manual extraction step.</p>
 <p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings and use a recognized game version so the package index is ready.</p>
+
+<h3><a name="open-navp-from-absolution">Open Navp from Absolution</a></h3>
+<p>Opens a picker of the Hitman: Absolution level navmeshes (NMSH), by level, to extract and load one.</p>
+<p>Extracts the navmesh to the output folder's nmsh folder and loads it as Open Navp loads an NMSH.</p>
+<p><b>Requirement:</b> Set the Absolution Directory in NavKit Settings.</p>
 
 <h3><a name="open-airg">Open Airg</a></h3>
 <p>Loads an AIRG file.</p>

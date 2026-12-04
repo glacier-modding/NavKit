@@ -16,6 +16,7 @@ set(MODEL_SOURCES
         model/ReasoningGrid.cpp
         model/VisionData.cpp
         model/Json.cpp
+        model/Nmsh.cpp
         model/VoxelSpace.cpp
 )
 set(NAVWEAKNESS_SOURCES
@@ -55,6 +56,7 @@ set(RENDER_SOURCES
         render/stb_image_impl.cpp
 )
 set(UTIL_SOURCES
+        util/AbsolutionResources.cpp
         util/BridgeJoiner.cpp
         util/CommandRunner.cpp
         util/CrowdMapBuilder.cpp

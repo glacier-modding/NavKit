@@ -15,6 +15,7 @@
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/model/Json.h"
+#include "../../include/NavKit/model/Nmsh.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/InputHandler.h"
 #include "../../include/NavKit/module/Logger.h"
@@ -31,6 +32,7 @@
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include "../../include/NavKit/module/SceneExtract.h"
+#include "../../include/NavKit/util/AbsolutionResources.h"
 #include "../../include/NavKit/util/BridgeJoiner.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
@@ -50,6 +52,8 @@ Navp::Navp() :
 Navp::~Navp() = default;
 
 wxDialog* Navp::hNavpDialog = nullptr;
+wxDialog* Navp::hAbsolutionNavpDialog = nullptr;
+std::vector<AbsolutionResources::NavMeshResource> Navp::absolutionNavMeshes;
 std::string Navp::selectedRpkgNavp{};
 std::map<std::string, std::string> Navp::navpHashIoiStringMap;
 std::mutex Navp::navpHashIoiStringMapMutex;
@@ -369,8 +373,9 @@ void Navp::renderExclusionBoxesForHitTest() const {
 }
 
 char* Navp::openLoadNavpFileDialog() {
-    nfdu8filteritem_t filters[2] = {{"Navp files", "NAVP"}, {"Navp.json files", "navp.json"}};
-    return FileUtil::openNfdLoadDialog(filters, 2);
+    nfdu8filteritem_t filters[3] = {
+        {"Navp files", "NAVP"}, {"Navp.json files", "navp.json"}, {"Hitman: Absolution navmesh files", "NMSH"}};
+    return FileUtil::openNfdLoadDialog(filters, 3);
 }
 
 char* Navp::openSaveNavpFileDialog() {
@@ -997,7 +1002,45 @@ bool Navp::loadNavpFromFile(const std::string& fileName) {
         backgroundWorker.emplace(&Navp::loadNavMesh, this, lastLoadNavpFile, false, false, false);
         return true;
     }
+    if (extension == "NMSH") {
+        Logger::log(NK_INFO, ("Loading Absolution Nmsh file: '" + fileName + "'...").c_str());
+        loading = true;
+        source = FileSource::disk(fileName);
+        backgroundWorker.emplace(&Navp::loadNmsh, this, lastLoadNavpFile);
+        return true;
+    }
     return false;
+}
+
+std::filesystem::path Navp::convertNmshToNavpJson(const std::filesystem::path& nmshPath) {
+    const Nmsh nmsh = Nmsh::load(nmshPath);
+    const std::filesystem::path outputDirectory =
+        std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "nmsh";
+    std::filesystem::create_directories(outputDirectory);
+    const std::filesystem::path jsonPath = outputDirectory / (nmshPath.stem().string() + ".navp.json");
+    std::ofstream json(jsonPath, std::ios::trunc);
+    if (!json) {
+        throw std::runtime_error("Could not write " + jsonPath.string());
+    }
+    nmsh.writeNavpJson(json);
+    json.close();
+    Logger::log(NK_INFO, "Converted Nmsh with %zu polygons and %zu vertices to '%s'.", nmsh.polygons.size(),
+        nmsh.vertices.size(), jsonPath.string().c_str());
+    return jsonPath;
+}
+
+void Navp::loadNmsh(const std::string& fileName) {
+    std::filesystem::path jsonPath;
+    try {
+        jsonPath = convertNmshToNavpJson(std::filesystem::u8path(fileName));
+    } catch (const std::exception& e) {
+        ErrorHandler::openErrorDialog("Error loading Nmsh file '" + fileName + "': " + e.what());
+        Logger::log(NK_ERROR, ("Error loading Nmsh file '" + fileName + "': " + e.what()).c_str());
+        loading = false;
+        Menu::updateMenuState();
+        return;
+    }
+    loadNavMesh(jsonPath.string(), true, false, false);
 }
 
 void Navp::handleOpenNavpClicked() {
@@ -1290,6 +1333,100 @@ void Navp::showExtractNavpDialog() {
     dialog->Bind(wxEVT_CLOSE_WINDOW, [dialog](wxCloseEvent&) {
         if (hNavpDialog == dialog) {
             hNavpDialog = nullptr;
+        }
+        dialog->Destroy();
+    });
+    dialog->Layout();
+    dialog->CentreOnParent();
+    dialog->Show();
+}
+
+bool Navp::extractNavpFromAbsolution(const AbsolutionResources::NavMeshResource& resource) {
+    std::filesystem::path nmshPath;
+    try {
+        const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
+        const std::filesystem::path outputDirectory =
+            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "nmsh";
+        std::filesystem::create_directories(outputDirectory);
+        nmshPath = outputDirectory / resource.fileName();
+        std::ofstream file(nmshPath, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        if (!file) {
+            throw std::runtime_error("Could not write " + nmshPath.string());
+        }
+    } catch (const std::exception& e) {
+        ErrorHandler::openErrorDialog("Error extracting Nmsh " + resource.displayName() + ": " + e.what());
+        Logger::log(NK_ERROR, ("Error extracting Nmsh " + resource.displayName() + ": " + e.what()).c_str());
+        return false;
+    }
+    Navp& navp = getInstance();
+    navp.loadedNavpText = resource.displayName();
+    return navp.loadNavpFromFile(nmshPath.string());
+}
+
+void Navp::showOpenNavpFromAbsolutionDialog() {
+    if (hAbsolutionNavpDialog) {
+        hAbsolutionNavpDialog->Raise();
+        return;
+    }
+    const std::string& absolutionFolder = NavKitSettings::getInstance().absolutionFolder;
+    if (absolutionFolder.empty()) {
+        ErrorHandler::openErrorDialog("Set the Absolution Directory in NavKit Settings to open its navmeshes.");
+        return;
+    }
+    try {
+        absolutionNavMeshes = AbsolutionResources::findNavMeshes(std::filesystem::u8path(absolutionFolder));
+    } catch (const std::exception& e) {
+        ErrorHandler::openErrorDialog("Error finding Absolution navmeshes: " + std::string(e.what()));
+        Logger::log(NK_ERROR, "Error finding Absolution navmeshes: %s", e.what());
+        return;
+    }
+    Logger::log(NK_INFO, "Found %zu Absolution navmeshes.", absolutionNavMeshes.size());
+    if (absolutionNavMeshes.empty()) {
+        ErrorHandler::openErrorDialog("Found no navmeshes in the Absolution folder: " + absolutionFolder);
+        return;
+    }
+
+    auto* dialog = new wxDialog(getMainFrame(), wxID_ANY, "Load Navp from Hitman: Absolution", wxDefaultPosition,
+        wxSize(600, 450), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    hAbsolutionNavpDialog = dialog;
+    auto* picker = new FilteredListPicker(dialog, IDC_COMBOBOX_ABSOLUTION_NMSH);
+    std::vector<std::string> items;
+    items.reserve(absolutionNavMeshes.size());
+    for (const AbsolutionResources::NavMeshResource& resource : absolutionNavMeshes) {
+        items.push_back(resource.displayName());
+    }
+    picker->setItems(std::move(items));
+    auto* buttons = new wxStdDialogButtonSizer();
+    auto* open = new wxButton(dialog, wxID_OK, "Open Navp");
+    auto* cancel = new wxButton(dialog, wxID_CANCEL, "Cancel");
+    buttons->AddButton(open);
+    buttons->AddButton(cancel);
+    buttons->Realize();
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(new wxStaticText(dialog, wxID_ANY, "Absolution level navmesh (Nmsh) to extract and load"), 0, wxALL, 10);
+    sizer->Add(picker, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(buttons, 0, wxALIGN_RIGHT | wxALL, 10);
+    dialog->SetSizer(sizer);
+    open->Bind(wxEVT_BUTTON, [dialog, picker](wxCommandEvent&) {
+        const std::string selection = picker->getSelection();
+        for (const AbsolutionResources::NavMeshResource& resource : absolutionNavMeshes) {
+            if (resource.displayName() == selection) {
+                extractNavpFromAbsolution(resource);
+                break;
+            }
+        }
+        dialog->Close();
+    });
+    cancel->Bind(wxEVT_BUTTON, [dialog](wxCommandEvent&) { dialog->Close(); });
+    picker->onActivate([open] {
+        wxCommandEvent clickEvent(wxEVT_BUTTON, open->GetId());
+        clickEvent.SetEventObject(open);
+        open->ProcessWindowEvent(clickEvent);
+    });
+    dialog->Bind(wxEVT_CLOSE_WINDOW, [dialog](wxCloseEvent&) {
+        if (hAbsolutionNavpDialog == dialog) {
+            hAbsolutionNavpDialog = nullptr;
         }
         dialog->Destroy();
     });

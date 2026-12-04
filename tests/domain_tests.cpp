@@ -4,6 +4,9 @@
 #include "../include/NavKit/UiIds.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
 #include "../include/NavKit/model/Json.h"
+#include "../include/NavKit/model/Nmsh.h"
+#include "../include/NavWeakness/NavWeakness.h"
+#include "../include/NavKit/util/AbsolutionResources.h"
 #include "../include/NavKit/model/ReasoningGrid.h"
 #include "../include/NavKit/model/VisionData.h"
 #include "../include/NavKit/model/VoxelSpace.h"
@@ -38,6 +41,7 @@
 #include <DetourNavMeshBuilder.h>
 #include <DetourNavMeshQuery.h>
 #include <cfloat>
+#include <cstdlib>
 #include <cstring>
 #include <GL/glew.h>
 #include <assimp/Exporter.hpp>
@@ -2199,6 +2203,127 @@ namespace {
         navp.navpLoaded = false;
     }
 
+    /// Two unit squares side by side, in NMSH's layout: polygon 0 is flat, polygon 1 is steps, and they share the edge
+    /// from (1, 0) to (1, 1).
+    std::vector<uint8_t> buildTwoSquareNmsh() {
+        std::vector<uint8_t> data;
+        const auto put = [&data](const auto value) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+            data.insert(data.end(), bytes, bytes + sizeof(value));
+        };
+        data.insert(data.end(), {'H', 'S', 'M', 'N'});
+        for (const uint32_t value : {2000u, 2u, 8u, 6u, 0u}) {
+            put(value);
+        }
+        for (const uint16_t offset : {0, 4, 8}) {
+            put(offset);
+        }
+        // Counter-clockwise from above. Neighbor i is across the edge from vertex i to vertex i + 1.
+        for (const uint16_t value : {0, 1, 2, 3, 0xFFFF, 1, 0xFFFF, 0xFFFF}) {
+            put(value);
+        }
+        for (const uint16_t value : {1, 4, 5, 2, 0xFFFF, 0xFFFF, 0xFFFF, 0}) {
+            put(value);
+        }
+        for (const float value :
+            {0.f, 0.f, 3.f, 1.f, 0.f, 3.f, 1.f, 1.f, 3.f, 0.f, 1.f, 3.f, 2.f, 0.f, 3.f, 2.f, 1.f, 3.f}) {
+            put(value);
+        }
+        for (const uint16_t value : std::initializer_list<uint16_t>{Nmsh::flagFlat, Nmsh::flagSteps, 0, 0}) {
+            put(value);
+        }
+        for (int i = 0; i < 4; ++i) {
+            put(0.f);
+        }
+        return data;
+    }
+
+    void testNmshParsing() {
+        std::vector<uint8_t> data = buildTwoSquareNmsh();
+        check(Nmsh::hasMagic(data.data(), data.size()), "NMSH data should be recognized by its magic");
+        const Nmsh nmsh = Nmsh::parse(data);
+        check(nmsh.version == 2000, "NMSH version should be read");
+        check(nmsh.polygons.size() == 2 && nmsh.vertices.size() == 6, "NMSH counts should be read");
+        check(nmsh.polygons[1].vertices == std::vector<uint16_t>{1, 4, 5, 2}, "NMSH vertex indices should be read");
+        check(
+            nmsh.polygons[0].neighbors[1] == 1 && nmsh.polygons[1].neighbors[3] == 0, "NMSH neighbors should be read");
+        check(nmsh.polygons[1].flags == Nmsh::flagSteps, "NMSH polygon flags should be read");
+        check(nmsh.groups.size() == 1, "NMSH group data should be read");
+        checkNear(nmsh.vertices[5][0], 2.0f);
+        checkNear(nmsh.vertices[5][2], 3.0f);
+
+        const auto rejects = [](const std::vector<uint8_t>& bytes) {
+            try {
+                Nmsh::parse(bytes);
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        std::vector<uint8_t> wrongMagic = data;
+        wrongMagic[0] = 'X';
+        check(rejects(wrongMagic), "NMSH without its magic should be rejected");
+        std::vector<uint8_t> badVertex = data;
+        badVertex[24 + 6] = 9;
+        check(rejects(badVertex), "NMSH with a vertex index past the vertices should be rejected");
+        check(rejects(std::vector<uint8_t>(data.begin(), data.begin() + 60)), "truncated NMSH should be rejected");
+    }
+
+    void testNmshLoadsAsNavp() {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("navkit-nmsh-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                ".navp.json");
+        {
+            std::ofstream json(path);
+            Nmsh::parse(buildTwoSquareNmsh()).writeNavpJson(json);
+        }
+        NavPower::NavMesh navMesh = NavWeakness::LoadNavMeshFromJson(path.string().c_str());
+        std::filesystem::remove(path);
+        check(navMesh.m_aSections.size() == 1 && navMesh.m_aSections[0].m_aNavGraphs.size() == 1,
+            "NMSH should convert to one nav graph");
+        std::vector<NavPower::Area>& areas = navMesh.m_aSections[0].m_aNavGraphs[0].m_areas;
+        check(areas.size() == 2, "each NMSH polygon should become an area");
+        check(areas[0].m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_FLAT, "flat polygons should be flat");
+        check(areas[1].m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS, "steps polygons should be steps");
+        for (NavPower::Area& area : areas) {
+            check(area.m_edges.size() == 4, "areas should keep their polygon's sides");
+            check(area.CalculateNormal().Z > 0.99f, "areas should wind clockwise as NavPower areas do");
+        }
+        // Area 0 runs (0,0) (0,1) (1,1) (1,0): its third edge is the one shared with area 1.
+        checkNear(areas[0].m_edges[1]->m_pos.Y, 1.0f);
+        check(areas[0].m_edges[2]->m_pAdjArea == areas[1].m_area, "the shared edge should link area 0 to area 1");
+        int linkedEdges = 0;
+        for (const NavPower::Area& area : areas) {
+            for (const NavPower::Binary::Edge* edge : area.m_edges) {
+                linkedEdges += edge->m_pAdjArea != nullptr;
+            }
+        }
+        check(linkedEdges == 2, "only the shared edge should link the areas, once from each side");
+        checkNear(areas[1].m_edges[0]->m_pos.Z, 3.0f);
+    }
+
+    /// Finds every navmesh of the Hitman: Absolution install in NAVKIT_ABSOLUTION_FOLDER and loads each as a Navp.
+    void testAbsolutionNavMeshes(const std::filesystem::path& absolutionFolder) {
+        const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
+            AbsolutionResources::findNavMeshes(absolutionFolder);
+        check(!navMeshes.empty(), "an Absolution install should have navmeshes");
+        const std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("navkit-absolution-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                ".navp.json");
+        for (const AbsolutionResources::NavMeshResource& resource : navMeshes) {
+            const Nmsh nmsh = Nmsh::parse(AbsolutionResources::readResource(resource));
+            {
+                std::ofstream json(path, std::ios::trunc);
+                nmsh.writeNavpJson(json);
+            }
+            NavPower::NavMesh navMesh = NavWeakness::LoadNavMeshFromJson(path.string().c_str());
+            const size_t areaCount = navMesh.m_aSections.at(0).m_aNavGraphs.at(0).m_areas.size();
+            check(areaCount == nmsh.polygons.size(), "every Absolution polygon should become an area");
+            std::cout << "  " << resource.displayName() << ": " << areaCount << " areas" << std::endl;
+        }
+        std::filesystem::remove(path);
+    }
+
     void testModuleDefaultsAndRpkgGating() {
         Grid& grid = Grid::getInstance();
         const float originalSpacing = grid.spacing;
@@ -3319,6 +3444,14 @@ void runDomainTests() {
     run("Recast adapter geometry loading and coordinate conversion", testRecastAdapterGeometrySurface);
     run("Waypoint connections respect walls and the path budget", testWaypointConnectionsRespectWalls);
     run("Navp binary fixture loading", testNavpBinaryLoading);
+    run("NMSH parsing", testNmshParsing);
+    run("NMSH loads as a Navp", testNmshLoadsAsNavp);
+    if (const char* absolutionFolder = std::getenv("NAVKIT_ABSOLUTION_FOLDER")) {
+        run("Absolution navmeshes load as Navps",
+            [absolutionFolder] { testAbsolutionNavMeshes(std::filesystem::u8path(absolutionFolder)); });
+    } else {
+        std::cout << "[skip] Absolution navmeshes load as Navps (needs NAVKIT_ABSOLUTION_FOLDER)" << std::endl;
+    }
     run("Marker handles arbitrary mesh names", testMarkerObjectNames);
     run("Module defaults and extraction gating", testModuleDefaultsAndRpkgGating);
     run("Module state and capability predicates", testModuleStateAndCapabilities);

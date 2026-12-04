@@ -12,6 +12,7 @@
 #include "../../NavWeakness/NavPower.h"
 #include "../model/FileSource.h"
 #include "../model/Json.h"
+#include "../util/AbsolutionResources.h"
 
 struct Vec3;
 
@@ -98,6 +99,18 @@ public:
 
     static bool extractNavpFromRpkgs(const std::string& hash);
 
+    /// Lists the navmeshes (NMSH) of the Hitman: Absolution install set in NavKit Settings, to extract and load one.
+    void showOpenNavpFromAbsolutionDialog();
+
+    static bool extractNavpFromAbsolution(const AbsolutionResources::NavMeshResource& resource);
+
+    /// Converts an Absolution NMSH to a Navp JSON in the output folder's nmsh folder, and returns the JSON's path.
+    static std::filesystem::path convertNmshToNavpJson(const std::filesystem::path& nmshPath);
+
+    static wxDialog* hAbsolutionNavpDialog;
+
+    static std::vector<AbsolutionResources::NavMeshResource> absolutionNavMeshes;
+
     void buildAreaMaps();
 
     struct CachedKdNode {
@@ -181,6 +194,9 @@ public:
     void joinBridges() const;
 
     void loadNavMesh(const std::string& fileName, bool isFromJson, bool isFromBuildingNavp, bool isFromBuildingAirg);
+
+    /// Loads an Absolution NMSH by converting it to a Navp JSON first.
+    void loadNmsh(const std::string& fileName);
 
     std::atomic<bool> navpBuildDone{false};
 

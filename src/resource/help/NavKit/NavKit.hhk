@@ -64,6 +64,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Open GLB"><param name="Local" value="file.htm#open-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Navp"><param name="Local" value="file.htm#open-navp"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Navp from Rpkg"><param name="Local" value="file.htm#open-navp-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Navp from Absolution"><param name="Local" value="file.htm#open-navp-from-absolution"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Project"><param name="Local" value="file.htm#open-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Scda"><param name="Local" value="file.htm#open-scda"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Scda from Rpkg"><param name="Local" value="file.htm#open-scda-from-rpkg"></object>
