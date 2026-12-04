@@ -35,6 +35,7 @@
 #include "../include/NavKit/util/Pathfinding.h"
 #include "../include/RecastDemo/UnpartitionedAreaRegions.h"
 #include "../include/RecastDemo/InputGeom.h"
+#include "../include/RecastDemo/MeshLoaderGlb.h"
 #include <Recast.h>
 #include "../include/ResourceLib_HM3/Generated/HM3/ZHMGen.h"
 #include <DetourNavMesh.h>
@@ -2143,6 +2144,69 @@ namespace {
             "tile settings should remain valid after setting a mesh bound");
     }
 
+    /// A GLB like an instance or copy scene mesh build's: one triangle mesh with no material, used by two nodes
+    /// named <hash>_<entity ID> and moved to x = 10 and x = -20.
+    std::string buildSharedMeshGlb() {
+        const float positions[] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+        const std::string json =
+            R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+            R"("nodes":[{"name":"00000000000000AA_00000000000000a1","mesh":0,"translation":[10,0,0]},)"
+            R"({"name":"00000000000000AA_00000000000000a2","mesh":0,"translation":[-20,0,0]}],)"
+            R"("meshes":[{"name":"00000000000000AA","primitives":[{"attributes":{"POSITION":0}}]}],)"
+            R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",)"
+            R"("min":[0,0,0],"max":[1,0,1]}],"bufferViews":[{"buffer":0,"byteLength":36}],)"
+            R"("buffers":[{"byteLength":36}]})";
+        std::string paddedJson = json + std::string((4 - json.size() % 4) % 4, ' ');
+        std::string glb;
+        const auto put = [&glb](const uint32_t value) {
+            glb.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        };
+        glb += "glTF";
+        put(2);
+        put(static_cast<uint32_t>(12 + 8 + paddedJson.size() + 8 + sizeof(positions)));
+        put(static_cast<uint32_t>(paddedJson.size()));
+        glb += "JSON";
+        glb += paddedJson;
+        put(sizeof(positions));
+        glb.append("BIN\0", 4);
+        glb.append(reinterpret_cast<const char*>(positions), sizeof(positions));
+        return glb;
+    }
+
+    void testGlbObjectsAreNamedByNode() {
+        const std::filesystem::path glbPath = std::filesystem::temp_directory_path() /
+            ("NavKitSharedMesh_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                ".glb");
+        {
+            std::ofstream file(glbPath, std::ios::binary);
+            file << buildSharedMeshGlb();
+        }
+        auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
+        const auto savedRanges = ranges;
+        {
+            rcMeshLoaderGlb loader;
+            check(loader.load(glbPath.string()), "a GLB of nodes sharing a mesh should load");
+            // The meshes have no material, which once made the loader join them into one object.
+            check(loader.getTriCount() == 2, "each node should get its own copy of the shared mesh");
+            check(ranges.size() == 2, "each node should get its own triangle range");
+            if (ranges.size() == 2) {
+                check(
+                    ranges[0].first == "00000000000000AA_00000000000000a1" && ranges[0].second == std::make_pair(0, 1),
+                    "the first node's triangle should carry its name, not the mesh's");
+                check(
+                    ranges[1].first == "00000000000000AA_00000000000000a2" && ranges[1].second == std::make_pair(1, 2),
+                    "the second node's triangle should carry its name, not the mesh's");
+            }
+            const float* verts = loader.getVerts();
+            const int* tris = loader.getTris();
+            checkNear(verts[tris[0] * 3], 10.f);
+            checkNear(verts[tris[3] * 3], -20.f);
+            checkNear(verts[tris[4] * 3], -19.f);
+        }
+        ranges = savedRanges;
+        std::filesystem::remove(glbPath);
+    }
+
     void testMarkerObjectNames() {
         auto& adapter = RecastAdapter::getInstance();
         auto& scene = Scene::getInstance();
@@ -3453,6 +3517,7 @@ void runDomainTests() {
         std::cout << "[skip] Absolution navmeshes load as Navps (needs NAVKIT_ABSOLUTION_FOLDER)" << std::endl;
     }
     run("Marker handles arbitrary mesh names", testMarkerObjectNames);
+    run("GLB objects are named by node", testGlbObjectsAreNamedByNode);
     run("Module defaults and extraction gating", testModuleDefaultsAndRpkgGating);
     run("Module state and capability predicates", testModuleStateAndCapabilities);
     run("Clear and New Project file menu options", testClearAndNewProjectOptions);

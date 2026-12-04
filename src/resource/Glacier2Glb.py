@@ -3003,6 +3003,10 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
 
                     mesh.update()
                     attr_obj = bpy.data.objects.new(mesh_hash + "_placement", mesh)
+                    # The GLB export makes an object per point, named like a copy build's, from these.
+                    attr_obj[PLACEMENT_MESH_HASH] = mesh_hash
+                    attr_obj[PLACEMENT_ENTITY_IDS] = ",".join(
+                        transforms[mesh_hash][i]["id"] for i in instance_indices)
                     room_collection.objects.link(attr_obj)
 
                     modifier = attr_obj.modifiers.new(name="GeometryNodes", type='NODES')
@@ -3192,11 +3196,55 @@ def main():
     return None
 
 
+# Custom properties of an instance build's placement objects: the hash of the mesh they place, and the IDs of the
+# entities at their points, comma-separated and in point order.
+PLACEMENT_MESH_HASH = "navkit_mesh_hash"
+PLACEMENT_ENTITY_IDS = "navkit_entity_ids"
+
+
+def split_placement_into_entity_objects(obj, source_object):
+    """Replaces an instance build's placement object with an object per point, named <mesh hash>_<entity ID> like a
+    copy build's objects, so that NavKit can tell which entity a point of the GLB belongs to. The objects share the
+    source object's mesh, so the GLB stores it once. Returns False, changing nothing, when the placement object has no
+    entity IDs (it is from an older .blend) or they don't match its points."""
+    entity_ids = obj.get(PLACEMENT_ENTITY_IDS)
+    mesh_hash = obj.get(PLACEMENT_MESH_HASH)
+    if entity_ids is None or mesh_hash is None or source_object is None:
+        return False
+    entity_ids = entity_ids.split(",") if entity_ids else []
+    points = obj.data
+    if len(entity_ids) != len(points.vertices):
+        return False
+    rotations = points.attributes.get("rotation")
+    scales = points.attributes.get("scale")
+    if rotations is None or scales is None:
+        return False
+    collections = list(obj.users_collection)
+    for index, entity_id in enumerate(entity_ids):
+        entity_obj = bpy.data.objects.new(mesh_hash + "_" + entity_id, source_object.data)
+        # As HitmanMapNode's Instance on Points places it: the source's own geometry, rotated by the point's XYZ
+        # Euler angles, scaled by its scale, and moved to the point.
+        entity_obj.matrix_world = obj.matrix_world @ mathutils.Matrix.LocRotScale(
+            points.vertices[index].co, mathutils.Euler(rotations.data[index].vector),
+            mathutils.Vector(scales.data[index].vector))
+        for collection in collections:
+            collection.objects.link(entity_obj)
+    bpy.data.objects.remove(obj, do_unlink=True)
+    return True
+
+
 def bake_geometry_node_instances():
     node_group_copies = {}
     geometry_node_objects = []
     source_objects = set()
-    for obj in bpy.context.scene.objects:
+    for obj in list(bpy.context.scene.objects):
+        node_modifiers = [modifier for modifier in obj.modifiers
+                          if modifier.type == 'NODES' and modifier.node_group is not None]
+        if len(node_modifiers) == 1 and len(obj.modifiers) == 1:
+            source_object = node_modifiers[0].get('Socket_2')
+            if split_placement_into_entity_objects(obj, source_object):
+                source_objects.add(source_object)
+                continue
         for modifier in obj.modifiers:
             if modifier.type != 'NODES' or modifier.node_group is None:
                 continue
@@ -3224,18 +3272,17 @@ def bake_geometry_node_instances():
                         node_group.links.new(realize.outputs['Geometry'], to_socket)
             modifier.node_group = node_group
 
-    if not geometry_node_objects:
-        return
+    if geometry_node_objects:
+        bpy.context.view_layer.update()
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        for obj in geometry_node_objects:
+            evaluated_obj = obj.evaluated_get(depsgraph)
+            baked_mesh = bpy.data.meshes.new_from_object(evaluated_obj, depsgraph=depsgraph)
+            obj.data = baked_mesh
+            for modifier in list(obj.modifiers):
+                obj.modifiers.remove(modifier)
 
-    bpy.context.view_layer.update()
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    for obj in geometry_node_objects:
-        evaluated_obj = obj.evaluated_get(depsgraph)
-        baked_mesh = bpy.data.meshes.new_from_object(evaluated_obj, depsgraph=depsgraph)
-        obj.data = baked_mesh
-        for modifier in list(obj.modifiers):
-            obj.modifiers.remove(modifier)
-
+    # The entity objects keep the source objects' meshes; only the hidden source objects go.
     for source_object in source_objects:
         bpy.data.objects.remove(source_object, do_unlink=True)
 

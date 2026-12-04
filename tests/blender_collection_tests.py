@@ -1,17 +1,26 @@
 """Run with blender -b --factory-startup --python-exit-code 1 -P this_file."""
 import importlib.util
 import json
+import struct
 from pathlib import Path
 import tempfile
 import unittest
 
 import bpy
+import mathutils
 
 
 spec = importlib.util.spec_from_file_location(
     "glacier", Path(__file__).resolve().parents[1] / "src/resource/Glacier2Glb.py")
 glacier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(glacier)
+
+
+def read_glb_json(path):
+    """The JSON chunk of a GLB, which is what the scene mesh build writes, whatever the output's extension."""
+    data = Path(path).read_bytes()
+    json_length = struct.unpack_from("<I", data, 12)[0]
+    return json.loads(data[20:20 + json_length])
 
 
 class CollectionHierarchyTests(unittest.TestCase):
@@ -140,12 +149,43 @@ class InstanceBuildCullingTests(unittest.TestCase):
             nav_json.write_text(json.dumps(nav_data), encoding="utf-8")
             self.assertEqual(glacier.glacier2glb(str(nav_json), str(output_dir / "output.gltf"), "ALOC", "11111111",
                                                  "instance", False, False, False), 0)
-            gltf = json.loads((output_dir / "output.gltf").read_text(encoding="utf-8"))
+            gltf = read_glb_json(output_dir / "output.gltf")
 
         self.assertEqual([material["name"] for material in gltf.get("materials", [])],
                          [glacier.NAVKIT_WATER_MATERIAL])
         self.assertEqual(len(gltf["meshes"]), 1)
         self.assertTrue(all(primitive.get("material") == 0 for primitive in gltf["meshes"][0]["primitives"]))
+
+    def test_instance_build_glb_has_a_node_per_entity_named_by_hash_and_id(self):
+        # NavKit's hit test names what was clicked by the GLB node's <hash>_<entity ID>.
+        rotated = self.mesh_entry("00000000000000AA", "00000000000000a2", -20.0)
+        rotated["entity"]["rotation"] = {"x": 0.0, "y": 0.0, "z": 0.7071068, "w": 0.7071068}
+        rotated["entity"]["scale"]["data"] = {"x": 2.0, "y": 1.0, "z": 3.0}
+        nav_data = {"pfBoxes": [], "meshes": [self.mesh_entry("00000000000000AA", "00000000000000a1", 10.0), rotated]}
+        with tempfile.TemporaryDirectory() as output_dir:
+            output_dir = Path(output_dir)
+            (output_dir / "prim").mkdir()
+            (output_dir / "prim" / "00000000000000AA.prim").write_bytes(b"")
+            nav_json = output_dir / "scene.nav.json"
+            nav_json.write_text(json.dumps(nav_data), encoding="utf-8")
+            self.assertEqual(glacier.glacier2glb(str(nav_json), str(output_dir / "output.gltf"), "PRIM", "11111111",
+                                                 "instance", False, False, False), 0)
+            gltf = read_glb_json(output_dir / "output.gltf")
+
+        mesh_nodes = {node["name"]: node for node in gltf["nodes"] if "mesh" in node}
+        self.assertEqual(sorted(mesh_nodes), ["00000000000000AA_00000000000000a1", "00000000000000AA_00000000000000a2"])
+        self.assertEqual(len(gltf["meshes"]), 1, "the entities should share one mesh")
+        objects = {obj.name: obj for obj in bpy.context.scene.objects if obj.type == "MESH"}
+        self.assertEqual(sorted(objects), sorted(mesh_nodes))
+        plain = objects["00000000000000AA_00000000000000a1"].matrix_world
+        self.assertAlmostEqual((plain.translation - mathutils.Vector((10.0, 0.0, 0.0))).length, 0.0, places=5)
+        expected = mathutils.Matrix.LocRotScale(
+            mathutils.Vector((-20.0, 0.0, 0.0)), mathutils.Quaternion((0.7071068, 0.0, 0.0, 0.7071068)),
+            mathutils.Vector((2.0, 1.0, 3.0)))
+        actual = objects["00000000000000AA_00000000000000a2"].matrix_world
+        for row in range(4):
+            for column in range(4):
+                self.assertAlmostEqual(actual[row][column], expected[row][column], places=5)
 
     def test_rooms_nest_under_their_folder_and_empty_rooms_are_removed(self):
         def entry(prim_hash, entity_id, x, folder, room):

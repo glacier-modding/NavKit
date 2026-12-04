@@ -57,7 +57,9 @@ public:
     bool errorExtracting;
     bool extractingResources;
     bool doneExtractingAlocsOrPrims;
-    std::map<std::string, std::pair<int, int>> objectTriangleRanges;
+    // Each GLB node's name and its [first, end) triangles, in load order. Names can repeat: generic GLBs may reuse
+    // them, and a node whose geometry is split across meshes gets one range per run of triangles.
+    std::vector<std::pair<std::string, std::pair<int, int>>> objectTriangleRanges;
     bool doGlbHitTest;
     MeshType meshTypeForBuild;
     SceneMeshBuildType sceneMeshBuildType;

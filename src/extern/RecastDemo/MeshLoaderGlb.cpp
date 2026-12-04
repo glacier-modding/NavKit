@@ -101,8 +101,12 @@ bool rcMeshLoaderGlb::load(const std::string& filename) {
         [](unsigned char c) { return static_cast<char>(tolower(c)); });
     if (extension != ".glb")
         return false;
+    // No aiProcess_PreTransformVertices: it joins every mesh that shares a material into one, and the scene GLB's
+    // meshes have no material, so the whole level became one mesh with one name and every hit reported the same
+    // object. It also drops the node names, which are what carry each entity's hash and ID. Instead the nodes are
+    // walked here and each node's transform is applied to its meshes.
     Assimp::Importer importer;
-    const aiScene* scene = importer.ReadFile(filename, aiProcess_Triangulate | aiProcess_PreTransformVertices);
+    const aiScene* scene = importer.ReadFile(filename, aiProcess_Triangulate);
     if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || !scene->mRootNode) {
         Logger::log(NK_ERROR, "Failed to import GLB '%s' for Recast: %s", filename.c_str(), importer.GetErrorString());
         return false;
@@ -112,31 +116,56 @@ bool rcMeshLoaderGlb::load(const std::string& filename) {
     int triangleCapacity = 0;
     SceneMesh& sceneMesh = SceneMesh::getInstance();
     sceneMesh.objectTriangleRanges.clear();
-    for (unsigned int meshIndex = 0; meshIndex < scene->mNumMeshes; ++meshIndex) {
-        const aiMesh* mesh = scene->mMeshes[meshIndex];
-        const int vertexOffset = m_vertCount;
-        const std::string objectName =
-            mesh->mName.length ? mesh->mName.C_Str() : "Mesh " + std::to_string(meshIndex + 1);
-        const int firstTriangle = m_triCount;
-        const bool isWater = mesh->mMaterialIndex < scene->mNumMaterials &&
-            scene->mMaterials[mesh->mMaterialIndex]->GetName() == aiString(WATER_MATERIAL_NAME);
-        for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex) {
-            const aiVector3D& vertex = mesh->mVertices[vertexIndex];
-            addVertex(vertex.x, vertex.y, vertex.z, vertexCapacity);
+    std::vector<std::pair<const aiNode*, aiMatrix4x4>> pending{{scene->mRootNode, aiMatrix4x4()}};
+    while (!pending.empty()) {
+        const auto [node, parentTransform] = pending.back();
+        pending.pop_back();
+        const aiMatrix4x4 transform = parentTransform * node->mTransformation;
+        // Children are pushed in reverse so that they are visited in the file's order.
+        for (unsigned int childIndex = node->mNumChildren; childIndex-- > 0;) {
+            pending.emplace_back(node->mChildren[childIndex], transform);
         }
-        for (unsigned int faceIndex = 0; faceIndex < mesh->mNumFaces; ++faceIndex) {
-            const aiFace& face = mesh->mFaces[faceIndex];
-            if (face.mNumIndices != 3)
+        for (unsigned int nodeMeshIndex = 0; nodeMeshIndex < node->mNumMeshes; ++nodeMeshIndex) {
+            const unsigned int meshIndex = node->mMeshes[nodeMeshIndex];
+            if (meshIndex >= scene->mNumMeshes)
                 continue;
-            addTriangle(vertexOffset + static_cast<int>(face.mIndices[0]),
-                vertexOffset + static_cast<int>(face.mIndices[1]), vertexOffset + static_cast<int>(face.mIndices[2]),
-                triangleCapacity);
+            const aiMesh* mesh = scene->mMeshes[meshIndex];
+            const int vertexOffset = m_vertCount;
+            // The node's name is the object's (for scene meshes, <ALOC or PRIM hash>_<entity ID>). Its mesh may be
+            // shared by many nodes, so the mesh's name is only a fallback.
+            std::string objectName = "Mesh " + std::to_string(meshIndex + 1);
+            if (node->mName.length) {
+                objectName = node->mName.C_Str();
+            } else if (mesh->mName.length) {
+                objectName = mesh->mName.C_Str();
+            }
+            const int firstTriangle = m_triCount;
+            const bool isWater = mesh->mMaterialIndex < scene->mNumMaterials &&
+                scene->mMaterials[mesh->mMaterialIndex]->GetName() == aiString(WATER_MATERIAL_NAME);
+            for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex) {
+                const aiVector3D vertex = transform * mesh->mVertices[vertexIndex];
+                addVertex(vertex.x, vertex.y, vertex.z, vertexCapacity);
+            }
+            for (unsigned int faceIndex = 0; faceIndex < mesh->mNumFaces; ++faceIndex) {
+                const aiFace& face = mesh->mFaces[faceIndex];
+                if (face.mNumIndices != 3)
+                    continue;
+                addTriangle(vertexOffset + static_cast<int>(face.mIndices[0]),
+                    vertexOffset + static_cast<int>(face.mIndices[1]),
+                    vertexOffset + static_cast<int>(face.mIndices[2]), triangleCapacity);
+            }
+            m_waterTris.resize(m_triCount, isWater ? 1 : 0);
+            if (isWater)
+                m_waterTriCount += m_triCount - firstTriangle;
+            if (m_triCount == firstTriangle)
+                continue;
+            auto& ranges = sceneMesh.objectTriangleRanges;
+            if (!ranges.empty() && ranges.back().first == objectName && ranges.back().second.second == firstTriangle) {
+                ranges.back().second.second = m_triCount;
+            } else {
+                ranges.emplace_back(objectName, std::make_pair(firstTriangle, m_triCount));
+            }
         }
-        m_waterTris.resize(m_triCount, isWater ? 1 : 0);
-        if (isWater)
-            m_waterTriCount += m_triCount - firstTriangle;
-        if (m_triCount > firstTriangle)
-            sceneMesh.objectTriangleRanges[objectName] = {firstTriangle, m_triCount};
     }
     if (m_waterTriCount)
         Logger::log(NK_INFO, "Loaded %d water triangles from glTF '%s'.", m_waterTriCount, filename.c_str());
