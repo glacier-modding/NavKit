@@ -1318,7 +1318,19 @@ def load_prim_mesh(prim, prim_name: str, mesh_index: int, load_textures=True):
             vert_locs.extend(pos)
         remap.append(unique_verts[pos])
 
-    loop_vidxs = [remap[i] for i in sub_mesh.indices]
+    # Faces whose corners share a position, and repeats of a face, are not valid in Blender: mesh.validate() would
+    # remove them, and the PRIM's normals would no longer line up with the remaining faces. They are left out here.
+    kept_indices = []
+    seen_faces = set()
+    for face_start in range(0, len(sub_mesh.indices) - 2, 3):
+        face = sub_mesh.indices[face_start:face_start + 3]
+        corners = (remap[face[0]], remap[face[1]], remap[face[2]])
+        key = tuple(sorted(corners))
+        if key[0] == key[1] or key[1] == key[2] or key in seen_faces:
+            continue
+        seen_faces.add(key)
+        kept_indices.extend(face)
+    loop_vidxs = [remap[i] for i in kept_indices]
 
     mesh.vertices.add(len(vert_locs) // 3)
     mesh.vertices.foreach_set("co", vert_locs)
@@ -1326,7 +1338,7 @@ def load_prim_mesh(prim, prim_name: str, mesh_index: int, load_textures=True):
     mesh.loops.add(len(loop_vidxs))
     mesh.loops.foreach_set("vertex_index", loop_vidxs)
 
-    num_faces = len(sub_mesh.indices) // 3
+    num_faces = len(kept_indices) // 3
     mesh.polygons.add(num_faces)
 
     loop_starts = np.arange(0, 3 * num_faces, step=3)
@@ -1334,7 +1346,7 @@ def load_prim_mesh(prim, prim_name: str, mesh_index: int, load_textures=True):
     mesh.polygons.foreach_set("loop_start", loop_starts)
     mesh.polygons.foreach_set("loop_total", loop_totals)
 
-    for index in sub_mesh.indices:
+    for index in kept_indices:
         vert = sub_mesh.vertexBuffer.vertices[index]
         loop_normals.append((vert.normal[0], vert.normal[1], vert.normal[2]))
         if load_textures:
@@ -1355,18 +1367,26 @@ def load_prim_mesh(prim, prim_name: str, mesh_index: int, load_textures=True):
             layer = mesh.uv_layers.new(name=name)
             layer.data.foreach_set("uv", loop_uvs[uv_i])
 
-        layer = mesh.vertex_colors.new(name="Col")
-        mesh.color_attributes[layer.name].data.foreach_set("color", loop_cols)
+        # What the legacy mesh.vertex_colors.new made: a byte colour per corner.
+        layer = mesh.color_attributes.new(name="Col", type='BYTE_COLOR', domain='CORNER')
+        layer.data.foreach_set("color", loop_cols)
 
-    mesh.update()
+    mesh.update(calc_edges=True)
 
-    mesh.normals_split_custom_set(loop_normals)
+    # Validated before the custom normals are set: validating after left them broken in Blender 4.1, which then
+    # crashed computing the normals on export. The invalid faces were left out above; should validating still remove
+    # any, the PRIM's normals no longer match the loops, and Blender's own are used.
+    mesh.validate()
+    if len(mesh.loops) == len(loop_normals):
+        mesh.normals_split_custom_set(loop_normals)
+    else:
+        log("WARNING", "Using computed normals for " + mesh.name + ": validating removed some of its faces.",
+            "load_prim_mesh")
     if bpy.app.version < (4, 1, 0):
         mesh.use_auto_smooth = True
 
     mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
 
-    mesh.validate()
     mesh.update()
 
     # write the additional properties to the blender structure
@@ -2352,13 +2372,19 @@ NAVKIT_WATER_MATERIAL = "NavKitWater"
 NAVKIT_WATER_COLOR = (0.2, 0.45, 0.95, 1.0)
 
 
+def use_material_nodes(material):
+    """Gives @p material a node tree. Blender 5 materials always have one, and Material.use_nodes is deprecated there."""
+    if bpy.app.version < (5, 0, 0):
+        material.use_nodes = True
+
+
 def water_material():
     material = bpy.data.materials.get(NAVKIT_WATER_MATERIAL)
     if material is None:
         material = bpy.data.materials.new(NAVKIT_WATER_MATERIAL)
         material.diffuse_color = NAVKIT_WATER_COLOR
         if material.node_tree is None:
-            material.use_nodes = True
+            use_material_nodes(material)
         bsdf = material.node_tree.nodes.get("Principled BSDF") if material.node_tree else None
         if bsdf is not None:
             bsdf.inputs["Base Color"].default_value = NAVKIT_WATER_COLOR
@@ -2401,7 +2427,7 @@ def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, spec
     else:
         material_name = mati_hash + "_Material"
         mat = bpy.data.materials.new(name=material_name)
-        mat.use_nodes = True
+        use_material_nodes(mat)
         
         # Enable transparency (Updated for Blender 4.3 EEVEE Next)
         # Set the master blend_method first
@@ -2422,13 +2448,10 @@ def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, spec
         node_output = nodes.new(type='ShaderNodeOutputMaterial')
         node_output.location = (700, 0)
 
-        # Select Node Type based on Blender Version (Specular BSDF removed in 4.3)
-        is_v40_plus = bpy.app.version >= (4, 0, 0)
-        is_v43_plus = bpy.app.version >= (4, 3, 0)
-        bsdf_type = 'ShaderNodeBsdfPrincipled' if is_v43_plus else 'ShaderNodeBsdfSpecular'
-        invert_type = 'ShaderNodeInvert' if is_v43_plus else 'ShaderNodeInvertColor'
+        # The Principled BSDF, in every Blender version: it is the only BSDF whose textures the glTF exporter writes.
+        invert_type = 'ShaderNodeInvert'
 
-        node_spec_bsdf = nodes.new(type=bsdf_type)
+        node_spec_bsdf = nodes.new(type='ShaderNodeBsdfPrincipled')
         node_spec_bsdf.name = "Specular BSDF"
         node_spec_bsdf.location = (400, 0)
         links.new(node_spec_bsdf.outputs['BSDF'], node_output.inputs['Surface'])
@@ -2444,16 +2467,7 @@ def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, spec
 
         links.new(node_diffuse.outputs['Color'], node_spec_bsdf.inputs['Base Color'])
 
-        # Transparency/Alpha logic
-        if is_v43_plus:
-            # Principled BSDF uses 'Alpha' directly (equivalent to Invert -> Transparency)
-            links.new(node_diffuse.outputs['Alpha'], node_spec_bsdf.inputs['Alpha'])
-        else:
-            # Legacy Specular BSDF uses 'Transparency' (Inverted Alpha)
-            node_invert_transp = nodes.new(type=invert_type)
-            node_invert_transp.location = (50, 300)
-            links.new(node_diffuse.outputs['Alpha'], node_invert_transp.inputs['Color'])
-            links.new(node_invert_transp.outputs['Color'], node_spec_bsdf.inputs['Transparency'])
+        links.new(node_diffuse.outputs['Alpha'], node_spec_bsdf.inputs['Alpha'])
 
         # Specular Setup
         if os.path.exists(specular_tga_path):
@@ -2471,7 +2485,8 @@ def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, spec
             node_invert_rough = nodes.new(type=invert_type)
             node_invert_rough.location = (50, -50)
 
-            spec_socket = 'Specular Tint' if is_v43_plus else 'Specular'
+            # Blender 4.0's Principled BSDF renamed its specular colour input.
+            spec_socket = 'Specular Tint' if bpy.app.version >= (4, 0, 0) else 'Specular'
             links.new(node_spec_tex.outputs['Color'], node_spec_bsdf.inputs[spec_socket])
             links.new(node_spec_tex.outputs['Alpha'], node_invert_rough.inputs['Color'])
             links.new(node_invert_rough.outputs['Color'], node_spec_bsdf.inputs['Roughness'])
@@ -3177,9 +3192,13 @@ def main():
     bpy.ops.object.select_all(action='SELECT')
     bpy.ops.object.delete()
 
-    # Ensure the render engine is set to EEVEE so transparency properties are active
-    # In 4.2+, EEVEE Next is 'BLENDER_EEVEE_NEXT'
-    bpy.context.scene.render.engine = 'BLENDER_EEVEE_NEXT'
+    # Ensure the render engine is set to EEVEE so transparency properties are active. Blender 4.2 to 4.5 call it
+    # 'BLENDER_EEVEE_NEXT'; earlier and later versions call it 'BLENDER_EEVEE'. It only matters when the .blend file
+    # is viewed, so a Blender that names it otherwise keeps its default engine rather than failing the build.
+    engines = bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items.keys()
+    eevee = next((engine for engine in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE') if engine in engines), None)
+    if eevee is not None:
+        bpy.context.scene.render.engine = eevee
     output_to_blend = output_path.endswith('.both') or output_path.endswith('.blend')
     scenario = glacier2glb(scene_path, output_path, mesh_type, lod_mask, build_type, filter_to_include_box,
                              apply_textures, output_to_blend)
@@ -3202,11 +3221,12 @@ PLACEMENT_MESH_HASH = "navkit_mesh_hash"
 PLACEMENT_ENTITY_IDS = "navkit_entity_ids"
 
 
-def split_placement_into_entity_objects(obj, source_object):
-    """Replaces an instance build's placement object with an object per point, named <mesh hash>_<entity ID> like a
-    copy build's objects, so that NavKit can tell which entity a point of the GLB belongs to. The objects share the
-    source object's mesh, so the GLB stores it once. Returns False, changing nothing, when the placement object has no
-    entity IDs (it is from an older .blend) or they don't match its points."""
+def split_placement_into_entity_objects(obj, source_object, collections):
+    """Adds an object per point of an instance build's placement object to its @p collections, named
+    <mesh hash>_<entity ID> like a copy build's objects, so that NavKit can tell which entity a point of the GLB belongs
+    to. The objects share the source object's mesh, so the GLB stores it once. The caller takes the placement object
+    out of the scene. Returns False, changing nothing, when the placement object has no entity IDs (it is from an older
+    .blend) or they don't match its points."""
     entity_ids = obj.get(PLACEMENT_ENTITY_IDS)
     mesh_hash = obj.get(PLACEMENT_MESH_HASH)
     if entity_ids is None or mesh_hash is None or source_object is None:
@@ -3219,7 +3239,6 @@ def split_placement_into_entity_objects(obj, source_object):
     scales = points.attributes.get("scale")
     if rotations is None or scales is None:
         return False
-    collections = list(obj.users_collection)
     for index, entity_id in enumerate(entity_ids):
         entity_obj = bpy.data.objects.new(mesh_hash + "_" + entity_id, source_object.data)
         # As HitmanMapNode's Instance on Points places it: the source's own geometry, rotated by the point's XYZ
@@ -3229,20 +3248,32 @@ def split_placement_into_entity_objects(obj, source_object):
             mathutils.Vector(scales.data[index].vector))
         for collection in collections:
             collection.objects.link(entity_obj)
-    bpy.data.objects.remove(obj, do_unlink=True)
     return True
+
+
+def collections_by_object(scene):
+    """The collections each object of @p scene is in. Object.users_collection searches every collection on each call,
+    which took seconds over an instance build's thousands of placement objects."""
+    collections = {}
+    for collection in [scene.collection] + list(scene.collection.children_recursive):
+        for obj in collection.objects:
+            collections.setdefault(obj, []).append(collection)
+    return collections
 
 
 def bake_geometry_node_instances():
     node_group_copies = {}
     geometry_node_objects = []
     source_objects = set()
+    split_objects = []
+    collections = collections_by_object(bpy.context.scene)
     for obj in list(bpy.context.scene.objects):
         node_modifiers = [modifier for modifier in obj.modifiers
                           if modifier.type == 'NODES' and modifier.node_group is not None]
         if len(node_modifiers) == 1 and len(obj.modifiers) == 1:
             source_object = node_modifiers[0].get('Socket_2')
-            if split_placement_into_entity_objects(obj, source_object):
+            if split_placement_into_entity_objects(obj, source_object, collections.get(obj, [])):
+                split_objects.append(obj)
                 source_objects.add(source_object)
                 continue
         for modifier in obj.modifiers:
@@ -3282,9 +3313,13 @@ def bake_geometry_node_instances():
             for modifier in list(obj.modifiers):
                 obj.modifiers.remove(modifier)
 
-    # The entity objects keep the source objects' meshes; only the hidden source objects go.
-    for source_object in source_objects:
-        bpy.data.objects.remove(source_object, do_unlink=True)
+    # The placement objects and the hidden source objects leave the scene, so the export skips them; the entity objects
+    # keep the source objects' meshes. They are unlinked rather than removed: removing an ID searches every other ID
+    # for its users, which took longer than the rest of the export over thousands of objects. The .blend file, when
+    # there is one, is saved before this.
+    for obj in split_objects + list(source_objects):
+        for collection in collections.get(obj, []):
+            collection.objects.unlink(obj)
 
 
 def save_glb_file(output_path: str):

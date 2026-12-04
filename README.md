@@ -17,7 +17,7 @@ Functions available are loading and saving Navp and Navp.json, loading Airg and 
 1. Download the latest release of NavKit (https://github.com/glacier-modding/NavKit/releases/latest) and run the installer
 1. Install the latest ZHMModSDK release from https://github.com/OrfeasZ/ZHMModSDK/releases/latest
 1. Copy `NavKitSDKMod.dll` from the [NavKitSDKMod release](https://github.com/glacier-modding/NavKitSDKMod/releases) named in the NavKit release notes to the ZHMModSDK `mods` folder (for example `HITMAN 3\Retail\mods`) and enable `NavKitSDKMod` in the ZHMModSDK menu. Each NavKit version pins the NavKitSDKMod version it works with (`NAVKIT_SDK_MOD_VERSION` in `CMakeLists.txt`), and when an update needs a different one, the NavKit updater links to its release page
-1. Install Blender (tested with 3.4 and 4.3 https://download.blender.org/release/Blender4.3/)
+1. Install Blender (tested with 3.4, 4.1, 4.3 and 5.1 https://download.blender.org/release/)
 1. Install the latest Visual C++ Redistributable from https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-140. Make sure you get the X64 version.
 1. Start Hitman and enter a mission
 1. Open NavKit

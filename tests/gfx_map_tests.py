@@ -227,7 +227,7 @@ class GfxMapTests(unittest.TestCase):
 
         def quad(x0, y0, x1, y1):
             corners = np.array([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)], dtype=float)
-            return corners[[[0, 1, 2], [0, 2, 3]]]
+            return corners[np.array([[0, 1, 2], [0, 2, 3]])]
 
         def mesh(name):
             return {"alocHash": "ALOC" + name, "primHash": name, "entity": {
@@ -257,7 +257,7 @@ class GfxMapTests(unittest.TestCase):
     def test_backdrops(self):
         def quad(x0, y0, x1, y1, z):
             corners = np.array([(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)], dtype=float)
-            return corners[[[0, 1, 2], [0, 2, 3]]]
+            return corners[np.array([[0, 1, 2], [0, 2, 3]])]
 
         def mesh(name):
             return {"alocHash": "", "primHash": name, "entity": {
