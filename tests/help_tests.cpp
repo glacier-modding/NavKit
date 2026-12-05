@@ -528,17 +528,35 @@ namespace {
 
 int main(int argc, char** argv) {
     std::optional<std::filesystem::path> screenshotFolder;
+    bool showWindows = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
         if (argument == "--dark-mode") {
             darkMode = true;
         } else if (argument == "--screenshots" && i + 1 < argc) {
             screenshotFolder = std::filesystem::u8path(argv[++i]);
+        } else if (argument == "--show-windows") {
+            showWindows = true;
         } else {
-            std::cerr << "usage: HelpTests [--dark-mode] [--screenshots <folder>]" << std::endl;
+            std::cerr << "usage: HelpTests [--dark-mode] [--screenshots <folder>] [--show-windows]" << std::endl;
             return 2;
         }
     }
+
+#ifdef __WXMSW__
+    // The tests open real help windows, so that they can check they are shown and fit the display. They are opened on
+    // a desktop of their own, which is never switched to, so that they do not pop up over the user's work. This must
+    // come before wxWidgets makes any window on this thread. Screenshots need the windows drawn on the user's desktop.
+    HDESK testDesktop = nullptr;
+    if (!showWindows && !screenshotFolder) {
+        testDesktop = CreateDesktopW(L"NavKitHelpTests", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (testDesktop == nullptr || !SetThreadDesktop(testDesktop)) {
+            std::cerr << "could not open the help tests' own desktop; their windows will be shown" << std::endl;
+        }
+    }
+#else
+    (void)showWindows;
+#endif
 
     // A plain wxApp: NavKitLib's NavKitApp would open NavKit's window.
     wxApp::SetInstance(new wxApp());
@@ -596,6 +614,11 @@ int main(int argc, char** argv) {
 #endif
     }
     wxEntryCleanup();
+#ifdef __WXMSW__
+    if (testDesktop != nullptr) {
+        CloseDesktop(testDesktop);
+    }
+#endif
     std::cout << (failures == 0 ? "All help tests passed." : std::to_string(failures) + " help test(s) failed.")
               << std::endl;
     return failures == 0 ? 0 : 1;
