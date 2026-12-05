@@ -22,6 +22,7 @@
 #include <wx/sizer.h>
 #include <wx/slider.h>
 #include <wx/stattext.h>
+#include <cfloat>
 #include <iomanip>
 #include <queue>
 #include <array>
@@ -31,32 +32,75 @@
 #include "../../include/NavKit/module/ProjectSettings.h"
 #include <glm/gtc/matrix_transform.hpp>
 
+namespace {
+    constexpr int MAX_BUDGET_PATH_POLYS = 128;
+
+    /// True when endRef can be reached from startRef and the walked distance between the two positions is at most
+    /// maxDistance. The walked distance is the length of the string-pulled (funnel) path along the cheapest
+    /// corridor, not the search cost: the search accumulates costs between portal edge midpoints, which walks
+    /// farther than the actual route through large polygons. A single polygon can hold two positions arbitrarily far
+    /// apart, so positions in the same polygon are measured by their straight distance. Pass FLT_MAX for no limit.
+    bool isReachableWithinDistance(const dtNavMeshQuery* navQuery, const dtPolyRef startRef, const dtPolyRef endRef,
+        const float* startPos, const float* endPos, const dtQueryFilter* queryFilter, const float maxDistance) {
+        // Allows for floating-point precision differences when comparing diagonal grid distances.
+        constexpr float distanceEpsilon = 0.01f;
+        const bool limited = maxDistance < FLT_MAX;
+        if (startRef == endRef) {
+            return !limited || dtVdist(startPos, endPos) <= maxDistance + distanceEpsilon;
+        }
+
+        dtPolyRef path[MAX_BUDGET_PATH_POLYS];
+        int pathCount = 0;
+        if (const dtStatus status = navQuery->findPath(
+                startRef, endRef, startPos, endPos, queryFilter, path, &pathCount, MAX_BUDGET_PATH_POLYS);
+            dtStatusFailed(status) || pathCount == 0 || path[pathCount - 1] != endRef) {
+            return false;
+        }
+        if (!limited) {
+            return true;
+        }
+
+        const int maxStraightPoints = (pathCount + 2) * 2 + 1;
+        std::vector<float> straightPath(static_cast<size_t>(maxStraightPoints) * 3);
+        int straightCount = 0;
+        if (const dtStatus status = navQuery->findStraightPath(startPos, endPos, path, pathCount, straightPath.data(),
+                nullptr, nullptr, &straightCount, maxStraightPoints);
+            dtStatusFailed(status) || straightCount < 2) {
+            return false;
+        }
+        float walkedDistance = 0.0f;
+        for (int i = 0; i < straightCount - 1; ++i) {
+            walkedDistance += dtVdist(&straightPath[i * 3], &straightPath[(i + 1) * 3]);
+        }
+        return walkedDistance <= maxDistance + distanceEpsilon;
+    }
+} // namespace
+
 RecastAdapter::RecastAdapter() {
-    buildContext = new BuildContext();
-    sample = new Sample_TileMesh();
-    sample->setContext(buildContext);
-    debugDraw = new DebugDrawGL();
-    inputGeom = new InputGeom();
+    buildContext = new rcContext();
+    tileMesh = new RecastNavKitTileMesh();
+    tileMesh->setContext(buildContext);
+    inputGeom = new InputGeometry();
     filter = new dtQueryFilter();
-    filter->setIncludeFlags(SAMPLE_POLYFLAGS_ALL ^ SAMPLE_POLYFLAGS_DISABLED);
+    filter->setIncludeFlags(RECAST_POLYFLAGS_ALL ^ RECAST_POLYFLAGS_DISABLED);
     filter->setExcludeFlags(0);
-    filter->setAreaCost(SAMPLE_POLYAREA_GROUND, 1.0f);
-    filter->setAreaCost(SAMPLE_POLYAREA_WATER, 10000.0f);
-    filter->setAreaCost(SAMPLE_POLYAREA_ROAD, 1.0f);
-    filter->setAreaCost(SAMPLE_POLYAREA_DOOR, 1.0f);
-    filter->setAreaCost(SAMPLE_POLYAREA_GRASS, 2.0f);
-    filter->setAreaCost(SAMPLE_POLYAREA_JUMP, 1.5f);
-    filter->setAreaCost(SAMPLE_POLYAREA_BRIDGE_PAD, 1.0f);
+    filter->setAreaCost(RECAST_POLYAREA_GROUND, 1.0f);
+    filter->setAreaCost(RECAST_POLYAREA_WATER, 10000.0f);
+    filter->setAreaCost(RECAST_POLYAREA_ROAD, 1.0f);
+    filter->setAreaCost(RECAST_POLYAREA_DOOR, 1.0f);
+    filter->setAreaCost(RECAST_POLYAREA_GRASS, 2.0f);
+    filter->setAreaCost(RECAST_POLYAREA_JUMP, 1.5f);
+    filter->setAreaCost(RECAST_POLYAREA_BRIDGE_PAD, 1.0f);
     filterWithExcluded = new dtQueryFilter();
-    filterWithExcluded->setIncludeFlags(SAMPLE_POLYFLAGS_ALL);
+    filterWithExcluded->setIncludeFlags(RECAST_POLYFLAGS_ALL);
     filterWithExcluded->setExcludeFlags(0);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_GROUND, 1.0f);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_WATER, 10000.0f);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_ROAD, 1.0f);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_DOOR, 1.0f);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_GRASS, 2.0f);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_JUMP, 1.5f);
-    filterWithExcluded->setAreaCost(SAMPLE_POLYAREA_BRIDGE_PAD, 1.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_GROUND, 1.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_WATER, 10000.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_ROAD, 1.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_DOOR, 1.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_GRASS, 2.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_JUMP, 1.5f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_BRIDGE_PAD, 1.0f);
     markerPositionSet = false;
     markerPosition[0] = 0;
     markerPosition[1] = 0;
@@ -920,22 +964,16 @@ bool RecastAdapter::pfWaypointsConnected(const dtNavMeshQuery* navQuery, const d
         return false;
     }
 
-    int pathCount = 0;
-    dtPolyRef path[128];
     // Use the actual waypoint positions for pathfinding, not the nearest points on the polygons.
     // The nearest points can be far from the actual waypoints when they're near polygon edges,
     // causing incorrect path cost calculations in large triangles.
-    if (const dtStatus pathStatus = navMeshQuery->findPath(
-            startRef, endRef, recastStartPos, recastEndPos, queryFilterUsed, path, &pathCount, 128, maxPathCost);
-        dtStatusSucceed(pathStatus) && pathCount > 0 && path[pathCount - 1] == endRef) {
-        return true;
-    }
-    return false;
+    return isReachableWithinDistance(
+        navMeshQuery, startRef, endRef, recastStartPos, recastEndPos, queryFilterUsed, maxPathCost);
 }
 
 dtPolyRef RecastAdapter::getAdjacentPoly(const dtPolyRef polyRef, const int edgeIndex) const {
-    const dtNavMesh* mesh = sample->getNavMesh();
-    const dtNavMesh* cmesh = sample->getNavMesh();
+    const dtNavMesh* mesh = tileMesh->getNavMesh();
+    const dtNavMesh* cmesh = tileMesh->getNavMesh();
 
     const unsigned int tileIndex = mesh->decodePolyIdTile(polyRef);
     const unsigned int polyIndex = mesh->decodePolyIdPoly(polyRef);
@@ -1270,12 +1308,7 @@ std::vector<dtPolyRef> RecastAdapter::getClosestReachablePolys(
             continue;
         }
 
-        int pathCount = 0;
-        dtPolyRef path[128];
-
-        if (const dtStatus pathStatus =
-                navQuery->findPath(start, endRef, startRecastPos, endRecastPos, filter, path, &pathCount, 128, 3.19f);
-            dtStatusSucceed(pathStatus) && pathCount > 0 && path[pathCount - 1] == endRef) {
+        if (isReachableWithinDistance(navQuery, start, endRef, startRecastPos, endRecastPos, filter, 3.19f)) {
             polys.push_back(endRef);
         }
     }
