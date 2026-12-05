@@ -67,7 +67,7 @@ void Gui::drawGui() {
     snprintf(line, sizeof line, "Camera angles: %f, %f", renderer.cameraEulers[0], renderer.cameraEulers[1]);
     addLine(line);
     const Navp& navp = Navp::getInstance();
-    addLine("Loaded Navp: " + navp.loadedNavpText);
+    addLine((navp.loadedFromNmsh ? "Loaded Nmsh: " : "Loaded Navp: ") + navp.loadedNavpText);
     const Airg& airg = Airg::getInstance();
     addLine("Loaded Airg: " + airg.loadedAirgText);
     const Crmd& crmd = Crmd::getInstance();

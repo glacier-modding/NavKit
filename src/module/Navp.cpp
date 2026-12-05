@@ -863,7 +863,8 @@ bool Navp::buildDetourNavMesh() {
     return true;
 }
 
-void Navp::replaceNavMesh(const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh) {
+void Navp::replaceNavMesh(
+    const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh, const bool isNmsh) {
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::string msg = "Loading " + description + " at ";
     msg += std::ctime(&start_time);
@@ -874,6 +875,7 @@ void Navp::replaceNavMesh(const std::string& description, const std::function<Na
     CPPTRACE_TRY {
         NavPower::NavMesh newNavMesh = makeNavMesh();
         std::swap(*navMesh, newNavMesh);
+        loadedFromNmsh = isNmsh;
         detourNavMeshCurrent = false;
         // Built now so that generating the AIRG need not wait for it.
         buildDetourNavMesh();
@@ -988,35 +990,16 @@ bool Navp::loadNavpFromFile(const std::string& fileName) {
     return true;
 }
 
-std::filesystem::path Navp::convertNmshToNavpJson(const std::filesystem::path& nmshPath) {
-    const Nmsh nmsh = Nmsh::load(nmshPath);
-    const std::filesystem::path outputDirectory =
-        std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "nmsh";
-    std::filesystem::create_directories(outputDirectory);
-    const std::filesystem::path jsonPath = outputDirectory / (nmshPath.stem().string() + ".navp.json");
-    std::ofstream json(jsonPath, std::ios::trunc);
-    if (!json) {
-        throw std::runtime_error("Could not write " + jsonPath.string());
-    }
-    nmsh.writeNavpJson(json);
-    json.close();
-    Logger::log(NK_INFO, "Converted Nmsh with %zu polygons and %zu vertices to '%s'.", nmsh.polygons.size(),
-        nmsh.vertices.size(), jsonPath.string().c_str());
-    return jsonPath;
-}
-
 void Navp::loadNmsh(const std::string& fileName) {
-    std::filesystem::path jsonPath;
-    try {
-        jsonPath = convertNmshToNavpJson(std::filesystem::u8path(fileName));
-    } catch (const std::exception& e) {
-        ErrorHandler::openErrorDialog("Error loading Nmsh file '" + fileName + "': " + e.what());
-        Logger::log(NK_ERROR, ("Error loading Nmsh file '" + fileName + "': " + e.what()).c_str());
-        loading = false;
-        Menu::updateMenuState();
-        return;
-    }
-    loadNavMesh(jsonPath.string(), true, false, false);
+    replaceNavMesh(
+        "Nmsh file '" + fileName + "'",
+        [&fileName] {
+            const Nmsh nmsh = Nmsh::load(std::filesystem::u8path(fileName));
+            Logger::log(
+                NK_INFO, "Read Nmsh with %zu polygons and %zu vertices.", nmsh.polygons.size(), nmsh.vertices.size());
+            return nmsh.toNavMesh();
+        },
+        true);
 }
 
 void Navp::handleOpenNavpClicked() {

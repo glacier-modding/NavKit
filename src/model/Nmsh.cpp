@@ -1,8 +1,9 @@
 #include "../../include/NavKit/model/Nmsh.h"
 
+#include "../../include/NavWeakness/NavPower.h"
+
 #include <cstring>
 #include <fstream>
-#include <iomanip>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -109,7 +110,7 @@ Nmsh Nmsh::parse(const uint8_t* data, const size_t size) {
         }
     }
     for (Polygon& polygon : mesh.polygons) {
-        polygon.flags = reader.read<uint16_t>();
+        polygon.annotations = reader.read<uint16_t>();
     }
     for (Polygon& polygon : mesh.polygons) {
         polygon.group = reader.read<uint16_t>();
@@ -134,37 +135,43 @@ Nmsh Nmsh::load(const std::filesystem::path& path) {
     return parse(data);
 }
 
-void Nmsh::writeNavpJson(std::ostream& out) const {
-    out << std::fixed << std::setprecision(6);
-    out << R"({"NavpJsonVersion":"0.3","Game":"HM","Sections":[{"NavGraphs":[{"Areas":[)";
+NavPower::NavMesh Nmsh::toNavMesh() const {
+    NavPower::NavGraph graph;
+    graph.m_hdr = new NavPower::Binary::NavGraphHeaderHm();
+    graph.m_areas.reserve(polygons.size());
+    for (const Polygon& polygon : polygons) {
+        auto* area = new NavPower::Binary::Area();
+        area->m_usageFlags = (polygon.annotations & RM_STAIRS) ? NavPower::AreaUsageFlags::AREA_STEPS
+                                                               : NavPower::AreaUsageFlags::AREA_FLAT;
+        graph.m_areas.push_back({area, {}});
+    }
     for (size_t polygonIndex = 0; polygonIndex < polygons.size(); ++polygonIndex) {
         const Polygon& polygon = polygons[polygonIndex];
-        if (polygonIndex != 0) {
-            out << ",";
-        }
-        out << R"({"Area":{"Index":)" << polygonIndex;
-        if (polygon.flags & flagSteps) {
-            out << R"(,"Type":"Steps")";
-        }
-        out << R"(},"Edges":[)";
+        NavPower::Area& area = graph.m_areas[polygonIndex];
         // NavPower areas wind clockwise. Walking the polygon backwards from its first vertex, the edge from vertex k to
         // vertex k - 1 is the polygon's edge k - 1 reversed, so it keeps that edge's neighbor.
         const size_t sides = polygon.vertices.size();
+        area.m_edges.reserve(sides);
         for (size_t side = 0; side < sides; ++side) {
             const size_t vertexSlot = (sides - side) % sides;
             const size_t edgeSlot = (sides - side - 1) % sides;
             const auto& [x, y, z] = vertices[polygon.vertices[vertexSlot]];
-            if (side != 0) {
-                out << ",";
-            }
-            out << "{";
+            auto* edge = new NavPower::Binary::Edge();
+            edge->m_pos = {x, y, z};
             if (const uint16_t neighbor = polygon.neighbors[edgeSlot]; neighbor != noNeighbor) {
-                // Navp JSON stores the adjacent area's index plus one, keeping zero for no neighbor.
-                out << R"("Adjacent Area":)" << neighbor + 1 << ",";
+                edge->m_pAdjArea = graph.m_areas[neighbor].m_area;
             }
-            out << R"("Position":{"X":)" << x << R"(,"Y":)" << y << R"(,"Z":)" << z << "}}";
+            area.m_edges.push_back(edge);
         }
-        out << "]}";
     }
-    out << "]}]}]}";
+
+    NavPower::Section section;
+    section.m_hdr = new NavPower::Binary::SectionHeader();
+    section.m_setHdr = new NavPower::Binary::NavSetHeader();
+    section.m_aNavGraphs.push_back(graph);
+    NavPower::NavMesh navMesh;
+    navMesh.m_hdr = new NavPower::Binary::Header();
+    navMesh.m_aSections.push_back(section);
+    navMesh.finalize();
+    return navMesh;
 }

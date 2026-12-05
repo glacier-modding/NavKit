@@ -2292,7 +2292,8 @@ namespace {
             {0.f, 0.f, 3.f, 1.f, 0.f, 3.f, 1.f, 1.f, 3.f, 0.f, 1.f, 3.f, 2.f, 0.f, 3.f, 2.f, 1.f, 3.f}) {
             put(value);
         }
-        for (const uint16_t value : std::initializer_list<uint16_t>{Nmsh::flagFlat, Nmsh::flagSteps, 0, 0}) {
+        for (const uint16_t value :
+            std::initializer_list<uint16_t>{Nmsh::RM_NONE, Nmsh::RM_STAIRS | Nmsh::RM_USER_1, 0, 0}) {
             put(value);
         }
         for (int i = 0; i < 4; ++i) {
@@ -2310,7 +2311,8 @@ namespace {
         check(nmsh.polygons[1].vertices == std::vector<uint16_t>{1, 4, 5, 2}, "NMSH vertex indices should be read");
         check(
             nmsh.polygons[0].neighbors[1] == 1 && nmsh.polygons[1].neighbors[3] == 0, "NMSH neighbors should be read");
-        check(nmsh.polygons[1].flags == Nmsh::flagSteps, "NMSH polygon flags should be read");
+        check(nmsh.polygons[1].annotations == (Nmsh::RM_STAIRS | Nmsh::RM_USER_1),
+            "NMSH polygon annotations should be read");
         check(nmsh.groups.size() == 1, "NMSH group data should be read");
         checkNear(nmsh.vertices[5][0], 2.0f);
         checkNear(nmsh.vertices[5][2], 3.0f);
@@ -2333,21 +2335,13 @@ namespace {
     }
 
     void testNmshLoadsAsNavp() {
-        const std::filesystem::path path = std::filesystem::temp_directory_path() /
-            ("navkit-nmsh-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                ".navp.json");
-        {
-            std::ofstream json(path);
-            Nmsh::parse(buildTwoSquareNmsh()).writeNavpJson(json);
-        }
-        NavPower::NavMesh navMesh = NavWeakness::LoadNavMeshFromJson(path.string().c_str());
-        std::filesystem::remove(path);
+        NavPower::NavMesh navMesh = Nmsh::parse(buildTwoSquareNmsh()).toNavMesh();
         check(navMesh.m_aSections.size() == 1 && navMesh.m_aSections[0].m_aNavGraphs.size() == 1,
             "NMSH should convert to one nav graph");
         std::vector<NavPower::Area>& areas = navMesh.m_aSections[0].m_aNavGraphs[0].m_areas;
         check(areas.size() == 2, "each NMSH polygon should become an area");
         check(areas[0].m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_FLAT, "flat polygons should be flat");
-        check(areas[1].m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS, "steps polygons should be steps");
+        check(areas[1].m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS, "stairs polygons should be steps");
         for (NavPower::Area& area : areas) {
             check(area.m_edges.size() == 4, "areas should keep their polygon's sides");
             check(area.CalculateNormal().Z > 0.99f, "areas should wind clockwise as NavPower areas do");
@@ -2370,21 +2364,13 @@ namespace {
         const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
             AbsolutionResources::findNavMeshes(absolutionFolder);
         check(!navMeshes.empty(), "an Absolution install should have navmeshes");
-        const std::filesystem::path path = std::filesystem::temp_directory_path() /
-            ("navkit-absolution-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                ".navp.json");
         for (const AbsolutionResources::NavMeshResource& resource : navMeshes) {
             const Nmsh nmsh = Nmsh::parse(AbsolutionResources::readResource(resource));
-            {
-                std::ofstream json(path, std::ios::trunc);
-                nmsh.writeNavpJson(json);
-            }
-            NavPower::NavMesh navMesh = NavWeakness::LoadNavMeshFromJson(path.string().c_str());
+            NavPower::NavMesh navMesh = nmsh.toNavMesh();
             const size_t areaCount = navMesh.m_aSections.at(0).m_aNavGraphs.at(0).m_areas.size();
             check(areaCount == nmsh.polygons.size(), "every Absolution polygon should become an area");
             std::cout << "  " << resource.displayName() << ": " << areaCount << " areas" << std::endl;
         }
-        std::filesystem::remove(path);
     }
 
     void testModuleDefaultsAndRpkgGating() {

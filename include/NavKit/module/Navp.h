@@ -100,9 +100,6 @@ public:
 
     static bool extractNavpFromAbsolution(const AbsolutionResources::NavMeshResource& resource);
 
-    /// Converts an Absolution NMSH to a Navp JSON in the output folder's nmsh folder, and returns the JSON's path.
-    static std::filesystem::path convertNmshToNavpJson(const std::filesystem::path& nmshPath);
-
     static wxDialog* hAbsolutionNavpDialog;
 
     static std::vector<AbsolutionResources::NavMeshResource> absolutionNavMeshes;
@@ -152,6 +149,9 @@ public:
 
     std::string loadedNavpText;
 
+    /// Whether the nav mesh shown was loaded from a Hitman: Absolution NMSH rather than a Navp.
+    bool loadedFromNmsh = false;
+
     static std::string selectedRpkgNavp;
 
     bool loadNavpFromFile(const std::string& fileName);
@@ -194,7 +194,7 @@ public:
     /// from, unless it is already up to date. Returns false if it could not be built.
     bool buildDetourNavMesh();
 
-    /// Loads an Absolution NMSH by converting it to a Navp JSON first.
+    /// Loads an Absolution NMSH as the nav mesh.
     void loadNmsh(const std::string& fileName);
 
     std::optional<std::jthread> backgroundWorker;
@@ -208,7 +208,9 @@ public:
 
 private:
     /// Replaces the nav mesh with the one made by makeNavMesh, logging and reporting errors with the description.
-    void replaceNavMesh(const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh);
+    /// isNmsh says whether the new nav mesh comes from an NMSH.
+    void replaceNavMesh(
+        const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh, bool isNmsh = false);
 
     static bool areaIsStairs(const NavPower::Area& area);
 
