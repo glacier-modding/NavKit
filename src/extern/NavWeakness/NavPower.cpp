@@ -530,7 +530,7 @@ namespace NavPower {
 
         constexpr float areaEpsilon = 1e-9f;
         if (std::abs(sum) < areaEpsilon * 2.0f) {
-            Logger::log(NK_WARN, "CalculateCentroid: Polygon has near-zero area. Returning average of vertices.");
+            Logger::log(NK_DEBUG, "CalculateCentroid: Polygon has near-zero area. Returning average of vertices.");
 
             Vec3 averagePos(0.0f, 0.0f, 0.0f);
             for (const auto& edge : m_edges) {

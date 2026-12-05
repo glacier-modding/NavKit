@@ -178,9 +178,6 @@ public:
 
     static void updateExclusionBoxConvexVolumes();
 
-    /// Flags the areas steep enough to be stairs, leaving planner-excluded areas alone.
-    static void setStairsFlags(NavPower::NavMesh& targetNavMesh);
-
     /// Joins the planner-excluded bridge boxes of the scene to the nav mesh.
     static void joinBridges(NavPower::NavMesh& targetNavMesh);
 

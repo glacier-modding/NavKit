@@ -37,7 +37,7 @@ namespace {
                 {"filterWalkableLowHeightSpans", "1"},
                 {"polygonizationEdgeMaxLen", "5"},
                 {"polygonizationEdgeMaxError", "1.4"},
-                {"polygonizationVertsPerPoly", "3"},
+                {"polygonizationVertsPerPoly", "6"},
                 {"detailSampleDist", "1.5"},
                 {"detailSampleMaxError", "1.4"},
                 {"tilingTileSize", "64"},

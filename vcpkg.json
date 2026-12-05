@@ -44,10 +44,6 @@
       "version>=": "1.4.1"
     },
     {
-      "name": "recastnavigation",
-      "version>=": "1.6.0"
-    },
-    {
       "name": "sdl2",
       "version>=": "2.32.10#1"
     },

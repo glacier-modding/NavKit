@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,12 +19,6 @@
 #include "../../include/NavKit/model/InputGeometry.h"
 
 namespace {
-    // While a tile with water is rasterized, walkable triangles are marked with these areas instead of
-    // RC_WALKABLE_AREA. Where spans merge, Recast keeps the larger area, so a water surface wins over a floor just
-    // under it (a fountain basin, the shallows along a bank) instead of the floor showing through as walkable.
-    constexpr unsigned char RASTER_GROUND_AREA = RC_WALKABLE_AREA - 1;
-    constexpr unsigned char RASTER_WATER_AREA = RC_WALKABLE_AREA;
-
     struct HeightfieldDeleter {
         void operator()(rcHeightfield* heightfield) const {
             rcFreeHeightField(heightfield);
@@ -76,27 +71,49 @@ namespace {
         r |= v >> 1;
         return r;
     }
+} // namespace
 
-    // Turns the raster areas back into RC_WALKABLE_AREA and RECAST_POLYAREA_WATER, and makes the bed under each
-    // water span (the span right below it: a river bed, the bottom of a pool) water too, so that it is not walkable
-    // either. Only the bed is marked, so floors further down, such as a room under a rooftop pool, are kept.
-    void resolveWaterAreas(const rcHeightfield& heightfield) {
-        for (int column = 0; column < heightfield.width * heightfield.height; ++column) {
-            rcSpan* below = nullptr;
-            for (rcSpan* span = heightfield.spans[column]; span; span = span->next) {
-                if (span->area == RASTER_GROUND_AREA) {
-                    span->area = RC_WALKABLE_AREA;
-                } else if (span->area == RASTER_WATER_AREA) {
-                    span->area = RECAST_POLYAREA_WATER;
-                    if (below && below->area != RC_NULL_AREA) {
-                        below->area = RECAST_POLYAREA_WATER;
-                    }
+bool RecastNavKitTileMesh::addWaterSurfaces(rcContext* context, rcHeightfield& solid, const rcHeightfield& water) {
+    struct WaterSpan {
+        int x;
+        int z;
+        unsigned short smin;
+        unsigned short smax;
+    };
+    std::vector<WaterSpan> surfacesToAdd;
+    for (int z = 0; z < water.height; ++z) {
+        for (int x = 0; x < water.width; ++x) {
+            const int column = x + z * water.width;
+            for (const rcSpan* surface = water.spans[column]; surface; surface = surface->next) {
+                if (surface->area == RC_NULL_AREA) {
+                    continue;
                 }
-                below = span;
+                rcSpan* highestBelow = nullptr;
+                for (rcSpan* span = solid.spans[column]; span && span->smin <= surface->smax; span = span->next) {
+                    highestBelow = span;
+                }
+                if (highestBelow && highestBelow->smax > surface->smax) {
+                    continue;
+                }
+                if (highestBelow && highestBelow->smax >= surface->smin) {
+                    highestBelow->area = RECAST_POLYAREA_WATER;
+                    continue;
+                }
+                if (highestBelow && highestBelow->area != RC_NULL_AREA) {
+                    highestBelow->area = RECAST_POLYAREA_WATER;
+                }
+                surfacesToAdd.push_back(
+                    {x, z, static_cast<unsigned short>(surface->smin), static_cast<unsigned short>(surface->smax)});
             }
         }
     }
-} // namespace
+    for (const WaterSpan& surface : surfacesToAdd) {
+        if (!rcAddSpan(context, solid, surface.x, surface.z, surface.smin, surface.smax, RECAST_POLYAREA_WATER, 0)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void RecastNavKitTileMesh::assignRegionsToUnpartitionedArea(
     rcCompactHeightfield& compactHeightfield, const unsigned char area) {
@@ -147,6 +164,146 @@ void RecastNavKitTileMesh::assignRegionsToUnpartitionedArea(
     }
 }
 
+namespace {
+    int stairsWindowCells(const float cellSize) {
+        return std::max(1, static_cast<int>(std::ceil(RecastNavKitTileMesh::STAIRS_WINDOW_RADIUS / cellSize)));
+    }
+
+    int stairsFilterCells(const float cellSize) {
+        return static_cast<int>(std::ceil(RecastNavKitTileMesh::STAIRS_FILTER_RADIUS / cellSize));
+    }
+
+    /// Walks up to steps spans from a span in one direction over the connected walkable surface. Returns the height
+    /// reached, and sets walked to the number of spans walked.
+    int walkSurface(
+        const rcCompactHeightfield& chf, int x, int z, int span, const int direction, const int steps, int& walked) {
+        walked = 0;
+        while (walked < steps) {
+            const int connection = rcGetCon(chf.spans[span], direction);
+            if (connection == RC_NOT_CONNECTED) {
+                break;
+            }
+            x += rcGetDirOffsetX(direction);
+            z += rcGetDirOffsetY(direction);
+            const int next = static_cast<int>(chf.cells[x + z * chf.width].index) + connection;
+            if (chf.areas[next] == RC_NULL_AREA) {
+                break;
+            }
+            span = next;
+            ++walked;
+        }
+        return chf.spans[span].y;
+    }
+
+    /// The rise of the surface per cell along an axis, in cell heights, from the heights walked to on either side of a
+    /// span, or nothing when less than half of the window can be walked.
+    std::optional<float> surfaceGradient(const rcCompactHeightfield& chf, const int x, const int z, const int span,
+        const int backward, const int forward, const int window) {
+        int walkedBackward = 0;
+        int walkedForward = 0;
+        const int heightBackward = walkSurface(chf, x, z, span, backward, window, walkedBackward);
+        const int heightForward = walkSurface(chf, x, z, span, forward, window, walkedForward);
+        if (walkedBackward + walkedForward < window) {
+            return std::nullopt;
+        }
+        return static_cast<float>(heightForward - heightBackward) / static_cast<float>(walkedBackward + walkedForward);
+    }
+
+    /// The candidate spans within radius steps of a seed span, walking between candidate spans only. The seeds are
+    /// included whether or not they are candidates.
+    std::vector<char> dilate(const rcCompactHeightfield& chf, const std::vector<char>& candidates,
+        const std::vector<char>& seeds, const int radius, const std::vector<int>& spanX,
+        const std::vector<int>& spanZ) {
+        std::vector<int> distance(chf.spanCount, -1);
+        std::vector<char> reached(chf.spanCount, 0);
+        std::vector<int> queue;
+        for (int i = 0; i < chf.spanCount; ++i) {
+            if (seeds[i]) {
+                distance[i] = 0;
+                reached[i] = 1;
+                queue.push_back(i);
+            }
+        }
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const int span = queue[head];
+            if (distance[span] >= radius) {
+                continue;
+            }
+            for (int direction = 0; direction < 4; ++direction) {
+                const int connection = rcGetCon(chf.spans[span], direction);
+                if (connection == RC_NOT_CONNECTED) {
+                    continue;
+                }
+                const int x = spanX[span] + rcGetDirOffsetX(direction);
+                const int z = spanZ[span] + rcGetDirOffsetY(direction);
+                const int neighbor = static_cast<int>(chf.cells[x + z * chf.width].index) + connection;
+                if (!candidates[neighbor] || distance[neighbor] >= 0) {
+                    continue;
+                }
+                distance[neighbor] = distance[span] + 1;
+                reached[neighbor] = 1;
+                queue.push_back(neighbor);
+            }
+        }
+        return reached;
+    }
+} // namespace
+
+void RecastNavKitTileMesh::markStairsArea(
+    rcCompactHeightfield& compactHeightfield, const int windowRadius, const int filterRadius) {
+    rcCompactHeightfield& chf = compactHeightfield;
+    const int spanCount = chf.spanCount;
+    const float rise = std::tan(STAIRS_MIN_SLOPE_ANGLE / 180.0f * RC_PI) * chf.cs / chf.ch;
+    std::vector<int> spanX(spanCount);
+    std::vector<int> spanZ(spanCount);
+    std::vector<char> candidates(spanCount, 0);
+    std::vector<char> stairs(spanCount, 0);
+    for (int z = 0; z < chf.height; ++z) {
+        for (int x = 0; x < chf.width; ++x) {
+            const rcCompactCell& cell = chf.cells[x + z * chf.width];
+            for (int i = static_cast<int>(cell.index); i < static_cast<int>(cell.index + cell.count); ++i) {
+                spanX[i] = x;
+                spanZ[i] = z;
+                if (chf.areas[i] != RC_WALKABLE_AREA) {
+                    continue;
+                }
+                candidates[i] = 1;
+                // Directions 0 and 2 are -x and +x, 3 and 1 are -z and +z.
+                const std::optional<float> gradientX = surfaceGradient(chf, x, z, i, 0, 2, windowRadius);
+                const std::optional<float> gradientZ = surfaceGradient(chf, x, z, i, 3, 1, windowRadius);
+                const float gx = gradientX.value_or(0.0f);
+                const float gz = gradientZ.value_or(0.0f);
+                stairs[i] = (gradientX || gradientZ) && gx * gx + gz * gz >= rise * rise;
+            }
+        }
+    }
+
+    // Opening, then closing, removes strips of either kind narrower than 2 * filterRadius + 1 cells. Each step looks
+    // only filterRadius cells away, so the result depends only on the surface near a span.
+    if (filterRadius > 0) {
+        const auto complement = [&](const std::vector<char>& mask) {
+            std::vector<char> result(spanCount, 0);
+            for (int i = 0; i < spanCount; ++i) {
+                result[i] = candidates[i] && !mask[i];
+            }
+            return result;
+        };
+        const auto erode = [&](const std::vector<char>& mask) {
+            return complement(dilate(chf, candidates, complement(mask), filterRadius, spanX, spanZ));
+        };
+        const auto grow = [&](const std::vector<char>& mask) {
+            return dilate(chf, candidates, mask, filterRadius, spanX, spanZ);
+        };
+        stairs = erode(grow(grow(erode(stairs))));
+    }
+
+    for (int i = 0; i < spanCount; ++i) {
+        if (stairs[i]) {
+            chf.areas[i] = RECAST_POLYAREA_STAIRS;
+        }
+    }
+}
+
 RecastNavKitTileMesh::RecastNavKitTileMesh() : navQuery(dtAllocNavMeshQuery()) {
     resetSettings();
 }
@@ -167,7 +324,7 @@ void RecastNavKitTileMesh::resetSettings() {
     regionMergeSize = 30;
     edgeMaxLen = 5.0f;
     edgeMaxError = 1.4f;
-    vertsPerPoly = 3.0f;
+    vertsPerPoly = 6.0f;
     detailSampleDist = 1.5f;
     detailSampleMaxError = 1.4f;
     tileSize = 64;
@@ -294,7 +451,11 @@ unsigned char* RecastNavKitTileMesh::buildTile(
     config.mergeRegionArea = static_cast<int>(rcSqr(regionMergeSize));
     config.maxVertsPerPoly = static_cast<int>(vertsPerPoly);
     config.tileSize = static_cast<int>(tileSize);
-    config.borderSize = config.walkableRadius + 3;
+    // The filters leave the outer walkableRadius + 1 cells of the border unwalkable, and stairs are marked from the
+    // surface around each span, so the border also covers that much more for neighbouring tiles to mark the spans
+    // along their shared border the same way, and so to meet along the same edges.
+    config.borderSize =
+        config.walkableRadius + 3 + stairsBorderSize(stairsWindowCells(config.cs), stairsFilterCells(config.cs));
     config.width = config.tileSize + config.borderSize * 2;
     config.height = config.tileSize + config.borderSize * 2;
     config.detailSampleDist = detailSampleDist < 0.9f ? 0 : cellSize * detailSampleDist;
@@ -345,7 +506,24 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         }
     }
 
+    // In a tile with water, the walkable water triangles go into a heightfield of their own, and are added to the
+    // solid one afterwards by addWaterSurfaces.
+    std::unique_ptr<rcHeightfield, HeightfieldDeleter> water;
+    if (tileHasWater) {
+        water.reset(rcAllocHeightfield());
+        if (!water ||
+            !rcCreateHeightfield(
+                context, *water, config.width, config.height, config.bmin, config.bmax, config.cs, config.ch)) {
+            context->log(RC_LOG_ERROR, "buildNavigation: Could not create water heightfield.");
+            return nullptr;
+        }
+    }
+
     std::vector<unsigned char> triAreas(chunkTree.maxTrisPerChunk);
+    std::vector<int> groundTris;
+    std::vector<int> waterSurfaceTris;
+    std::vector<unsigned char> groundAreas;
+    std::vector<unsigned char> waterSurfaceAreas;
     for (const int chunkId : chunkIds) {
         const TriangleChunk& node = chunkTree.nodes[chunkId];
         const int* chunkTris = &chunkTree.tris[static_cast<size_t>(node.i) * 3];
@@ -354,21 +532,41 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         std::fill_n(triAreas.begin(), chunkTriCount, 0);
         rcMarkWalkableTriangles(
             context, config.walkableSlopeAngle, verts, vertCount, chunkTris, chunkTriCount, triAreas.data());
-        if (tileHasWater) {
-            const int* chunkTriIds = &chunkTree.triIds[node.i];
-            for (int j = 0; j < chunkTriCount; ++j) {
-                if (triAreas[j] == RC_WALKABLE_AREA) {
-                    triAreas[j] = waterTris[chunkTriIds[j]] ? RASTER_WATER_AREA : RASTER_GROUND_AREA;
-                }
+        if (!tileHasWater) {
+            if (!rcRasterizeTriangles(context, verts, vertCount, chunkTris, triAreas.data(), chunkTriCount, *solid,
+                    config.walkableClimb)) {
+                return nullptr;
             }
+            continue;
         }
-        if (!rcRasterizeTriangles(
-                context, verts, vertCount, chunkTris, triAreas.data(), chunkTriCount, *solid, config.walkableClimb)) {
+        groundTris.clear();
+        waterSurfaceTris.clear();
+        groundAreas.clear();
+        waterSurfaceAreas.clear();
+        const int* chunkTriIds = &chunkTree.triIds[node.i];
+        for (int j = 0; j < chunkTriCount; ++j) {
+            const bool isWaterSurface = triAreas[j] == RC_WALKABLE_AREA && waterTris[chunkTriIds[j]] != 0;
+            std::vector<int>& tris = isWaterSurface ? waterSurfaceTris : groundTris;
+            tris.insert(tris.end(), chunkTris + j * 3, chunkTris + j * 3 + 3);
+            (isWaterSurface ? waterSurfaceAreas : groundAreas).push_back(triAreas[j]);
+        }
+        if (!groundAreas.empty() &&
+            !rcRasterizeTriangles(context, verts, vertCount, groundTris.data(), groundAreas.data(),
+                static_cast<int>(groundAreas.size()), *solid, config.walkableClimb)) {
+            return nullptr;
+        }
+        if (!waterSurfaceAreas.empty() &&
+            !rcRasterizeTriangles(context, verts, vertCount, waterSurfaceTris.data(), waterSurfaceAreas.data(),
+                static_cast<int>(waterSurfaceAreas.size()), *water, config.walkableClimb)) {
             return nullptr;
         }
     }
-    if (tileHasWater) {
-        resolveWaterAreas(*solid);
+    if (water) {
+        if (!addWaterSurfaces(context, *solid, *water)) {
+            context->log(RC_LOG_ERROR, "buildNavigation: Could not add the water surfaces.");
+            return nullptr;
+        }
+        water.reset();
     }
 
     // Remove overhangs left by the conservative rasterization, and spans the agent cannot stand on.
@@ -403,6 +601,9 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         rcMarkConvexPolyArea(context, volume.verts, volume.nverts, volume.hmin, volume.hmax,
             static_cast<unsigned char>(volume.area), *compact);
     }
+
+    // Stairs get their own area, so that their regions, and the polygons made from them, lie along the flight.
+    markStairsArea(*compact, stairsWindowCells(config.cs), stairsFilterCells(config.cs));
 
     // Watershed partitioning makes the best polygons and suits a precomputed navmesh. Monotone is the fastest but
     // makes long, thin polygons. Layers sits between them.
@@ -439,7 +640,10 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         context->log(RC_LOG_ERROR, "buildNavigation: Out of memory 'cset'.");
         return nullptr;
     }
-    if (!rcBuildContours(context, *compact, config.maxSimplificationError, config.maxEdgeLen, *contours)) {
+    // Tessellate contour edges where their height changes so polygons follow stairs and ramps instead of cutting
+    // through them. The navp uses the polygon vertices directly, with no detail mesh to correct the heights.
+    if (!rcBuildContours(context, *compact, config.maxSimplificationError, config.maxEdgeLen, *contours,
+            RC_CONTOUR_TESS_WALL_EDGES)) {
         context->log(RC_LOG_ERROR, "buildNavigation: Could not create contours.");
         return nullptr;
     }
@@ -452,7 +656,9 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         context->log(RC_LOG_ERROR, "buildNavigation: Out of memory 'pmesh'.");
         return nullptr;
     }
-    if (!rcBuildPolyMesh(context, *contours, config.maxVertsPerPoly, *polyMesh)) {
+    // The navp uses the polygons directly, and its areas are exactly planar, as the game's own are, so triangles are
+    // only merged into larger polygons whose vertices all lie exactly on one plane.
+    if (!rcBuildPolyMesh(context, *contours, config.maxVertsPerPoly, 0.0f, *polyMesh)) {
         context->log(RC_LOG_ERROR, "buildNavigation: Could not triangulate contours.");
         return nullptr;
     }
@@ -488,6 +694,7 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         case RECAST_POLYAREA_GRASS:
         case RECAST_POLYAREA_ROAD:
         case RECAST_POLYAREA_BRIDGE_PAD:
+        case RECAST_POLYAREA_STAIRS:
             polyMesh->flags[i] = RECAST_POLYFLAGS_WALK;
             break;
         case RECAST_POLYAREA_WATER:

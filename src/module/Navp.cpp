@@ -401,30 +401,6 @@ bool Navp::areaIsStairs(const NavPower::Area& area) {
     return area.m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS;
 }
 
-void Navp::setStairsFlags(NavPower::NavMesh& targetNavMesh) {
-    for (int i = 0; i < getTotalAreaCount(&targetNavMesh); ++i) {
-        auto& area = getAreaByIndex(&targetNavMesh, i);
-        if (area.m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED) {
-            continue;
-        }
-        const Vec3 normal = area.CalculateNormal();
-        const Vec3 horizontalProjection = {normal.Y, 0.0f, normal.Z};
-        const float horizontalMagnitude = std::sqrt(
-            horizontalProjection.X * horizontalProjection.X + horizontalProjection.Z * horizontalProjection.Z);
-        if (horizontalMagnitude == 0.0f) {
-            continue;
-        }
-        const float dotProduct = normal.X * horizontalProjection.X + normal.Z * horizontalProjection.Z;
-        const float normalMagnitude = std::sqrt(normal.X * normal.X + normal.Y * normal.Y + normal.Z * normal.Z);
-        float cosineAngle = dotProduct / (normalMagnitude * horizontalMagnitude);
-        cosineAngle = std::clamp(cosineAngle, -1.0f, 1.0f);
-        const float angleRadians = std::acos(cosineAngle);
-        if (const float angleDegrees = angleRadians * 180.0f / std::numbers::pi_v<float>; angleDegrees >= 18.0f) {
-            area.m_area->m_usageFlags = NavPower::AreaUsageFlags::AREA_STEPS;
-        }
-    }
-}
-
 void Navp::setSelectedNavpAreaIndex(const int index) {
     if (index == -1 && selectedNavpAreaIndex != -1) {
         Logger::log(NK_INFO, ("Deselected area: " + std::to_string(selectedNavpAreaIndex + 1)).c_str());
@@ -838,7 +814,6 @@ void Navp::loadNavMesh(const std::string& fileName, const bool isFromJson) {
 void Navp::loadBuiltNavMesh(const RecastAdapter& adapter) {
     replaceNavMesh("built Navp", [&adapter] {
         NavPower::NavMesh builtNavMesh = adapter.buildNavMesh(false);
-        setStairsFlags(builtNavMesh);
         joinBridges(builtNavMesh);
         builtNavMesh.finalize();
         return builtNavMesh;

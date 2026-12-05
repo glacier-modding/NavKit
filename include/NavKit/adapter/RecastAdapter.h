@@ -17,6 +17,7 @@ namespace Json {
 } // namespace Json
 
 namespace NavPower {
+    class Area;
     class NavMesh;
 } // namespace NavPower
 
@@ -71,6 +72,11 @@ public:
     /// The built navigation mesh as a NAVP nav mesh, with the edge positions and adjacent areas set. Disabled (pruned
     /// and water) polygons are left out. Call NavPower::NavMesh::finalize on it before using or writing it.
     [[nodiscard]] NavPower::NavMesh buildNavMesh(bool isKnt) const;
+
+    /// Merges adjacent areas with the same usage that are coplanar and stay convex together, so the navp has fewer,
+    /// larger areas like the game's own, and removes vertices left partway along a straight edge. Returns how many
+    /// areas were merged away.
+    static int mergeCoplanarAreas(std::vector<NavPower::Area>& areas);
 
     [[nodiscard]] int getVertCount() const;
 

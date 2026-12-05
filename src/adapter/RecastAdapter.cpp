@@ -29,6 +29,13 @@
 #include <queue>
 #include <array>
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <optional>
+#include <unordered_set>
+#include <unordered_map>
 #include <sstream>
 
 #include "../../include/NavKit/module/ProjectSettings.h"
@@ -93,6 +100,7 @@ RecastAdapter::RecastAdapter() {
     filter->setAreaCost(RECAST_POLYAREA_GRASS, 2.0f);
     filter->setAreaCost(RECAST_POLYAREA_JUMP, 1.5f);
     filter->setAreaCost(RECAST_POLYAREA_BRIDGE_PAD, 1.0f);
+    filter->setAreaCost(RECAST_POLYAREA_STAIRS, 1.0f);
     filterWithExcluded = new dtQueryFilter();
     filterWithExcluded->setIncludeFlags(RECAST_POLYFLAGS_ALL);
     filterWithExcluded->setExcludeFlags(0);
@@ -103,6 +111,7 @@ RecastAdapter::RecastAdapter() {
     filterWithExcluded->setAreaCost(RECAST_POLYAREA_GRASS, 2.0f);
     filterWithExcluded->setAreaCost(RECAST_POLYAREA_JUMP, 1.5f);
     filterWithExcluded->setAreaCost(RECAST_POLYAREA_BRIDGE_PAD, 1.0f);
+    filterWithExcluded->setAreaCost(RECAST_POLYAREA_STAIRS, 1.0f);
     markerPositionSet = false;
     markerPosition[0] = 0;
     markerPosition[1] = 0;
@@ -157,7 +166,7 @@ static void updateRecastDialogControls(wxDialog* dialog) {
     set_slider(IDC_SLIDER_POLY_MAX_EDGE_ERR, IDC_STATIC_POLY_MAX_EDGE_ERR_VAL, tileMesh->edgeMaxError, 0.1f, 0.1f, 29,
         2); // Range: 0.1 to 3.0
     set_slider(IDC_SLIDER_POLY_VERTS_PER_POLY, IDC_STATIC_POLY_VERTS_PER_POLY_VAL, tileMesh->vertsPerPoly, 3.0f, 1.0f,
-        9, 0); // Range: 3 to 12
+        3, 0); // Range: 3 to 6, the most Detour allows
 
     set_slider(IDC_SLIDER_DETAIL_SAMPLE_DIST, IDC_STATIC_DETAIL_SAMPLE_DIST_VAL, tileMesh->detailSampleDist, 0.0f, 1.0f,
         16, 1); // Range: 0.0 to 16.0
@@ -226,7 +235,7 @@ void RecastAdapter::showRecastDialog() {
         {IDC_SLIDER_REGION_MERGE_SIZE, IDC_STATIC_REGION_MERGE_SIZE_VAL, "Merged Size:", 0.0f, 1.0f, 150, 0},
         {IDC_SLIDER_POLY_MAX_EDGE_LEN, IDC_STATIC_POLY_MAX_EDGE_LEN_VAL, "Max Edge Len:", 0.0f, 1.0f, 50, 1},
         {IDC_SLIDER_POLY_MAX_EDGE_ERR, IDC_STATIC_POLY_MAX_EDGE_ERR_VAL, "Max Edge Err:", 0.1f, 0.1f, 29, 2},
-        {IDC_SLIDER_POLY_VERTS_PER_POLY, IDC_STATIC_POLY_VERTS_PER_POLY_VAL, "Verts Per Poly:", 3.0f, 1.0f, 9, 0},
+        {IDC_SLIDER_POLY_VERTS_PER_POLY, IDC_STATIC_POLY_VERTS_PER_POLY_VAL, "Verts Per Poly:", 3.0f, 1.0f, 3, 0},
         {IDC_SLIDER_DETAIL_SAMPLE_DIST, IDC_STATIC_DETAIL_SAMPLE_DIST_VAL, "Sample Dist:", 0.0f, 1.0f, 16, 1},
         {IDC_SLIDER_DETAIL_SAMPLE_MAX_ERR, IDC_STATIC_DETAIL_SAMPLE_MAX_ERR_VAL, "Max Sample Err:", 0.0f, 1.0f, 16, 1},
         {IDC_SLIDER_TILING_TILE_SIZE, IDC_STATIC_TILING_TILE_SIZE_VAL, "Tile Size:", 16.0f, 16.0f, 15, 0},
@@ -584,26 +593,54 @@ void RecastAdapter::excludeNonReachableAreas() const {
         totalAreaCount += count;
     }
     int validPathsFound = 0;
-    std::queue<std::pair<dtPolyRef, bool>> polyAndOverrideExcludeQueue;
+    // The exclusion boxes around the middle of a polygon.
+    const std::vector<Json::PfBox>& exclusionBoxes = Scene::getInstance().exclusionBoxes;
+    const auto boxesAround = [&](const dtMeshTile* tile, const dtPoly& poly) {
+        Vec3 middle{0, 0, 0};
+        for (int i = 0; i < poly.vertCount; ++i) {
+            const float* vertex = &tile->verts[poly.verts[i] * 3];
+            middle = middle + Vec3{vertex[0], vertex[1], vertex[2]};
+        }
+        middle = convertFromRecastToNavPower(middle / static_cast<float>(poly.vertCount));
+        std::vector<size_t> boxes;
+        for (size_t i = 0; i < exclusionBoxes.size(); ++i) {
+            const Json::PfBox& box = exclusionBoxes[i];
+            const Vec3 local = Math::rotatePoint(middle - Vec3{box.pos.x, box.pos.y, box.pos.z},
+                {-box.rotation.x, -box.rotation.y, -box.rotation.z, box.rotation.w});
+            if (std::abs(local.X) <= box.scale.x / 2 && std::abs(local.Y) <= box.scale.y / 2 &&
+                std::abs(local.Z) <= box.scale.z / 2) {
+                boxes.push_back(i);
+            }
+        }
+        return boxes;
+    };
+    // Each polygon to visit, and the exclusion boxes of the seed point it was reached from, if it is excluded. A seed
+    // point in an excluded area makes the excluded areas around it reachable, as far as they are in no other
+    // exclusion box than the seed point's: the game keeps the floor around such a seed point, but not the excluded
+    // floor of a neighbouring exclusion box beyond it.
+    std::vector<std::vector<size_t>> seedBoxes;
+    std::queue<std::pair<dtPolyRef, int>> polyQueue;
     for (const dtPolyRef pfSeedPointRef : pfSeedPointAreas) {
-        const unsigned int tileIndex = mesh->decodePolyIdTile(pfSeedPointRef);
-        const unsigned int polyIndex = mesh->decodePolyIdPoly(pfSeedPointRef);
-        const dtMeshTile* tile = cmesh->getTile(tileIndex);
-        dtPoly& poly = tile->polys[polyIndex];
-        bool overrideExclude = poly.flags == RECAST_POLYFLAGS_DISABLED;
-        polyAndOverrideExcludeQueue.push({pfSeedPointRef, overrideExclude});
+        const dtMeshTile* tile = nullptr;
+        const dtPoly* constPoly = nullptr;
+        mesh->getTileAndPolyByRef(pfSeedPointRef, &tile, &constPoly);
+        dtPoly& poly = const_cast<dtPoly&>(*constPoly);
+        int seed = -1;
+        if (poly.flags == RECAST_POLYFLAGS_DISABLED) {
+            seed = static_cast<int>(seedBoxes.size());
+            seedBoxes.push_back(boxesAround(tile, poly));
+        }
+        polyQueue.push({pfSeedPointRef, seed});
         pathFoundForPoly[pfSeedPointRef] = true;
         poly.flags = RECAST_POLYFLAGS_ALL;
     }
 
-    while (!polyAndOverrideExcludeQueue.empty()) {
-        const dtPolyRef currentPolyRef = polyAndOverrideExcludeQueue.front().first;
-        bool overrideExclude = polyAndOverrideExcludeQueue.front().second;
-        polyAndOverrideExcludeQueue.pop();
-        const unsigned int tileIndex = mesh->decodePolyIdTile(currentPolyRef);
-        const unsigned int polyIndex = mesh->decodePolyIdPoly(currentPolyRef);
-        const dtMeshTile* tile = cmesh->getTile(tileIndex);
-        const dtPoly& poly = tile->polys[polyIndex];
+    while (!polyQueue.empty()) {
+        const auto [currentPolyRef, seed] = polyQueue.front();
+        polyQueue.pop();
+        const dtMeshTile* tile = nullptr;
+        const dtPoly* currentPoly = nullptr;
+        mesh->getTileAndPolyByRef(currentPolyRef, &tile, &currentPoly);
         validPathsFound++;
         if (validPathsFound % 100 == 0) {
             Logger::log(NK_INFO,
@@ -612,47 +649,29 @@ void RecastAdapter::excludeNonReachableAreas() const {
                     " total areas.")
                     .c_str());
         }
-        for (unsigned int linkIndex = poly.firstLink; linkIndex != DT_NULL_LINK;
+        for (unsigned int linkIndex = currentPoly->firstLink; linkIndex != DT_NULL_LINK;
             linkIndex = tile->links[linkIndex].next) {
-            const dtLink& link = tile->links[linkIndex];
+            const dtPolyRef adjacentPolyRef = tile->links[linkIndex].ref;
             const dtMeshTile* targetTile = nullptr;
             const dtPoly* targetPoly = nullptr;
-            mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly);
-            if (targetTile && targetPoly) {
-                int targetTileIndex = -1;
-                for (int i = 0; i < mesh->getMaxTiles(); ++i) {
-                    if (cmesh->getTile(i) == targetTile) {
-                        targetTileIndex = i;
-                        break;
-                    }
-                }
-                if (targetTileIndex != -1) {
-                    int targetPolyIndex = -1;
-                    for (int i = 0; i < targetTile->header->polyCount; ++i) {
-                        if (&targetTile->polys[i] == targetPoly) {
-                            targetPolyIndex = i;
-                            break;
-                        }
-                    }
-                    if (targetPolyIndex != -1) {
-                        const dtPolyRef adjacentPolyRef =
-                            mesh->encodePolyId(targetTile->salt, targetTileIndex, targetPolyIndex);
-                        if (!pathFoundForPoly.contains(adjacentPolyRef)) {
-                            if (overrideExclude || poly.flags != RECAST_POLYFLAGS_DISABLED) {
-                                pathFoundForPoly[adjacentPolyRef] = true;
-                                polyAndOverrideExcludeQueue.push({adjacentPolyRef, overrideExclude});
-                            }
-                            if (overrideExclude) {
-                                const unsigned int adjacentTileIndex = mesh->decodePolyIdTile(adjacentPolyRef);
-                                const unsigned int adjacentPolyIndex = mesh->decodePolyIdPoly(adjacentPolyRef);
-                                const dtMeshTile* adjacentTile = cmesh->getTile(adjacentTileIndex);
-                                dtPoly& adjacentPoly = adjacentTile->polys[adjacentPolyIndex];
-                                adjacentPoly.flags = RECAST_POLYFLAGS_ALL;
-                            }
-                        }
-                    }
-                }
+            if (dtStatusFailed(mesh->getTileAndPolyByRef(adjacentPolyRef, &targetTile, &targetPoly)) ||
+                pathFoundForPoly.contains(adjacentPolyRef)) {
+                continue;
             }
+            const bool targetExcluded = targetPoly->flags == RECAST_POLYFLAGS_DISABLED;
+            if (targetExcluded) {
+                if (seed < 0 ||
+                    !std::ranges::all_of(
+                        boxesAround(targetTile, *targetPoly),
+                        [&](const size_t box) {
+                            return std::ranges::find(seedBoxes[seed], box) != seedBoxes[seed].end();
+                        })) {
+                    continue;
+                }
+                const_cast<dtPoly*>(targetPoly)->flags = RECAST_POLYFLAGS_ALL;
+            }
+            pathFoundForPoly[adjacentPolyRef] = true;
+            polyQueue.push({adjacentPolyRef, targetExcluded ? seed : -1});
         }
     }
     Logger::log(NK_INFO,
@@ -678,6 +697,791 @@ void RecastAdapter::excludeNonReachableAreas() const {
         NK_INFO, ("Pruned " + std::to_string(areasPruned) + " areas with no path to any PF Seed Point.").c_str());
 }
 
+namespace {
+    /// Welds the polygons of a tiled Detour navmesh along the tile borders, for a navp, whose areas must share their
+    /// edges with their neighbours.
+    class TileBorderWelder {
+    public:
+        /// A polygon's vertex, and the area across its edge to the next vertex, or none.
+        struct Corner {
+            std::array<float, 3> position;
+            NavPower::Binary::Area* next;
+        };
+
+        TileBorderWelder(const dtNavMesh& mesh, const std::vector<std::vector<NavPower::Binary::Area*>>& tileAreas) :
+            mesh(mesh), tileAreas(tileAreas) {
+            weldBorderVertices();
+        }
+
+        /// The corners of a polygon, with its tile border edges split where the next tile's polygons have vertices.
+        [[nodiscard]] std::vector<Corner> corners(const int tileIndex, const int polyIndex) const {
+            const dtMeshTile* tile = mesh.getTile(tileIndex);
+            const dtPoly& poly = tile->polys[polyIndex];
+            std::vector<Corner> result;
+            for (int edgeIndex = 0; edgeIndex < poly.vertCount; ++edgeIndex) {
+                const std::array<float, 3> start = position(tileIndex, poly.verts[edgeIndex]);
+                const std::array<float, 3> end = position(tileIndex, poly.verts[(edgeIndex + 1) % poly.vertCount]);
+                const std::vector<PolygonRef> across = linkedAreas(tile, poly, edgeIndex);
+                if (!(poly.neis[edgeIndex] & DT_EXT_LINK)) {
+                    result.push_back({start, across.empty() ? nullptr : area(across.front())});
+                    continue;
+                }
+                // The next tile's vertices partway along this edge, in order from its start.
+                std::vector<std::pair<float, std::array<float, 3>>> splits;
+                for (const PolygonRef& other : across) {
+                    const dtMeshTile* otherTile = mesh.getTile(other.tile);
+                    const dtPoly& otherPoly = otherTile->polys[other.poly];
+                    for (int i = 0; i < otherPoly.vertCount; ++i) {
+                        const std::array<float, 3> point = position(other.tile, otherPoly.verts[i]);
+                        float along = 0.0f;
+                        if (liesWithin(point, start, end, along)) {
+                            splits.emplace_back(along, point);
+                        }
+                    }
+                }
+                std::ranges::sort(splits, [](const auto& a, const auto& b) { return a.first < b.first; });
+                std::vector<std::array<float, 3>> points{start};
+                for (const auto& [along, point] : splits) {
+                    if (horizontalDistanceSquared(point, points.back()) > WELD_DISTANCE * WELD_DISTANCE &&
+                        horizontalDistanceSquared(point, end) > WELD_DISTANCE * WELD_DISTANCE) {
+                        points.push_back(point);
+                    }
+                }
+                points.push_back(end);
+                for (size_t i = 0; i + 1 < points.size(); ++i) {
+                    const std::array<float, 3> middle{(points[i][0] + points[i + 1][0]) / 2,
+                        (points[i][1] + points[i + 1][1]) / 2, (points[i][2] + points[i + 1][2]) / 2};
+                    result.push_back({points[i], areaWithEdgeThrough(across, middle)});
+                }
+            }
+            return result;
+        }
+
+    private:
+        /// Vertices closer than this horizontally are one point. [Units: wu]
+        static constexpr float WELD_DISTANCE = 0.01f;
+        /// Vertices at one point within this height of each other are one vertex. [Units: wu]
+        static constexpr float WELD_HEIGHT = 0.3f;
+
+        struct PolygonRef {
+            int tile;
+            int poly;
+        };
+
+        const dtNavMesh& mesh;
+        const std::vector<std::vector<NavPower::Binary::Area*>>& tileAreas;
+        /// The welded position of each tile border vertex, by tile and vertex index.
+        std::map<std::pair<int, int>, std::array<float, 3>> welded;
+
+        static float horizontalDistanceSquared(const std::array<float, 3>& a, const std::array<float, 3>& b) {
+            return (a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2]);
+        }
+
+        [[nodiscard]] std::array<float, 3> position(const int tileIndex, const int vertexIndex) const {
+            if (const auto found = welded.find({tileIndex, vertexIndex}); found != welded.end()) {
+                return found->second;
+            }
+            const float* vertex = &mesh.getTile(tileIndex)->verts[vertexIndex * 3];
+            return {vertex[0], vertex[1], vertex[2]};
+        }
+
+        [[nodiscard]] NavPower::Binary::Area* area(const PolygonRef& polygon) const {
+            return tileAreas[polygon.tile][polygon.poly];
+        }
+
+        /// The enabled polygons linked across a polygon's edge.
+        [[nodiscard]] std::vector<PolygonRef> linkedAreas(
+            const dtMeshTile* tile, const dtPoly& poly, const int edgeIndex) const {
+            std::vector<PolygonRef> result;
+            for (unsigned int linkIndex = poly.firstLink; linkIndex != DT_NULL_LINK;
+                linkIndex = tile->links[linkIndex].next) {
+                const dtLink& link = tile->links[linkIndex];
+                if (link.edge != edgeIndex) {
+                    continue;
+                }
+                unsigned int salt = 0;
+                unsigned int targetTile = 0;
+                unsigned int targetPoly = 0;
+                mesh.decodePolyId(link.ref, salt, targetTile, targetPoly);
+                if (targetTile < tileAreas.size() && targetPoly < tileAreas[targetTile].size() &&
+                    tileAreas[targetTile][targetPoly]) {
+                    result.push_back({static_cast<int>(targetTile), static_cast<int>(targetPoly)});
+                }
+            }
+            return result;
+        }
+
+        /// Whether a point lies on the segment from start to end, short of its ends, and how far along it.
+        static bool liesWithin(const std::array<float, 3>& point, const std::array<float, 3>& start,
+            const std::array<float, 3>& end, float& along) {
+            const float dx = end[0] - start[0];
+            const float dz = end[2] - start[2];
+            const float lengthSquared = dx * dx + dz * dz;
+            if (lengthSquared < WELD_DISTANCE * WELD_DISTANCE) {
+                return false;
+            }
+            along = ((point[0] - start[0]) * dx + (point[2] - start[2]) * dz) / lengthSquared;
+            if (along <= 0.0f || along >= 1.0f) {
+                return false;
+            }
+            const float offsetX = start[0] + along * dx - point[0];
+            const float offsetZ = start[2] + along * dz - point[2];
+            const float height = start[1] + along * (end[1] - start[1]);
+            return offsetX * offsetX + offsetZ * offsetZ <= WELD_DISTANCE * WELD_DISTANCE &&
+                std::abs(height - point[1]) <= WELD_HEIGHT;
+        }
+
+        /// The first of the polygons with an edge through the point, or none.
+        [[nodiscard]] NavPower::Binary::Area* areaWithEdgeThrough(
+            const std::vector<PolygonRef>& candidates, const std::array<float, 3>& point) const {
+            for (const PolygonRef& candidate : candidates) {
+                const dtPoly& poly = mesh.getTile(candidate.tile)->polys[candidate.poly];
+                for (int i = 0; i < poly.vertCount; ++i) {
+                    float along = 0.0f;
+                    if (liesWithin(point, position(candidate.tile, poly.verts[i]),
+                            position(candidate.tile, poly.verts[(i + 1) % poly.vertCount]), along)) {
+                        return area(candidate);
+                    }
+                }
+            }
+            return nullptr;
+        }
+
+        /// Gives the vertices of tile border edges that are one point, by their horizontal distance and height, the
+        /// average of their positions.
+        void weldBorderVertices() {
+            std::vector<std::pair<int, int>> vertices;
+            for (int tileIndex = 0; tileIndex < mesh.getMaxTiles(); ++tileIndex) {
+                const dtMeshTile* tile = mesh.getTile(tileIndex);
+                if (tileAreas[tileIndex].empty()) {
+                    continue;
+                }
+                for (int polyIndex = 0; polyIndex < tile->header->polyCount; ++polyIndex) {
+                    const dtPoly& poly = tile->polys[polyIndex];
+                    if (!tileAreas[tileIndex][polyIndex]) {
+                        continue;
+                    }
+                    for (int edgeIndex = 0; edgeIndex < poly.vertCount; ++edgeIndex) {
+                        if (poly.neis[edgeIndex] & DT_EXT_LINK) {
+                            vertices.emplace_back(tileIndex, poly.verts[edgeIndex]);
+                            vertices.emplace_back(tileIndex, poly.verts[(edgeIndex + 1) % poly.vertCount]);
+                        }
+                    }
+                }
+            }
+            std::ranges::sort(vertices);
+            vertices.erase(std::ranges::unique(vertices).begin(), vertices.end());
+
+            // Each vertex is joined to the others near it, found through a grid of cells larger than the weld
+            // distance.
+            constexpr float cellSize = WELD_DISTANCE * 4;
+            const auto cellOf = [](const float value) { return static_cast<int64_t>(std::floor(value / cellSize)); };
+            const auto key = [](const int64_t x, const int64_t z) { return (x << 32) ^ (z & 0xffffffff); };
+            std::unordered_map<int64_t, std::vector<size_t>> grid;
+            std::vector<std::array<float, 3>> positions;
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                positions.push_back(position(vertices[i].first, vertices[i].second));
+                grid[key(cellOf(positions[i][0]), cellOf(positions[i][2]))].push_back(i);
+            }
+            std::vector<size_t> parent(vertices.size());
+            for (size_t i = 0; i < parent.size(); ++i) {
+                parent[i] = i;
+            }
+            const auto root = [&parent](size_t i) {
+                while (parent[i] != i) {
+                    parent[i] = parent[parent[i]];
+                    i = parent[i];
+                }
+                return i;
+            };
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                const int64_t cellX = cellOf(positions[i][0]);
+                const int64_t cellZ = cellOf(positions[i][2]);
+                for (int64_t x = cellX - 1; x <= cellX + 1; ++x) {
+                    for (int64_t z = cellZ - 1; z <= cellZ + 1; ++z) {
+                        const auto cell = grid.find(key(x, z));
+                        if (cell == grid.end()) {
+                            continue;
+                        }
+                        for (const size_t j : cell->second) {
+                            // Vertices of one tile are already distinct.
+                            if (j <= i || vertices[j].first == vertices[i].first) {
+                                continue;
+                            }
+                            if (horizontalDistanceSquared(positions[i], positions[j]) <=
+                                    WELD_DISTANCE * WELD_DISTANCE &&
+                                std::abs(positions[i][1] - positions[j][1]) <= WELD_HEIGHT) {
+                                parent[root(i)] = root(j);
+                            }
+                        }
+                    }
+                }
+            }
+            std::map<size_t, std::pair<std::array<float, 3>, int>> sums;
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                auto& [sum, count] = sums[root(i)];
+                for (int axis = 0; axis < 3; ++axis) {
+                    sum[axis] += positions[i][axis];
+                }
+                ++count;
+            }
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                const auto& [sum, count] = sums[root(i)];
+                if (count > 1) {
+                    welded[vertices[i]] = {sum[0] / count, sum[1] / count, sum[2] / count};
+                }
+            }
+        }
+    };
+
+    /// Areas seen from above smaller than this have no area: their vertices are on one line. [Units: wu^2]
+    constexpr float MIN_AREA_SIZE = 0.000001f;
+
+    /// Removes the areas with no area, which welding leaves where a tile held a polygon only a sliver wide along its
+    /// border, and links the areas on either side of each to each other where their edges match. Returns how many.
+    int removeDegenerateAreas(std::vector<NavPower::Area>& areas) {
+        std::unordered_set<NavPower::Binary::Area*> degenerate;
+        for (const NavPower::Area& area : areas) {
+            double twiceSize = 0.0;
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                const Vec3& u = area.m_edges[i]->m_pos;
+                const Vec3& v = area.m_edges[(i + 1) % area.m_edges.size()]->m_pos;
+                twiceSize += static_cast<double>(u.X) * v.Y - static_cast<double>(v.X) * u.Y;
+            }
+            if (std::abs(twiceSize) / 2 < MIN_AREA_SIZE) {
+                degenerate.insert(area.m_area);
+            }
+        }
+        if (degenerate.empty()) {
+            return 0;
+        }
+        const auto key = [](const Vec3& point) {
+            return std::array<long long, 3>{
+                std::llround(point.X * 1000.0f), std::llround(point.Y * 1000.0f), std::llround(point.Z * 1000.0f)};
+        };
+        // The unlinked edges, by their ends, once the edges next to the removed areas are unlinked.
+        std::map<std::pair<std::array<long long, 3>, std::array<long long, 3>>,
+            std::vector<std::pair<NavPower::Binary::Edge*, NavPower::Binary::Area*>>>
+            unlinked;
+        std::vector<std::pair<NavPower::Binary::Edge*, NavPower::Binary::Area*>> freed;
+        for (const NavPower::Area& area : areas) {
+            if (degenerate.contains(area.m_area)) {
+                continue;
+            }
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                NavPower::Binary::Edge* edge = area.m_edges[i];
+                if (degenerate.contains(edge->m_pAdjArea)) {
+                    edge->m_pAdjArea = nullptr;
+                    freed.emplace_back(edge, area.m_area);
+                }
+                if (edge->m_pAdjArea == nullptr) {
+                    unlinked[{key(edge->m_pos), key(area.m_edges[(i + 1) % area.m_edges.size()]->m_pos)}].emplace_back(
+                        edge, area.m_area);
+                }
+            }
+        }
+        // Where an edge of a removed area's neighbour is the same as an unlinked edge of another area the other way
+        // round, the two areas are next to each other.
+        std::unordered_map<NavPower::Binary::Edge*, Vec3> edgeEnds;
+        for (const NavPower::Area& area : areas) {
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                edgeEnds[area.m_edges[i]] = area.m_edges[(i + 1) % area.m_edges.size()]->m_pos;
+            }
+        }
+        for (const auto& [edge, owner] : freed) {
+            if (edge->m_pAdjArea != nullptr) {
+                continue;
+            }
+            const auto found = unlinked.find({key(edgeEnds.at(edge)), key(edge->m_pos)});
+            if (found == unlinked.end()) {
+                continue;
+            }
+            for (const auto& [across, acrossOwner] : found->second) {
+                if (acrossOwner != owner && across->m_pAdjArea == nullptr) {
+                    edge->m_pAdjArea = acrossOwner;
+                    across->m_pAdjArea = owner;
+                    break;
+                }
+            }
+        }
+        std::erase_if(areas, [&degenerate](NavPower::Area& area) {
+            if (!degenerate.contains(area.m_area)) {
+                return false;
+            }
+            for (const NavPower::Binary::Edge* edge : area.m_edges) {
+                delete edge;
+            }
+            delete area.m_area;
+            return true;
+        });
+        return static_cast<int>(degenerate.size());
+    }
+
+    /// Fills the tiny holes left where a tile held only a sliver of an area, too small for Recast to make a polygon
+    /// of, such as one cell at a tile's corner: closed loops of unlinked edges shorter than this all round. Real holes,
+    /// such as around a post, are at least twice the agent radius across. [Units: wu]
+    constexpr float MAX_FILLED_HOLE_PERIMETER = 0.6f;
+
+    /// Fills each tiny hole in the areas with an area of its own, linked to the areas around it. Returns how many.
+    int fillTinyHoles(std::vector<NavPower::Area>& areas) {
+        struct BoundaryEdge {
+            NavPower::Binary::Edge* edge;
+            NavPower::Binary::Area* owner;
+            Vec3 start;
+            Vec3 end;
+        };
+        const auto key = [](const Vec3& point) {
+            return std::array<long long, 3>{
+                std::llround(point.X * 100.0f), std::llround(point.Y * 100.0f), std::llround(point.Z * 100.0f)};
+        };
+        std::vector<BoundaryEdge> boundary;
+        std::map<std::array<long long, 3>, std::vector<size_t>> endingAt;
+        for (NavPower::Area& area : areas) {
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                NavPower::Binary::Edge* edge = area.m_edges[i];
+                if (edge->m_pAdjArea != nullptr) {
+                    continue;
+                }
+                const Vec3 end = area.m_edges[(i + 1) % area.m_edges.size()]->m_pos;
+                endingAt[key(end)].push_back(boundary.size());
+                boundary.push_back({edge, area.m_area, edge->m_pos, end});
+            }
+        }
+        std::vector<char> visited(boundary.size(), 0);
+        std::vector<NavPower::Area> filled;
+        for (size_t first = 0; first < boundary.size(); ++first) {
+            if (visited[first]) {
+                continue;
+            }
+            // Walks back around the hole, from each edge to the one boundary edge ending where it starts.
+            std::vector<size_t> loop{first};
+            float perimeter = 0.0f;
+            bool closed = false;
+            while (perimeter <= MAX_FILLED_HOLE_PERIMETER && loop.size() <= 8) {
+                const BoundaryEdge& current = boundary[loop.back()];
+                perimeter += std::hypot(current.end.X - current.start.X, current.end.Y - current.start.Y);
+                const auto previous = endingAt.find(key(current.start));
+                if (previous == endingAt.end() || previous->second.size() != 1) {
+                    break;
+                }
+                if (previous->second.front() == first) {
+                    closed = true;
+                    break;
+                }
+                loop.push_back(previous->second.front());
+            }
+            if (!closed || loop.size() < 3 || perimeter > MAX_FILLED_HOLE_PERIMETER) {
+                continue;
+            }
+            // The hole's edges run the other way round from the edges of the areas around it.
+            auto* hole = new NavPower::Binary::Area();
+            bool allSteps = true;
+            NavPower::Area area{hole, {}};
+            for (const size_t index : loop) {
+                visited[index] = 1;
+                BoundaryEdge& around = boundary[index];
+                auto* edge = new NavPower::Binary::Edge();
+                edge->m_pos = around.end;
+                edge->m_pAdjArea = around.owner;
+                around.edge->m_pAdjArea = hole;
+                allSteps = allSteps && around.owner->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS;
+                area.m_edges.push_back(edge);
+            }
+            hole->m_usageFlags = allSteps ? NavPower::AreaUsageFlags::AREA_STEPS : NavPower::AreaUsageFlags::AREA_FLAT;
+            filled.push_back(area);
+        }
+        areas.insert(areas.end(), filled.begin(), filled.end());
+        return static_cast<int>(filled.size());
+    }
+
+    /// A merged area's vertices may be at most this far above or below its plane, which is float rounding: the game's
+    /// own areas are within 0.0001 of theirs. [Units: wu]
+    constexpr float MAX_MERGED_PLANE_ERROR = 0.0001f;
+    /// The most vertices a merged area may have. The game's own areas have up to 13, and the format allows 127.
+    constexpr size_t MAX_MERGED_AREA_VERTICES = 16;
+    /// Points closer than this are one point, and a vertex closer than this to the line through its neighbours is on
+    /// it. [Units: wu]
+    constexpr float SAME_POINT_DISTANCE = 0.0001f;
+
+    bool samePoint(const Vec3& a, const Vec3& b) {
+        return (a - b).GetMagnitude() <= SAME_POINT_DISTANCE;
+    }
+
+    /// The largest vertical distance of a polygon's vertices from the plane through them, or infinity if it is upright.
+    double verticalPlaneError(const std::vector<Vec3>& points) {
+        double normal[3] = {0, 0, 0};
+        double centre[3] = {0, 0, 0};
+        for (size_t i = 0; i < points.size(); ++i) {
+            const Vec3& u = points[i];
+            const Vec3& v = points[(i + 1) % points.size()];
+            normal[0] += (static_cast<double>(u.Y) - v.Y) * (static_cast<double>(u.Z) + v.Z);
+            normal[1] += (static_cast<double>(u.Z) - v.Z) * (static_cast<double>(u.X) + v.X);
+            normal[2] += (static_cast<double>(u.X) - v.X) * (static_cast<double>(u.Y) + v.Y);
+            centre[0] += u.X;
+            centre[1] += u.Y;
+            centre[2] += u.Z;
+        }
+        const double length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        if (std::abs(normal[2]) <= 1e-6 * length) {
+            return std::numeric_limits<double>::infinity();
+        }
+        for (double& axis : centre) {
+            axis /= static_cast<double>(points.size());
+        }
+        double error = 0.0;
+        for (const Vec3& point : points) {
+            const double offset = (point.X - centre[0]) * normal[0] + (point.Y - centre[1]) * normal[1] +
+                (point.Z - centre[2]) * normal[2];
+            error = std::max(error, std::abs(offset / normal[2]));
+        }
+        return error;
+    }
+
+    /// How far a point lies off the line through two others, seen from above, positive to the left.
+    double distanceLeftOf(const Vec3& start, const Vec3& end, const Vec3& point) {
+        const double dx = static_cast<double>(end.X) - start.X;
+        const double dy = static_cast<double>(end.Y) - start.Y;
+        const double length = std::sqrt(dx * dx + dy * dy);
+        if (length <= 0.0) {
+            return 0.0;
+        }
+        return (dx * (static_cast<double>(point.Y) - start.Y) - dy * (static_cast<double>(point.X) - start.X)) / length;
+    }
+
+    /// Whether a polygon, seen from above, has no vertex turning against its winding by more than rounding, and no
+    /// vertex twice.
+    bool isConvexFromAbove(const std::vector<Vec3>& points) {
+        const size_t count = points.size();
+        double twiceArea = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            const Vec3& u = points[i];
+            const Vec3& v = points[(i + 1) % count];
+            twiceArea += static_cast<double>(u.X) * v.Y - static_cast<double>(v.X) * u.Y;
+            for (size_t j = i + 1; j < count; ++j) {
+                if (samePoint(points[i], points[j])) {
+                    return false;
+                }
+            }
+        }
+        if (twiceArea == 0.0) {
+            return false;
+        }
+        const double winding = twiceArea > 0.0 ? 1.0 : -1.0;
+        for (size_t i = 0; i < count; ++i) {
+            const Vec3& previous = points[(i + count - 1) % count];
+            const Vec3& next = points[(i + 1) % count];
+            if (winding * distanceLeftOf(previous, next, points[i]) > SAME_POINT_DISTANCE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Whether a point lies on the straight line between two others.
+    bool liesOnLineBetween(const Vec3& start, const Vec3& end, const Vec3& point) {
+        const Vec3 line = end - start;
+        const float lengthSquared = line.Dot(line);
+        if (lengthSquared <= 0.0f) {
+            return false;
+        }
+        const float along = (point - start).Dot(line) / lengthSquared;
+        if (along <= 0.0f || along >= 1.0f) {
+            return false;
+        }
+        return samePoint(start + line * along, point);
+    }
+} // namespace
+
+int RecastAdapter::mergeCoplanarAreas(std::vector<NavPower::Area>& areas) {
+    using NavPower::Binary::Edge;
+    std::unordered_map<NavPower::Binary::Area*, size_t> indexOf;
+    for (size_t i = 0; i < areas.size(); ++i) {
+        indexOf[areas[i].m_area] = i;
+    }
+    std::vector<char> removed(areas.size(), 0);
+
+    // The areas with a vertex at each point, by index, and the area each merged area is now part of. A vertex is only
+    // left out where no other area has one, or the areas would not meet edge to edge.
+    const auto pointKey = [](const Vec3& point) {
+        return std::array<long long, 3>{
+            std::llround(point.X * 1000.0f), std::llround(point.Y * 1000.0f), std::llround(point.Z * 1000.0f)};
+    };
+    std::map<std::array<long long, 3>, std::vector<size_t>> areasAt;
+    for (size_t i = 0; i < areas.size(); ++i) {
+        for (const NavPower::Binary::Edge* edge : areas[i].m_edges) {
+            areasAt[pointKey(edge->m_pos)].push_back(i);
+        }
+    }
+    // The areas with an edge next to each area, as links across tile borders need not be linked back.
+    std::vector<std::vector<size_t>> linkedFrom(areas.size());
+    for (size_t i = 0; i < areas.size(); ++i) {
+        for (const NavPower::Binary::Edge* edge : areas[i].m_edges) {
+            if (const auto found = indexOf.find(edge->m_pAdjArea); found != indexOf.end()) {
+                linkedFrom[found->second].push_back(i);
+            }
+        }
+    }
+    std::vector<size_t> mergedInto(areas.size());
+    for (size_t i = 0; i < mergedInto.size(); ++i) {
+        mergedInto[i] = i;
+    }
+    const auto currentArea = [&mergedInto](size_t i) {
+        while (mergedInto[i] != i) {
+            mergedInto[i] = mergedInto[mergedInto[i]];
+            i = mergedInto[i];
+        }
+        return i;
+    };
+    const auto onlyAreasAt = [&](const Vec3& point, const std::vector<size_t>& allowed) {
+        const auto found = areasAt.find(pointKey(point));
+        return found == areasAt.end() || std::ranges::all_of(found->second, [&](const size_t user) {
+            return std::ranges::find(allowed, currentArea(user)) != allowed.end();
+        });
+    };
+
+    // The edges of the area a group of areas would make, if they can be one area: their edges that are not between
+    // two of them, in order round the outside.
+    const auto groupEdges = [&](const std::vector<size_t>& group) -> std::optional<std::vector<Edge*>> {
+        const auto inGroup = [&](const NavPower::Binary::Area* other) {
+            return std::ranges::any_of(group, [&](const size_t member) { return areas[member].m_area == other; });
+        };
+        std::vector<Edge*> outside;
+        std::vector<Vec3> ends;
+        for (const size_t member : group) {
+            const NavPower::Area& area = areas[member];
+            if (area.m_area->m_usageFlags != areas[group.front()].m_area->m_usageFlags) {
+                return std::nullopt;
+            }
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                if (!inGroup(area.m_edges[i]->m_pAdjArea)) {
+                    outside.push_back(area.m_edges[i]);
+                    ends.push_back(area.m_edges[(i + 1) % area.m_edges.size()]->m_pos);
+                }
+            }
+        }
+        if (outside.size() < 3 || outside.size() > MAX_MERGED_AREA_VERTICES) {
+            return std::nullopt;
+        }
+        // Each edge is followed by the one starting where it ends, and they must all make one loop.
+        std::vector<Edge*> edges{outside.front()};
+        std::vector<char> used(outside.size(), 0);
+        used[0] = 1;
+        size_t current = 0;
+        for (size_t step = 1; step < outside.size(); ++step) {
+            std::optional<size_t> next;
+            for (size_t j = 0; j < outside.size(); ++j) {
+                if (!used[j] && samePoint(outside[j]->m_pos, ends[current])) {
+                    if (next) {
+                        return std::nullopt;
+                    }
+                    next = j;
+                }
+            }
+            if (!next) {
+                return std::nullopt;
+            }
+            used[*next] = 1;
+            edges.push_back(outside[*next]);
+            current = *next;
+        }
+        if (!samePoint(ends[current], outside.front()->m_pos)) {
+            return std::nullopt;
+        }
+        // The vertices inside the merged area must be the group's alone.
+        for (const size_t member : group) {
+            for (const Edge* edge : areas[member].m_edges) {
+                if (std::ranges::none_of(
+                        edges, [&](const Edge* kept) { return samePoint(kept->m_pos, edge->m_pos); }) &&
+                    !onlyAreasAt(edge->m_pos, group)) {
+                    return std::nullopt;
+                }
+            }
+        }
+        std::vector<Vec3> points;
+        for (const Edge* edge : edges) {
+            points.push_back(edge->m_pos);
+        }
+        if (!isConvexFromAbove(points) || verticalPlaneError(points) > MAX_MERGED_PLANE_ERROR) {
+            return std::nullopt;
+        }
+        return edges;
+    };
+
+    // Makes a group of areas the first of them, with the given edges.
+    int merged = 0;
+    const auto mergeGroup = [&](const std::vector<size_t>& group, std::vector<Edge*> edges) {
+        NavPower::Area& kept = areas[group.front()];
+        std::vector<NavPower::Binary::Area*> members;
+        for (const size_t member : group) {
+            members.push_back(areas[member].m_area);
+        }
+        // The areas next to the others are now next to the first.
+        for (size_t m = 1; m < group.size(); ++m) {
+            for (const size_t from : linkedFrom[group[m]]) {
+                for (Edge* across : areas[currentArea(from)].m_edges) {
+                    if (across->m_pAdjArea == members[m]) {
+                        across->m_pAdjArea = kept.m_area;
+                    }
+                }
+            }
+            linkedFrom[group.front()].insert(
+                linkedFrom[group.front()].end(), linkedFrom[group[m]].begin(), linkedFrom[group[m]].end());
+            linkedFrom[group[m]].clear();
+        }
+        const std::unordered_set<Edge*> keptEdges(edges.begin(), edges.end());
+        for (const size_t member : group) {
+            for (Edge* edge : areas[member].m_edges) {
+                if (!keptEdges.contains(edge)) {
+                    delete edge;
+                }
+            }
+            areas[member].m_edges.clear();
+        }
+        kept.m_edges = std::move(edges);
+        for (size_t m = 1; m < group.size(); ++m) {
+            NavPower::Area& other = areas[group[m]];
+            indexOf.erase(other.m_area);
+            delete other.m_area;
+            other.m_area = nullptr;
+            removed[group[m]] = 1;
+            mergedInto[group[m]] = group.front();
+            ++merged;
+        }
+    };
+
+    // The areas next to an area, in edge order, so that the build is the same each time.
+    const auto neighboursOf = [&](const NavPower::Area& area) {
+        std::vector<size_t> neighbours;
+        for (const Edge* edge : area.m_edges) {
+            if (edge->m_pAdjArea == nullptr || edge->m_pAdjArea == area.m_area) {
+                continue;
+            }
+            const auto found = indexOf.find(edge->m_pAdjArea);
+            if (found != indexOf.end() && std::ranges::find(neighbours, found->second) == neighbours.end()) {
+                neighbours.push_back(found->second);
+            }
+        }
+        return neighbours;
+    };
+
+    const auto sharedLength = [](const NavPower::Area& area, const NavPower::Binary::Area* other) {
+        float length = 0.0f;
+        for (size_t i = 0; i < area.m_edges.size(); ++i) {
+            if (area.m_edges[i]->m_pAdjArea == other) {
+                length += (area.m_edges[(i + 1) % area.m_edges.size()]->m_pos - area.m_edges[i]->m_pos).GetMagnitude();
+            }
+        }
+        return length;
+    };
+
+    for (bool changed = true; changed;) {
+        changed = false;
+        // Each area merges with the neighbour it shares the longest edge with.
+        for (size_t a = 0; a < areas.size(); ++a) {
+            if (removed[a]) {
+                continue;
+            }
+            std::optional<size_t> best;
+            std::vector<Edge*> bestEdges;
+            float bestLength = 0.0f;
+            for (const size_t neighbour : neighboursOf(areas[a])) {
+                const float length = sharedLength(areas[a], areas[neighbour].m_area);
+                if (best && length <= bestLength) {
+                    continue;
+                }
+                if (auto edges = groupEdges({a, neighbour})) {
+                    best = neighbour;
+                    bestEdges = std::move(*edges);
+                    bestLength = length;
+                }
+            }
+            if (best) {
+                mergeGroup({a, *best}, std::move(bestEdges));
+                changed = true;
+            }
+        }
+        if (changed) {
+            continue;
+        }
+        // An area in a corner, such as a triangle, can merge with two neighbours at once where it cannot with either
+        // alone.
+        for (size_t a = 0; a < areas.size(); ++a) {
+            if (removed[a]) {
+                continue;
+            }
+            const std::vector<size_t> neighbours = neighboursOf(areas[a]);
+            bool done = false;
+            for (size_t i = 0; i < neighbours.size() && !done; ++i) {
+                for (size_t j = i + 1; j < neighbours.size() && !done; ++j) {
+                    if (auto edges = groupEdges({a, neighbours[i], neighbours[j]})) {
+                        mergeGroup({a, neighbours[i], neighbours[j]}, std::move(*edges));
+                        changed = done = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // A vertex partway along a straight edge with the same area, or none, on both sides is left out, from the area
+    // across too, which has the same vertex on the same line.
+    for (size_t a = 0; a < areas.size(); ++a) {
+        if (removed[a]) {
+            continue;
+        }
+        std::vector<Edge*>& edges = areas[a].m_edges;
+        for (size_t k = 0; k < edges.size() && edges.size() > 3;) {
+            const size_t count = edges.size();
+            const Edge* previous = edges[(k + count - 1) % count];
+            Edge* edge = edges[k];
+            if (previous->m_pAdjArea != edge->m_pAdjArea ||
+                !liesOnLineBetween(previous->m_pos, edges[(k + 1) % count]->m_pos, edge->m_pos)) {
+                ++k;
+                continue;
+            }
+            NavPower::Binary::Area* across = edge->m_pAdjArea;
+            std::vector<size_t> allowed{a};
+            if (across != nullptr) {
+                allowed.push_back(indexOf.at(across));
+            }
+            if (!onlyAreasAt(edge->m_pos, allowed)) {
+                ++k;
+                continue;
+            }
+            if (across != nullptr) {
+                std::vector<Edge*>& acrossEdges = areas[indexOf.at(across)].m_edges;
+                const size_t acrossCount = acrossEdges.size();
+                std::optional<size_t> match;
+                for (size_t q = 0; q < acrossCount && acrossCount > 3; ++q) {
+                    if (samePoint(acrossEdges[q]->m_pos, edge->m_pos) &&
+                        acrossEdges[q]->m_pAdjArea == areas[a].m_area &&
+                        acrossEdges[(q + acrossCount - 1) % acrossCount]->m_pAdjArea == areas[a].m_area) {
+                        match = q;
+                        break;
+                    }
+                }
+                if (!match) {
+                    ++k;
+                    continue;
+                }
+                delete acrossEdges[*match];
+                acrossEdges.erase(acrossEdges.begin() + static_cast<std::ptrdiff_t>(*match));
+            }
+            delete edge;
+            edges.erase(edges.begin() + static_cast<std::ptrdiff_t>(k));
+            k = 0;
+        }
+    }
+
+    size_t next = 0;
+    for (size_t a = 0; a < areas.size(); ++a) {
+        if (!removed[a]) {
+            areas[next++] = areas[a];
+        }
+    }
+    areas.resize(next);
+    return merged;
+}
+
 NavPower::NavMesh RecastAdapter::buildNavMesh(const bool isKnt) const {
     NavPower::NavGraph graph;
     graph.m_isKnt = isKnt;
@@ -701,12 +1505,19 @@ NavPower::NavMesh RecastAdapter::buildNavMesh(const bool isKnt) const {
                     continue;
                 }
                 auto* area = new NavPower::Binary::Area();
-                area->m_usageFlags = NavPower::AreaUsageFlags::AREA_FLAT;
+                area->m_usageFlags = tile->polys[polyIndex].getArea() == RECAST_POLYAREA_STAIRS
+                    ? NavPower::AreaUsageFlags::AREA_STEPS
+                    : NavPower::AreaUsageFlags::AREA_FLAT;
                 tileAreas[tileIndex][polyIndex] = area;
                 graph.m_areas.push_back({area, {}});
             }
         }
 
+        // Tiles are built apart, so where a polygon meets the next tile's polygons their vertices differ: the same
+        // point can have a slightly different height on each side, and either side can have vertices partway along
+        // the other's edge. The vertices along tile borders are welded, and each border edge is split at the other
+        // side's vertices, so that the areas meet edge to edge with no gap and each edge has one neighbour.
+        const TileBorderWelder welder(*mesh, tileAreas);
         size_t areaIndex = 0;
         for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); ++tileIndex) {
             const dtMeshTile* tile = mesh->getTile(tileIndex);
@@ -717,32 +1528,24 @@ NavPower::NavMesh RecastAdapter::buildNavMesh(const bool isKnt) const {
                 if (!tileAreas[tileIndex][polyIndex]) {
                     continue;
                 }
-                const dtPoly& poly = tile->polys[polyIndex];
                 NavPower::Area& area = graph.m_areas[areaIndex++];
-                for (int vertexIndex = 0; vertexIndex < poly.vertCount; ++vertexIndex) {
+                for (const TileBorderWelder::Corner& corner : welder.corners(tileIndex, polyIndex)) {
                     auto* edge = new NavPower::Binary::Edge();
-                    const float* vertex = &tile->verts[poly.verts[vertexIndex] * 3];
-                    edge->m_pos = convertFromRecastToNavPower({vertex[0], vertex[1], vertex[2]});
-                    // The edge from this vertex to the next is shared with the first enabled polygon linked to it.
-                    for (unsigned int linkIndex = poly.firstLink; linkIndex != DT_NULL_LINK;
-                        linkIndex = tile->links[linkIndex].next) {
-                        const dtLink& link = tile->links[linkIndex];
-                        if (link.edge != vertexIndex) {
-                            continue;
-                        }
-                        unsigned int salt = 0;
-                        unsigned int targetTileIndex = 0;
-                        unsigned int targetPolyIndex = 0;
-                        mesh->decodePolyId(link.ref, salt, targetTileIndex, targetPolyIndex);
-                        if (targetTileIndex < tileAreas.size() && targetPolyIndex < tileAreas[targetTileIndex].size() &&
-                            tileAreas[targetTileIndex][targetPolyIndex]) {
-                            edge->m_pAdjArea = tileAreas[targetTileIndex][targetPolyIndex];
-                            break;
-                        }
-                    }
+                    edge->m_pos =
+                        convertFromRecastToNavPower({corner.position[0], corner.position[1], corner.position[2]});
+                    edge->m_pAdjArea = corner.next;
                     area.m_edges.push_back(edge);
                 }
             }
+        }
+        if (const int degenerate = removeDegenerateAreas(graph.m_areas); degenerate > 0) {
+            Logger::log(NK_DEBUG, "Removed %d areas with no area between tiles.", degenerate);
+        }
+        if (const int holes = fillTinyHoles(graph.m_areas); holes > 0) {
+            Logger::log(NK_DEBUG, "Filled %d tiny holes between tiles.", holes);
+        }
+        if (const int merged = mergeCoplanarAreas(graph.m_areas); merged > 0) {
+            Logger::log(NK_DEBUG, "Merged %d coplanar areas into their neighbours.", merged);
         }
     }
 

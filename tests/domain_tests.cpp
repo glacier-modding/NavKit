@@ -1048,12 +1048,6 @@ namespace {
             Navp::getAreaByIndex(navp.navMesh, i).m_area->m_usageFlags =
                 NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED;
         }
-        Navp::setStairsFlags(*navp.navMesh);
-        for (int i = 0; i < Navp::getTotalAreaCount(navp.navMesh); ++i) {
-            check(Navp::getAreaByIndex(navp.navMesh, i).m_area->m_usageFlags ==
-                    NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED,
-                "setStairsFlags must leave planner-excluded areas alone");
-        }
 
         const std::filesystem::path path = std::filesystem::temp_directory_path() /
             ("navkit-planner-excluded-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
@@ -1109,6 +1103,100 @@ namespace {
         rcFreeHeightField(heightfield);
     }
 
+    /// One column per case, with a water surface spanning cells 20 to 21 (40 to 41 in the rooftop pool column).
+    void testWaterSurfacesKeepDryFloorsAboveThem() {
+        rcContext context(false);
+        rcHeightfield* solid = rcAllocHeightfield();
+        rcHeightfield* water = rcAllocHeightfield();
+        const float bmin[3] = {0.0f, 0.0f, 0.0f};
+        const float bmax[3] = {6.0f, 10.0f, 1.0f};
+        check(rcCreateHeightfield(&context, *solid, 6, 1, bmin, bmax, 0.1f, 0.1f) &&
+                rcCreateHeightfield(&context, *water, 6, 1, bmin, bmax, 0.1f, 0.1f),
+            "heightfield allocation");
+        const auto addSolid = [&](const int x, const unsigned short smin, const unsigned short smax) {
+            rcAddSpan(&context, *solid, x, 0, smin, smax, RC_WALKABLE_AREA, 3);
+        };
+        addSolid(0, 0, 10); // A river bed well below the surface.
+        addSolid(1, 0, 23); // A pier beam whose top is a step above the surface.
+        addSolid(2, 0, 21); // A basin floor at the surface.
+        addSolid(3, 0, 20); // Shallows just under the surface.
+        addSolid(4, 0, 5); // A room under a rooftop pool, and the pool's bottom.
+        addSolid(4, 30, 35);
+        // Column 5 has open water with nothing under it.
+        for (int x = 0; x < 6; ++x) {
+            const unsigned short surface = x == 4 ? 40 : 20;
+            rcAddSpan(&context, *water, x, 0, surface, static_cast<unsigned short>(surface + 1), RC_WALKABLE_AREA, 3);
+        }
+        check(RecastNavKitTileMesh::addWaterSurfaces(&context, *solid, *water), "adding the water surfaces");
+
+        const auto spans = [&](const int x) {
+            std::vector<std::tuple<int, int, int>> result;
+            for (const rcSpan* span = solid->spans[x]; span; span = span->next) {
+                result.emplace_back(span->smin, span->smax, span->area);
+            }
+            return result;
+        };
+        using Spans = std::vector<std::tuple<int, int, int>>;
+        check(spans(0) == Spans{{0, 10, RECAST_POLYAREA_WATER}, {20, 21, RECAST_POLYAREA_WATER}},
+            "a bed under the water should become water, with the surface above it");
+        check(spans(1) == Spans{{0, 23, RC_WALKABLE_AREA}}, "a beam standing a step out of the water should stay dry");
+        check(spans(2) == Spans{{0, 21, RECAST_POLYAREA_WATER}}, "a floor at the surface should become water");
+        check(spans(3) == Spans{{0, 20, RECAST_POLYAREA_WATER}}, "shallows should become water");
+        check(spans(4) ==
+                Spans{{0, 5, RC_WALKABLE_AREA}, {30, 35, RECAST_POLYAREA_WATER}, {40, 41, RECAST_POLYAREA_WATER}},
+            "only the pool's bottom should become water, not the room under it");
+        check(spans(5) == Spans{{20, 21, RECAST_POLYAREA_WATER}}, "open water should get a water span");
+        rcFreeHeightField(water);
+        rcFreeHeightField(solid);
+    }
+
+    /// A 6 m strip along x, 1 m wide at 0.1 m cells: flat ground, a flight of 0.15 m steps on 0.3 m treads from x = 2 m
+    /// to 4 m, and a flat landing. Spans in a 0.2 m bump on the lower ground are 0.1 m higher.
+    void testStairsAreaMarking() {
+        rcContext context(false);
+        rcHeightfield* heightfield = rcAllocHeightfield();
+        const float bmin[3] = {0.0f, 0.0f, 0.0f};
+        const float bmax[3] = {6.0f, 10.0f, 1.0f};
+        constexpr float cellSize = 0.1f;
+        constexpr float cellHeight = 0.05f;
+        check(rcCreateHeightfield(&context, *heightfield, 60, 10, bmin, bmax, cellSize, cellHeight),
+            "heightfield allocation");
+        // Flat ground with a small bump, then a flight of 0.15 m steps with 0.3 m treads, then a landing.
+        const auto groundHeight = [](const int x) {
+            if (x < 20) {
+                return (x >= 8 && x < 10) ? 2 : 0;
+            }
+            return x < 40 ? 3 * ((x - 20) / 3 + 1) : 3 * 7;
+        };
+        for (int x = 0; x < 60; ++x) {
+            for (int z = 0; z < 10; ++z) {
+                const int top = 10 + groundHeight(x);
+                rcAddSpan(&context, *heightfield, x, z, 0, static_cast<unsigned short>(top), RC_WALKABLE_AREA, 1);
+            }
+        }
+        rcCompactHeightfield* compact = rcAllocCompactHeightfield();
+        check(rcBuildCompactHeightfield(&context, 40, 6, *heightfield, *compact), "compact heightfield build");
+        compact->areas[compact->cells[59 + 9 * 60].index] = RECAST_POLYAREA_WATER;
+
+        RecastNavKitTileMesh::markStairsArea(*compact, 5, 2);
+        const auto area = [&](const int x, const int z) { return compact->areas[compact->cells[x + z * 60].index]; };
+        for (const int x : {24, 30, 35}) {
+            check(area(x, 5) == RECAST_POLYAREA_STAIRS, "the flight should be marked as stairs");
+        }
+        for (const int x : {2, 9, 15, 50}) {
+            check(area(x, 5) == RC_WALKABLE_AREA, "flat ground and a small bump should stay ground");
+        }
+        check(area(59, 9) == RECAST_POLYAREA_WATER, "other areas should be left alone");
+        // Each row is marked the same way, as nothing differs across the flight.
+        for (int x = 0; x < 59; ++x) {
+            for (int z = 1; z < 9; ++z) {
+                check(area(x, z) == area(x, 0), "the marking should not depend on z");
+            }
+        }
+        rcFreeCompactHeightfield(compact);
+        rcFreeHeightField(heightfield);
+    }
+
     NavPower::Area squareArea(const float minX, const float minY, const float size) {
         auto* area = new NavPower::Binary::Area();
         std::vector<NavPower::Binary::Edge*> edges;
@@ -1120,6 +1208,80 @@ namespace {
             edges.push_back(edge);
         }
         return {area, edges};
+    }
+
+    /// Links each edge of the areas to the area with the same edge the other way round.
+    void linkAreaEdges(std::vector<NavPower::Area>& areas) {
+        for (NavPower::Area& area : areas) {
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                const Vec3& start = area.m_edges[i]->m_pos;
+                const Vec3& end = area.m_edges[(i + 1) % area.m_edges.size()]->m_pos;
+                for (NavPower::Area& other : areas) {
+                    for (size_t j = 0; j < other.m_edges.size() && &other != &area; ++j) {
+                        if ((other.m_edges[j]->m_pos - end).GetMagnitude() < 0.001f &&
+                            (other.m_edges[(j + 1) % other.m_edges.size()]->m_pos - start).GetMagnitude() < 0.001f) {
+                            area.m_edges[i]->m_pAdjArea = other.m_area;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether each edge's area has the same edge the other way round, linked back.
+    bool areaLinksAreMutual(const std::vector<NavPower::Area>& areas) {
+        for (const NavPower::Area& area : areas) {
+            for (size_t i = 0; i < area.m_edges.size(); ++i) {
+                const NavPower::Binary::Area* across = area.m_edges[i]->m_pAdjArea;
+                if (across == nullptr) {
+                    continue;
+                }
+                const Vec3& start = area.m_edges[i]->m_pos;
+                const Vec3& end = area.m_edges[(i + 1) % area.m_edges.size()]->m_pos;
+                bool found = false;
+                for (const NavPower::Area& other : areas) {
+                    for (size_t j = 0; j < other.m_edges.size() && other.m_area == across; ++j) {
+                        found = found ||
+                            ((other.m_edges[j]->m_pos - end).GetMagnitude() < 0.001f &&
+                                (other.m_edges[(j + 1) % other.m_edges.size()]->m_pos - start).GetMagnitude() <
+                                    0.001f &&
+                                other.m_edges[j]->m_pAdjArea == area.m_area);
+                    }
+                }
+                if (!found) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    void testCoplanarAreaMerging() {
+        // Two flat squares side by side are one rectangle, without the vertices left partway along its long sides.
+        std::vector<NavPower::Area> pair{squareArea(0, 0, 1), squareArea(1, 0, 1)};
+        linkAreaEdges(pair);
+        check(RecastAdapter::mergeCoplanarAreas(pair) == 1, "two flat squares merge");
+        check(pair.size() == 1 && pair[0].m_edges.size() == 4, "the merged rectangle has four vertices");
+        for (const NavPower::Binary::Edge* edge : pair[0].m_edges) {
+            check(edge->m_pAdjArea == nullptr, "the merged rectangle has no neighbours");
+        }
+
+        // An L of flat squares can only be two convex areas. A square tilted up and a square of stairs stay apart.
+        std::vector<NavPower::Area> areas{
+            squareArea(0, 0, 1), squareArea(1, 0, 1), squareArea(0, 1, 1), squareArea(2, 0, 1), squareArea(-1, 0, 1)};
+        NavPower::Area& tilted = areas[3];
+        tilted.m_edges[1]->m_pos.Z = 0.5f;
+        tilted.m_edges[2]->m_pos.Z = 0.5f;
+        areas[4].m_area->m_usageFlags = NavPower::AreaUsageFlags::AREA_STEPS;
+        linkAreaEdges(areas);
+        check(RecastAdapter::mergeCoplanarAreas(areas) == 1, "one pair of the L merges");
+        check(areas.size() == 4, "the L, tilted square and stairs are four areas");
+        check(areaLinksAreMutual(areas), "merged areas stay linked edge to edge with their neighbours");
+        size_t fiveSided = 0;
+        for (const NavPower::Area& area : areas) {
+            fiveSided += area.m_edges.size() == 5 ? 1 : 0;
+        }
+        check(fiveSided == 1, "the merged half of the L keeps the vertex where the other half meets it");
     }
 
     void checkBridgeJoinAcrossGap(const Json::Rotation& rotation, const Json::Vec3& scale, const std::string& label) {
@@ -3488,6 +3650,9 @@ void runDomainTests() {
     run("Planner-excluded bridge box parsing", testPlannerExcludedBridgeBoxParsing);
     run("Planner-excluded area usage", testPlannerExcludedAreaUsage);
     run("Unpartitioned bridge area region assignment", testUnpartitionedAreaRegionAssignment);
+    run("Stairs area marking", testStairsAreaMarking);
+    run("Water surfaces keep dry floors above them", testWaterSurfacesKeepDryFloorsAboveThem);
+    run("Coplanar area merging", testCoplanarAreaMerging);
     run("Bridge join across a gap", testBridgeJoinAcrossGap);
     run("Bridge join finds edges longer than the box", testBridgeJoinFindsEdgesLongerThanTheBox);
     run("Bridge join ignores edges touching the box side", testBridgeJoinIgnoresEdgesTouchingTheBoxSide);

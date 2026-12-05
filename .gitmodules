@@ -1,3 +1,7 @@
 [submodule "extern/vcpkg"]
 	path = extern/vcpkg
 	url = https://github.com/Microsoft/vcpkg.git
+[submodule "extern/recastnavigation"]
+	path = extern/recastnavigation
+	url = https://github.com/dbierek/recastnavigation.git
+	branch = fix/contour-height-tessellation
