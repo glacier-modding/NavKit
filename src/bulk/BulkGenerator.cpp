@@ -16,6 +16,7 @@
 #include "../../include/NavKit/module/Voxl.h"
 #include "../../include/QuickDigest/quickdigest5.hpp"
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
+#include "../../include/NavKit/util/NavMeshTriangles.h"
 #include "../../include/NavKit/util/ScatterData.h"
 #include "../../include/NavWeakness/NavWeakness.h"
 #include "../../include/NavKit/model/GlbMesh.h"
@@ -1345,9 +1346,9 @@ namespace NavKit::Bulk {
             Gfxf::getInstance().mapStyle = preset == nullptr ? GfxMapStyle::Style{} : preset->style;
             detail() << "Map style: " << (preset == nullptr ? "NavKit's defaults" : preset->name);
             Gfxf::extractMapResources(options.hitmanDirectory, workDirectory);
-            // GfxMap.py reads the NAVP as JSON. It is written here, as the AIRG build below runs alongside the map.
-            NavWeakness::OutputNavMesh_JSON_Write(
-                Navp::getInstance().navMesh, (workDirectory / "output.navp.json").string().c_str());
+            // GfxMap.py reads the NAVP's triangles. They are written here, as the AIRG build below runs alongside the
+            // map.
+            NavMeshTriangles::write(*Navp::getInstance().navMesh, workDirectory / "output.navtris");
 #ifdef _WIN32
             constexpr std::launch launch = std::launch::async;
 #else

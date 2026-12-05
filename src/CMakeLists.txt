@@ -61,6 +61,7 @@ set(UTIL_SOURCES
         util/GridGenerator.cpp
         util/Math.cpp
         util/NavpDetour.cpp
+        util/NavMeshTriangles.cpp
         util/Pathfinding.cpp
         util/ScatterData.cpp
         util/UpdateChecker.cpp

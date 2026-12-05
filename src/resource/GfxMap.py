@@ -1,6 +1,6 @@
 """Draws a scene's map layers as SVG floor plans for NavKit's GFX builder.
 
-usage: blender -b --factory-startup --python-exit-code 1 -P GfxMap.py -- <nav.json> <navp.json> <glb> <output folder>
+usage: blender -b --factory-startup --python-exit-code 1 -P GfxMap.py -- <nav.json> <navtris> <glb> <output folder>
     [resource folder [style file]]
 
 The resource folder has the scatters' <hash>.SCDA files, the names of the scene's materials (materials.json) and the
@@ -827,20 +827,18 @@ def read_glb(path):
 
 
 def read_navp(path):
-    """The Navp's areas as triangles in game coordinates, and which of them are stairs."""
-    with open(path, encoding="utf-8") as navp_file:
-        navp = json.load(navp_file)
-    triangles, stairs = [], []
-    for section in navp["Sections"]:
-        for graph in section["NavGraphs"]:
-            for area in graph["Areas"]:
-                points = [(edge["Position"]["X"], edge["Position"]["Y"], edge["Position"]["Z"])
-                          for edge in area["Edges"]]
-                is_stairs = area["Area"].get("Type") == "Steps"
-                for corner in range(1, len(points) - 1):
-                    triangles.append((points[0], points[corner], points[corner + 1]))
-                    stairs.append(is_stairs)
-    return np.array(triangles, dtype=np.float64).reshape(-1, 3, 3), np.array(stairs, dtype=bool)
+    """The Navp's areas as triangles in game coordinates, and which of them are stairs, from NavKit's NKTR file: the
+    magic, a version, the triangle count, the triangles' float32 corners and a uint8 stairs flag per triangle."""
+    with open(path, "rb") as navp_file:
+        data = navp_file.read()
+    if data[:4] != b"NKTR":
+        raise ValueError("{} is not a NavKit Navp triangle file".format(path))
+    version, count = struct.unpack_from("<II", data, 4)
+    if version != 1:
+        raise ValueError("{} has unsupported Navp triangle version {}".format(path, version))
+    triangles = np.frombuffer(data, dtype="<f4", count=count * 9, offset=12).reshape(-1, 3, 3)
+    stairs = np.frombuffer(data, dtype=np.uint8, count=count, offset=12 + count * 36)
+    return triangles.astype(np.float64), stairs.astype(bool)
 
 
 def rotation_matrix(rotation):
@@ -1931,7 +1929,7 @@ def render_map(scene_path, navp_path, glb_path, output_directory, resource_direc
 def main():
     arguments = sys.argv[sys.argv.index("--") + 1:]
     if len(arguments) < 4:
-        raise SystemExit("usage: GfxMap.py -- <nav.json> <navp.json> <glb> <output folder> "
+        raise SystemExit("usage: GfxMap.py -- <nav.json> <navtris> <glb> <output folder> "
                          "[resource folder [style file]]")
     render_map(*arguments[:6])
 

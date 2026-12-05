@@ -980,7 +980,7 @@ namespace NavKit::LivePipeline {
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
         const std::filesystem::path blenderLog = outputDirectory / "blender_map.log";
         runBlenderScript(blenderExecutable, outputDirectory, "GfxMap.py",
-            {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputDirectory / "output.navp.json",
+            {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputDirectory / "output.navtris",
                 outputDirectory / "output.glb", outputDirectory, outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME,
                 outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME / Gfxf::MAP_STYLE_FILE_NAME},
             {}, blenderLog);

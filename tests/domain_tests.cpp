@@ -5,6 +5,7 @@
 #include "../include/NavKit/adapter/RecastAdapter.h"
 #include "../include/NavKit/model/Json.h"
 #include "../include/NavKit/model/Nmsh.h"
+#include "../include/NavKit/util/NavMeshTriangles.h"
 #include "../include/NavWeakness/NavWeakness.h"
 #include "../include/NavKit/util/AbsolutionResources.h"
 #include "../include/NavKit/model/ReasoningGrid.h"
@@ -2359,6 +2360,35 @@ namespace {
         checkNear(areas[1].m_edges[0]->m_pos.Z, 3.0f);
     }
 
+    /// GfxMap.py reads the Navp as fanned triangles with a stairs flag each.
+    void testNavMeshTrianglesFile() {
+        NavPower::NavMesh navMesh = Nmsh::parse(buildTwoSquareNmsh()).toNavMesh();
+        const std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("navkit-navtris-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                ".navtris");
+        NavMeshTriangles::write(navMesh, path);
+        std::ifstream file(path, std::ios::binary);
+        const std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        file.close();
+        std::filesystem::remove(path);
+        check(data.size() == 12 + 4 * 36 + 4, "two quads should give four triangles");
+        check(std::memcmp(data.data(), "NKTR", 4) == 0, "the triangle file should start with its magic");
+        uint32_t version = 0;
+        uint32_t count = 0;
+        std::memcpy(&version, data.data() + 4, 4);
+        std::memcpy(&count, data.data() + 8, 4);
+        check(version == NavMeshTriangles::version && count == 4, "the header should hold the version and count");
+        const std::vector<NavPower::Area>& areas = navMesh.m_aSections[0].m_aNavGraphs[0].m_areas;
+        float firstCorner[3];
+        std::memcpy(firstCorner, data.data() + 12, sizeof(firstCorner));
+        checkNear(firstCorner[0], areas[0].m_edges[0]->m_pos.X);
+        checkNear(firstCorner[1], areas[0].m_edges[0]->m_pos.Y);
+        checkNear(firstCorner[2], areas[0].m_edges[0]->m_pos.Z);
+        const uint8_t* stairs = data.data() + 12 + 4 * 36;
+        check(stairs[0] == 0 && stairs[1] == 0 && stairs[2] == 1 && stairs[3] == 1,
+            "triangles should carry their area's stairs flag");
+    }
+
     /// Finds every navmesh of the Hitman: Absolution install in NAVKIT_ABSOLUTION_FOLDER and loads each as a Navp.
     void testAbsolutionNavMeshes(const std::filesystem::path& absolutionFolder) {
         const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
@@ -3494,6 +3524,7 @@ void runDomainTests() {
     run("Navp binary fixture loading", testNavpBinaryLoading);
     run("NMSH parsing", testNmshParsing);
     run("NMSH loads as a Navp", testNmshLoadsAsNavp);
+    run("Navp triangle file for the map", testNavMeshTrianglesFile);
     if (const char* absolutionFolder = std::getenv("NAVKIT_ABSOLUTION_FOLDER")) {
         run("Absolution navmeshes load as Navps",
             [absolutionFolder] { testAbsolutionNavMeshes(std::filesystem::u8path(absolutionFolder)); });

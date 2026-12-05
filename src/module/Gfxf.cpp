@@ -66,6 +66,7 @@
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GfxMapAlignment.h"
 #include "../../include/NavKit/util/GfxMapLayerSwf.h"
+#include "../../include/NavKit/util/NavMeshTriangles.h"
 #include "../../include/NavKit/render/Mesh.h"
 #include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/util/ScatterData.h"
@@ -1101,7 +1102,7 @@ void Gfxf::extractMapResources(
 void Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
     std::filesystem::create_directories(outputDirectory);
     const std::filesystem::path sceneFile = outputDirectory / "outputForGfx.nav.json";
-    const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navp.json";
+    const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navtris";
     const std::filesystem::path backgroundFile = outputDirectory / "output_background.svg";
     const std::filesystem::path glbFile = std::filesystem::u8path(SceneMesh::getInstance().loadedGlbFile);
     if (!isRegularFile(glbFile)) {
@@ -1111,7 +1112,7 @@ void Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
     if (!Scene::getInstance().saveScene(pathToUtf8(sceneFile))) {
         throw std::runtime_error("Could not save the scene for the map: " + pathToUtf8(sceneFile));
     }
-    NavWeakness::OutputNavMesh_JSON_Write(Navp::getInstance().navMesh, pathToUtf8(navpFile).c_str());
+    NavMeshTriangles::write(*Navp::getInstance().navMesh, navpFile);
     // So that a background left by an earlier build is not taken for this one's.
     std::error_code removeError;
     std::filesystem::remove(backgroundFile, removeError);
