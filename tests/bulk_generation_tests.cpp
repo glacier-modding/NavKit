@@ -5,6 +5,7 @@
 #include "../include/NavKit/bulk/LivePipeline.h"
 #include "../include/NavKit/bulk/MissionList.h"
 #include "../include/NavKit/module/Gfxf.h"
+#include "../include/NavKit/module/Project.h"
 
 #include <cstdint>
 #include <cstring>
@@ -233,6 +234,43 @@ namespace {
         writeFile(noMap / "output.glb", "geometry");
         checkEqual(joined(keepSourceFiles(noMap, noMap / "kept", "arrival", {".nav.json", ".glb", ".gfx"})),
             ".nav.json, .glb", "without a built map there is no .gfx");
+    }
+
+    void testMissionProject() {
+        const fs::path root = freshDirectory("mission-project");
+        const fs::path content = root / "Mods" / "demo" / "content";
+        const fs::path kept = root / "navkit-source" / "the-farewell";
+        MissionResult result;
+        result.files = {{"00A1", "NAVP", "content/chunk0/the-farewell/00A1.NAVP", ""},
+            {"00A2", "NAVP", "content/chunk0/the-farewell/00A2.NAVP", ""},
+            {"00B1", "AIRG", "content/chunk0/the-farewell/00B1.AIRG", ""},
+            {"00C1", "CRMD", "content/chunk0/the-farewell/00C1.CRMD", "Crowd A"},
+            {"00D1", "VOXL", "content/chunk0/the-farewell/00D1.VOXL", ""},
+            {"00E1", "SCDA", "content/chunk0/the-farewell/00E1.SCDA", ""}};
+        const ProjectFile project = missionProject(result, content, kept, "the-farewell", {{"00D1", "abcdef"}});
+        const auto path = [](const FileSource& source) { return fs::path(source.path); };
+        check(project.scene.kind == FileSource::Kind::Disk, "the scene is on disk");
+        check(path(project.scene) == fs::absolute(kept / "the-farewell.nav.json").lexically_normal(),
+            "the scene is the kept .nav.json");
+        check(path(project.sceneMesh) == fs::absolute(kept / "the-farewell.glb").lexically_normal(),
+            "the geometry is the kept .glb");
+        check(path(project.navp) == fs::absolute(content / "chunk0/the-farewell/00A1.NAVP").lexically_normal(),
+            "the project opens the first NAVP");
+        check(path(project.airg).filename() == "00B1.AIRG", "the AIRG");
+        check(project.gfxf.kind == FileSource::Kind::None, "no GFXF was written");
+        checkEqual(project.crmds.size(), size_t{1}, "one CRMD");
+        checkEqual(project.crmds[0].crowdKey, "Crowd A", "the CRMD's crowd");
+        checkEqual(project.voxls.size(), size_t{1}, "one VOXL");
+        checkEqual(project.voxls[0].resourceHash, "00D1", "the VOXL's hash");
+        checkEqual(project.voxls[0].entityId, "abcdef", "the VOXL's voxel space entity");
+
+        const std::string json = Project::toJson(project, kept);
+        check(json.find(R"("path":"the-farewell.nav.json")") != std::string::npos,
+            "the kept scene is stored relative to the project");
+        const ProjectFile reopened = Project::fromJson(json, kept);
+        check(reopened.scene == project.scene && reopened.navp == project.navp && reopened.crmds == project.crmds &&
+                reopened.voxls == project.voxls,
+            "the project reads back");
     }
 
     void testListOfFiles() {
@@ -740,6 +778,7 @@ int main() {
     runTest("is inside directory", testIsInsideDirectory);
     runTest("file helpers", testFileHelpers);
     runTest("keep source files", testKeepSourceFiles);
+    runTest("mission project", testMissionProject);
     runTest("list of files", testListOfFiles);
     runTest("scatter data", testWriteScatterData);
     runTest("partition names", testPartitionNames);

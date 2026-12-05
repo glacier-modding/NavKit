@@ -1,10 +1,12 @@
 #pragma once
 
+#include "../module/Project.h"
 #include "../module/Scda.h"
 
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -65,6 +67,9 @@ namespace NavKit::Bulk {
         FileTypes types;
         /// Also saves each mission's .nav.json, .glb, .gfx (when its map is built) and .blend under sourceDirectory.
         bool keepSceneFiles = false;
+        /// Also saves a NavKit project, <mission>.nvproj.json, beside each mission's kept source files, which opens its
+        /// scene, geometry and generated files. Keeps the source files even when keepSceneFiles is off.
+        bool saveProjects = false;
         /// The folder kept source files are written under, as <mission>/<mission>.<extension>. Empty means
         /// defaultSourceDirectory(contentDirectory).
         std::filesystem::path sourceDirectory;
@@ -170,6 +175,13 @@ namespace NavKit::Bulk {
     std::vector<std::string> keepSourceFiles(const std::filesystem::path& workDirectory,
         const std::filesystem::path& keptDirectory, const std::string& keptName,
         const std::vector<std::string>& extensions);
+
+    /// The NavKit project of a mission whose .nav.json and .glb were kept in keptDirectory as <keptName>.nav.json and
+    /// .glb: those, and the NAVP, AIRG, GFXF, CRMDs and VOXLs in @p result's files, which are under contentDirectory's
+    /// parent. @p voxlEntities gives the voxel space entity each built VOXL hash belongs to.
+    ProjectFile missionProject(const MissionResult& result, const std::filesystem::path& contentDirectory,
+        const std::filesystem::path& keptDirectory, const std::string& keptName,
+        const std::map<std::string, std::string>& voxlEntities);
 
     /// @p names as a list for the log: "a", "a and b", "a, b and c".
     std::string listOfFiles(const std::vector<std::string>& names);

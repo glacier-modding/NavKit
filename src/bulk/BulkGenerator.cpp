@@ -10,6 +10,7 @@
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
+#include "../../include/NavKit/module/ProjectSettings.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneMesh.h"
@@ -270,6 +271,8 @@ namespace NavKit::Bulk {
             // For a new VOXL, which Simple Mod Framework needs them for; empty for one replacing the game's.
             std::filesystem::path metaFile;
             std::filesystem::path metadataFile;
+            // The ZVoxelSpaceEntity it was built for.
+            std::string entityId;
         };
 
         /// Builds the VOXL of each of the scene's voxel spaces from the scene's GLB, and checks that it reads back the
@@ -341,7 +344,7 @@ namespace NavKit::Bulk {
                             result.warnings.push_back("Set m_pVoxelDataResource of voxel space " + name + " to " +
                                 newPath + " (" + hash + ").");
                         }
-                        built.push_back({{hash, "VOXL", {}, {}}, file, metaFile, metadataFile});
+                        built.push_back({{hash, "VOXL", {}, {}}, file, metaFile, metadataFile, voxelSpace.id});
                         continue;
                     }
                     try {
@@ -358,7 +361,7 @@ namespace NavKit::Bulk {
                     } catch (const std::exception& error) {
                         detail() << "  Could not read the official VOXL to compare: " << error.what();
                     }
-                    built.push_back({{hash, "VOXL", baseChunk(resource->partition), {}}, file});
+                    built.push_back({{hash, "VOXL", baseChunk(resource->partition), {}}, file, {}, {}, voxelSpace.id});
                 } catch (const std::exception& error) {
                     result.warnings.push_back("Could not build the VOXL of voxel space " + name + ": " + error.what() +
                         (isNew ? " It gets no VOXL." : " It keeps the official VOXL."));
@@ -1268,6 +1271,8 @@ namespace NavKit::Bulk {
 
         phase(Phase::LoadingScene, "Loading the scene in HITMAN and extracting it");
         runMissionInGame(options, mission, workDirectory, false);
+        // A project opens the kept scene and geometry.
+        const bool keepSceneFiles = options.keepSceneFiles || options.saveProjects;
         {
             // The game's scatter containers that link to an SCDA become NavKit scatter data in the saved scene, so
             // that their SCDAs can be rebuilt.
@@ -1284,8 +1289,7 @@ namespace NavKit::Bulk {
         phase(Phase::BuildingGlb,
             "Extracted " + std::to_string(Scene::getInstance().meshes.size()) + " meshes and " +
                 std::to_string(Scene::getInstance().crowds.size()) + " crowds; building the GLB with Blender");
-        extractAssetsAndBuildGlb(
-            options.hitmanDirectory, options.blenderExecutable, workDirectory, options.keepSceneFiles);
+        extractAssetsAndBuildGlb(options.hitmanDirectory, options.blenderExecutable, workDirectory, keepSceneFiles);
         // Before the map, which shows tall grass.
         std::vector<Scda::Built> scdas;
         if (options.types.scda) {
@@ -1411,7 +1415,7 @@ namespace NavKit::Bulk {
         if (options.types.crmd) {
             generateCrmds(options, mission, resources, crmdOwners, workDirectory, result, onPhase);
         }
-        if (options.keepSceneFiles) {
+        if (keepSceneFiles) {
             // The generated game files are already saved, so a problem here only costs the kept copies.
             const std::filesystem::path keptDirectory =
                 sceneFilesDirectory(options.sourceDirectory.empty() ? defaultSourceDirectory(options.contentDirectory)
@@ -1441,7 +1445,61 @@ namespace NavKit::Bulk {
             if (!kept.empty()) {
                 info() << "Kept the " << listOfFiles(kept) << " in " << keptDirectory.string();
             }
+            if (options.saveProjects) {
+                // A project opens the kept scene and geometry, so it needs both.
+                if (std::ranges::find(kept, ".nav.json") == kept.end() ||
+                    std::ranges::find(kept, ".glb") == kept.end()) {
+                    result.warnings.push_back("The .nav.json and .glb were not kept, so no project was saved.");
+                } else {
+                    std::map<std::string, std::string> voxlEntities;
+                    for (const BuiltVoxl& voxl : voxls) {
+                        voxlEntities[voxl.resource.hash] = voxl.entityId;
+                    }
+                    const std::filesystem::path projectFile = keptDirectory / (keptName + Project::FILE_EXTENSION);
+                    const std::string json = Project::toJson(
+                        missionProject(result, options.contentDirectory, keptDirectory, keptName, voxlEntities),
+                        keptDirectory);
+                    std::ofstream out(projectFile, std::ios::binary | std::ios::trunc);
+                    out << json;
+                    out.close();
+                    if (out) {
+                        info() << "Saved the project " << projectFile.string();
+                    } else {
+                        result.warnings.push_back("Could not write the project " + projectFile.string() + ".");
+                    }
+                }
+            }
         }
+    }
+
+    ProjectFile missionProject(const MissionResult& result, const std::filesystem::path& contentDirectory,
+        const std::filesystem::path& keptDirectory, const std::string& keptName,
+        const std::map<std::string, std::string>& voxlEntities) {
+        const auto disk = [](const std::filesystem::path& path) {
+            return FileSource::disk(std::filesystem::absolute(path).lexically_normal().string());
+        };
+        ProjectFile project;
+        project.scene = disk(keptDirectory / (keptName + ".nav.json"));
+        project.sceneMesh = disk(keptDirectory / (keptName + ".glb"));
+        for (const GeneratedFile& file : result.files) {
+            const FileSource source = disk(contentDirectory.parent_path() / file.relativePath);
+            // A scene with more than one NAVP, AIRG or GFXF gets the same file for each; the project opens the first.
+            if (file.type == "NAVP" && project.navp.kind == FileSource::Kind::None) {
+                project.navp = source;
+            } else if (file.type == "AIRG" && project.airg.kind == FileSource::Kind::None) {
+                project.airg = source;
+            } else if (file.type == "GFXF" && project.gfxf.kind == FileSource::Kind::None) {
+                project.gfxf = source;
+            } else if (file.type == "CRMD") {
+                project.crmds.push_back({source, file.crowd});
+            } else if (file.type == "VOXL") {
+                const auto entity = voxlEntities.find(file.hash);
+                project.voxls.push_back(
+                    {source, file.hash, entity == voxlEntities.end() ? std::string() : entity->second});
+            }
+        }
+        project.settings = ProjectSettings::getInstance().getValues();
+        return project;
     }
 
     std::vector<std::string> keepSourceFiles(const std::filesystem::path& workDirectory,

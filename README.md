@@ -114,9 +114,11 @@ The **Log level** sets how much the log shows: **Basic** lists the operations fo
 
 Tick **Keep .nav.json, .glb, .gfx and .blend source files** to also save each mission's scene, geometry, map and Blender file to `<source files directory>\<mission>`. The .gfx is the map before it is packed into the GFXF, and is kept when the map is built. Building the .blend adds a second Blender run per mission, and if it fails the other files are still kept, with Blender's log beside them. The **Source files directory** defaults to a `navkit-source` folder beside the game files output directory and cannot be inside it.
 
+Tick **Save a project for each mission** to also save `<mission>.nvproj.json` there, a NavKit project that opens the mission's kept scene and geometry and the files generated for it. It keeps the source files too.
+
 The output directories, file types, the Keep source files option and the log level are saved in `NavKitBulkGeneration.ini` beside the tool. **File > Exit** closes the tool, **Settings > NavKit Settings** changes the paths it shares with NavKit, **Settings > Bulk Tool Settings** sets the output directories, **Tools > Open NavKit** starts NavKit, and the **Help** menu has Help Contents and About. NavKit's **Tools > Open Bulk Generation Tool** opens this tool.
 
-The tool can also run unattended: `NavKitBulkGenerationTool.exe --output <game files folder> [--source-output <source files folder>] --queue <scene path or part of one>... [--keep-scene-files] --start --close-when-done`. Missions are queued in the order of the `--queue` arguments; a whole scene path queues just that scene, and part of one queues every scene whose path contains it.
+The tool can also run unattended: `NavKitBulkGenerationTool.exe --output <game files folder> [--source-output <source files folder>] --queue <scene path or part of one>... [--keep-scene-files] [--save-projects] --start --close-when-done`. Missions are queued in the order of the `--queue` arguments; a whole scene path queues just that scene, and part of one queues every scene whose path contains it.
 
 # How NavKit generates Navp and Airg files
 

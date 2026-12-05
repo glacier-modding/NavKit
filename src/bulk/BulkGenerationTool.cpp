@@ -105,6 +105,7 @@ namespace {
         bool start = false;
         bool closeWhenDone = false;
         bool keepSceneFiles = false;
+        bool saveProjects = false;
     };
 
     /// Where a mission is, as a fraction of its work, when each phase starts; from the measured average phase times.
@@ -289,6 +290,11 @@ namespace {
             keepSceneFilesCheck->SetToolTip("Also saves each mission's scene, geometry, map (when GFXF is built) and "
                                             "Blender file to the source files directory.");
             typesBox->Add(keepSceneFilesCheck, 0, wxALL, 6);
+            saveProjectsCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "Save a project for each mission");
+            saveProjectsCheck->SetToolTip("Also saves a NavKit project (.nvproj.json) beside each mission's source "
+                                          "files, which opens its scene, geometry and generated files in NavKit. Keeps "
+                                          "the source files too.");
+            typesBox->Add(saveProjectsCheck, 0, wxALL, 6);
             root->Add(typesBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
 
             // Middle: mission selector, buttons, queue.
@@ -385,8 +391,8 @@ namespace {
                 logLevel = logLevelChoice->GetSelection();
                 saveSettings();
             });
-            for (wxCheckBox* check :
-                {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck, keepSceneFilesCheck}) {
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck,
+                     keepSceneFilesCheck, saveProjectsCheck}) {
                 check->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { saveSettings(); });
             }
         }
@@ -599,6 +605,8 @@ namespace {
             voxlCheck->SetValue(flag("voxl"));
             keepSceneFilesCheck->SetValue(
                 std::string(toolSettings.GetValue(settingsSection, "keepSceneFiles", "false")) == "true");
+            saveProjectsCheck->SetValue(
+                std::string(toolSettings.GetValue(settingsSection, "saveProjects", "false")) == "true");
             const int level = std::clamp(std::atoi(toolSettings.GetValue(settingsSection, "logLevel", "0")), 0, 2);
             logLevelChoice->SetSelection(level);
             logLevel = level;
@@ -623,6 +631,7 @@ namespace {
             setValue("scda", scdaCheck->GetValue() ? "true" : "false");
             setValue("voxl", voxlCheck->GetValue() ? "true" : "false");
             setValue("keepSceneFiles", keepSceneFilesCheck->GetValue() ? "true" : "false");
+            setValue("saveProjects", saveProjectsCheck->GetValue() ? "true" : "false");
             setValue("logLevel", std::to_string(logLevelChoice->GetSelection()));
             if (toolSettings.SaveFile(toolSettingsPath().c_str()) < 0) {
                 Logger::log(NK_ERROR, "Could not save %s.", toolSettingsPath().string().c_str());
@@ -788,7 +797,9 @@ namespace {
 
         void onStart(wxCommandEvent&) {
             const std::filesystem::path output = std::filesystem::u8path(outputDirectory.utf8_string());
-            const bool keepSourceFiles = keepSceneFilesCheck->GetValue();
+            const bool saveProjects = saveProjectsCheck->GetValue();
+            // A project opens the kept scene and geometry.
+            const bool keepSourceFiles = keepSceneFilesCheck->GetValue() || saveProjects;
             std::filesystem::path source = std::filesystem::u8path(sourceDirectory.utf8_string());
             if (keepSourceFiles && source.empty() && !output.empty()) {
                 source = NavKit::Bulk::defaultSourceDirectory(output);
@@ -846,6 +857,7 @@ namespace {
             options.types = {navpCheck->GetValue(), airgCheck->GetValue(), crmdCheck->GetValue(), gfxfCheck->GetValue(),
                 scdaCheck->GetValue(), voxlCheck->GetValue()};
             options.keepSceneFiles = keepSourceFiles;
+            options.saveProjects = saveProjects;
             options.sourceDirectory = source;
             options.smfV3Directory = useSmfV3 ? smfV3 : std::filesystem::path();
             options.partitionNames = std::move(partitionNames);
@@ -1136,6 +1148,9 @@ namespace {
             if (automation.keepSceneFiles) {
                 keepSceneFilesCheck->SetValue(true);
             }
+            if (automation.saveProjects) {
+                saveProjectsCheck->SetValue(true);
+            }
             // Missions are queued in the order of the --queue arguments.
             std::vector<std::string> unmatched;
             const std::vector<Mission> toQueue =
@@ -1365,6 +1380,7 @@ namespace {
         std::mutex logFileMutex;
         wxCheckBox* gfxfCheck = nullptr;
         wxCheckBox* keepSceneFilesCheck = nullptr;
+        wxCheckBox* saveProjectsCheck = nullptr;
         wxListBox* missionList = nullptr;
         wxButton* scanButton = nullptr;
         wxListBox* queueList = nullptr;
@@ -1432,6 +1448,8 @@ namespace {
                     automation.closeWhenDone = true;
                 } else if (argument == "--keep-scene-files") {
                     automation.keepSceneFiles = true;
+                } else if (argument == "--save-projects") {
+                    automation.saveProjects = true;
                 }
             }
             auto* frame = new BulkGenerationFrame(std::move(automation));
