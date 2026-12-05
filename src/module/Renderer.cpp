@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "../../include/NavKit/module/Scene.h"
-#include "../../include/RecastDemo/imguiRenderGL.h"
+#include "../../include/NavKit/render/TextRenderer.h"
 #include <SDL.h>
 
 #include <GL/glew.h>
@@ -52,7 +52,7 @@ Renderer::Renderer() : projectionMatrix{}, modelviewMatrix{}, viewport{} {
 }
 
 Renderer::~Renderer() {
-    imguiRenderGLDestroy();
+    TextRenderer::getInstance().destroy();
     SDL_Quit();
 }
 
@@ -173,7 +173,7 @@ bool Renderer::initWindowAndRenderer() {
     getMainFrame()->SetTitle("NavKit");
 
     const std::string fontPath = FileUtil::getApplicationResourcePath("DroidSans.ttf").string();
-    if (!imguiRenderGLInit(fontPath.c_str())) {
+    if (!TextRenderer::getInstance().init(fontPath)) {
         printf("Could not init GUI renderer.\n");
         SDL_Quit();
         return false;
@@ -401,7 +401,7 @@ void Renderer::renderFrame() {
     shader.setFloat("fogEnd", camr * 1.25f);
     glUseProgram(0);
 
-    if (const SceneMesh& obj = SceneMesh::getInstance(); obj.glbLoaded && obj.showGlb) {
+    if (const SceneMesh& obj = SceneMesh::getInstance(); obj.state.loaded && obj.showGlb) {
         GLboolean blendEnabled;
         glGetBooleanv(GL_BLEND, &blendEnabled);
         glPolygonOffset(-1.0f, -1.0f);
@@ -411,32 +411,31 @@ void Renderer::renderFrame() {
         glUseProgram(0);
         glDisable(GL_CULL_FACE);
     }
-    if (Navp& navp = Navp::getInstance(); navp.navpLoaded && navp.showNavp) {
+    if (Navp& navp = Navp::getInstance(); navp.state.loaded && navp.showNavp) {
         navp.renderNavMesh();
         if (navp.showKdTree) {
             navp.renderKdTree();
         }
     }
     const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
-    if (const Navp& navp = Navp::getInstance(); navp.navpLoaded && navp.showRecastDebugInfo) {
+    if (const Navp& navp = Navp::getInstance(); navp.state.loaded && navp.showRecastDebugInfo) {
         recastAdapter.renderRecastNavmesh(false);
     }
     const Scene& scene = Scene::getInstance();
-    if (const Navp& navp = Navp::getInstance(); navp.showPfExclusionBoxes && scene.sceneLoaded) {
+    if (const Navp& navp = Navp::getInstance(); navp.showPfExclusionBoxes && scene.state.loaded) {
         navp.renderExclusionBoxes();
     }
-    if (const Navp& navp = Navp::getInstance(); navp.showPfBridgeBoxes && scene.sceneLoaded) {
+    if (const Navp& navp = Navp::getInstance(); navp.showPfBridgeBoxes && scene.state.loaded) {
         navp.renderPlannerExcludedBridgeBoxes();
     }
-    if (const Navp& navp = Navp::getInstance(); navp.showPfSeedPoints && scene.sceneLoaded) {
+    if (const Navp& navp = Navp::getInstance(); navp.showPfSeedPoints && scene.state.loaded) {
         navp.renderPfSeedPoints();
     }
-    if (Airg& airg = Airg::getInstance(); airg.airgLoaded && airg.showAirg) {
+    if (Airg& airg = Airg::getInstance(); airg.state.loaded && airg.showAirg) {
         airg.renderAirg();
     }
-    if (const Airg& airg = Airg::getInstance(); airg.airgLoaded && airg.showRecastDebugInfo) {
-        const RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
-        recastAirgAdapter.renderRecastNavmesh(true);
+    if (const Airg& airg = Airg::getInstance(); airg.state.loaded && airg.showRecastDebugInfo) {
+        recastAdapter.renderRecastNavmesh(true);
     }
     Crmd::getInstance().renderCrowdMapData();
     Voxl::getInstance().render();
@@ -589,7 +588,8 @@ void Renderer::drawAxes(const float brightness, const bool drawLabels) {
 }
 
 void Renderer::drawText(const std::string& text, const Vec3 pos, const Vec3 color, const double size) const {
-    imguiRenderGLDrawWorldText(text.c_str(), pos.X, pos.Y, pos.Z, color.X, color.Y, color.Z, static_cast<float>(size));
+    TextRenderer::getInstance().drawWorldText(
+        {WorldTextLabel{text, {pos.X, pos.Y, pos.Z}, {color.X, color.Y, color.Z}, static_cast<float>(size)}});
 }
 
 void Renderer::drawBox(const Vec3 pos, const Vec3 size, const Math::Quaternion rotation, const bool filled,
@@ -688,7 +688,7 @@ HitTestResult Renderer::hitTestRender(const int mx, const int my) const {
     Navp::getInstance().renderExclusionBoxesForHitTest();
     Airg::getInstance().renderAirgForHitTest();
     const SceneMesh& sceneMesh = SceneMesh::getInstance();
-    if (sceneMesh.showGlb && sceneMesh.glbLoaded) {
+    if (sceneMesh.showGlb && sceneMesh.state.loaded) {
         RecastAdapter::getInstance().renderRecastNavmesh(false);
     }
     GLubyte pixel[4];

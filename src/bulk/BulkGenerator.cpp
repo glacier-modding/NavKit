@@ -8,6 +8,7 @@
 #include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Logger.h"
+#include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
@@ -16,7 +17,8 @@
 #include "../../include/QuickDigest/quickdigest5.hpp"
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
 #include "../../include/NavKit/util/ScatterData.h"
-#include "../../include/RecastDemo/MeshLoaderGlb.h"
+#include "../../include/NavWeakness/NavWeakness.h"
+#include "../../include/NavKit/model/GlbMesh.h"
 
 #include <cstdint>
 #include <cstring>
@@ -281,7 +283,7 @@ namespace NavKit::Bulk {
                 info() << "The scene has no voxel spaces.";
                 return built;
             }
-            rcMeshLoaderGlb mesh;
+            GlbMesh mesh;
             require(mesh.load((workDirectory / "output.glb").string()), "Could not read the GLB.");
             const std::vector<std::array<glm::vec3, 3>> triangles = Voxl::glbTriangles(mesh);
             const std::filesystem::path folder = workDirectory / "voxl";
@@ -1077,7 +1079,7 @@ namespace NavKit::Bulk {
     void resetNavKitState() {
         // Otherwise loading the next scene sizes its bounds from the previous mission's geometry, which is still in
         // Recast until the next GLB is loaded.
-        SceneMesh::getInstance().glbLoaded = false;
+        SceneMesh::getInstance().state.loaded = false;
         Scene::getInstance().clear();
         Airg::getInstance().clear();
         Crmd::getInstance().clear();
@@ -1269,7 +1271,7 @@ namespace NavKit::Bulk {
             // The game's scatter containers that link to an SCDA become NavKit scatter data in the saved scene, so
             // that their SCDAs can be rebuilt.
             const ScatterData::Conversion conversion =
-                Scene::getInstance().convertGameScatters(Scene::getInstance().lastLoadSceneFile);
+                Scene::getInstance().convertGameScatters(Scene::getInstance().loadedSceneFile);
             for (const std::string& name : conversion.converted) {
                 info() << "Converted scatter container " << name << " to NavKit scatter data.";
             }
@@ -1290,7 +1292,7 @@ namespace NavKit::Bulk {
             const std::vector<Json::Scatter>& scatters = Scene::getInstance().scatters;
             if (std::ranges::any_of(scatters, ScatterData::isBuiltByNavKit)) {
                 try {
-                    rcMeshLoaderGlb mesh;
+                    GlbMesh mesh;
                     require(mesh.load((workDirectory / "output.glb").string()), "Could not read the GLB.");
                     // The converted containers of the game's only get plants where their official SCDAs have them.
                     const Scda::OfficialScdas officials = Scda::readOfficialScdas(
@@ -1343,6 +1345,9 @@ namespace NavKit::Bulk {
             Gfxf::getInstance().mapStyle = preset == nullptr ? GfxMapStyle::Style{} : preset->style;
             detail() << "Map style: " << (preset == nullptr ? "NavKit's defaults" : preset->name);
             Gfxf::extractMapResources(options.hitmanDirectory, workDirectory);
+            // GfxMap.py reads the NAVP as JSON. It is written here, as the AIRG build below runs alongside the map.
+            NavWeakness::OutputNavMesh_JSON_Write(
+                Navp::getInstance().navMesh, (workDirectory / "output.navp.json").string().c_str());
 #ifdef _WIN32
             constexpr std::launch launch = std::launch::async;
 #else

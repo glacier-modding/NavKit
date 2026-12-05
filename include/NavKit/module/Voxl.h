@@ -10,13 +10,14 @@
 #include <thread>
 #include <vector>
 #include <glm/glm.hpp>
+#include "../model/ResourceState.h"
 #include "../model/FileSource.h"
 #include "../model/VoxelSpace.h"
 #include "../model/VoxlSource.h"
 #include "../render/CoreProfileDraw.h"
 
 class wxDialog;
-class rcMeshLoaderGlb;
+class GlbMesh;
 
 namespace Json {
     class VoxelSpace;
@@ -114,13 +115,11 @@ public:
         const std::vector<Json::VoxelSpace>& voxelSpaces, const std::string& resourceHash, const std::string& entityId);
 
     /// The GLB's triangles, in game coordinates.
-    [[nodiscard]] static std::vector<std::array<glm::vec3, 3>> glbTriangles(const rcMeshLoaderGlb& mesh);
+    [[nodiscard]] static std::vector<std::array<glm::vec3, 3>> glbTriangles(const GlbMesh& mesh);
 
     bool showVoxl = true;
     bool showVoxlLinks = false;
-    std::atomic_bool loading = false;
-    std::atomic_bool saving = false;
-    std::atomic_bool building = false;
+    ResourceState state;
     std::optional<std::jthread> backgroundWorker;
     static std::map<std::string, std::string> voxlHashIoiStringMap;
     static std::mutex voxlHashIoiStringMapMutex;

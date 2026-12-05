@@ -43,7 +43,6 @@ VisionData VisionData::GetVisionDataType(int size) {
 }
 
 Math::Vec4 VisionData::getColor() const {
-    // return Math::Vec4(0.0, 0.0, 1.0, 0.6);
     switch (visionDataType) {
     case SIZE_556:
         return Math::Vec4(0.0, 0.0, 1.0, 0.6);

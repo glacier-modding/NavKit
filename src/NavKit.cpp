@@ -58,10 +58,8 @@ void runFrameIteration() {
 
     SceneExtract::getInstance().finalizeExtractScene();
     SceneMesh::getInstance().finalizeSceneMeshBuild();
-    Navp::getInstance().finalizeBuild();
     SceneMesh::getInstance().finalizeLoad();
     Gfxf::getInstance().finalizeLoad();
-    Airg::getInstance().finalizeSave();
     SceneMesh::getInstance().finalizeExtractResources();
     Project::getInstance().update();
     Renderer::getInstance().finalizeFrame();

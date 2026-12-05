@@ -2,6 +2,7 @@
 
 #include <nfd.h>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,7 +14,11 @@ namespace FileUtil {
     char* openNfdSaveDialog(
         const nfdu8filteritem_t* filters, nfdfiltersize_t filterCount, const nfdu8char_t* defaultName);
 
-    char* openNfdFolderDialog(char* defaultPath = nullptr);
+    /// The folder picked, starting in @p defaultPath when it is set, or nothing if the dialog was cancelled.
+    std::optional<std::string> openNfdFolderDialog(const std::string& defaultPath = {});
+
+    /// The file name's extension in upper case, without the dot ("NAVP" for "a.navp", "JSON" for "a.navp.json").
+    std::string upperExtension(const std::string& fileName);
 
     void initNdf();
 

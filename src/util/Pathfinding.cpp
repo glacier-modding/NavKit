@@ -36,7 +36,7 @@ namespace Pathfinding {
         int edgeIntersections = 0;
         // Check if point is in polygon
         int numEdges = 0;
-        const RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+        const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
         const std::vector<Vec3> polyEdges = RecastAdapter::getEdges(navQuery, polyRef);
         numEdges = polyEdges.size();
         for (int i = 0; i < numEdges; ++i) {
@@ -52,7 +52,7 @@ namespace Pathfinding {
         }
         if (edgeIntersections % 2 == 1) {
             const Vec3 normalNavPower =
-                RecastAdapter::convertFromRecastToNavPower(recastAirgAdapter.calculateNormal(navQuery, polyRef));
+                RecastAdapter::convertFromRecastToNavPower(recastAdapter.calculateNormal(navQuery, polyRef));
             const Vec3 v1NavPower = RecastAdapter::convertFromRecastToNavPower(polyEdges[0]);
             navPowerResult->X = navPowerPos->X;
             navPowerResult->Y = navPowerPos->Y;
@@ -88,7 +88,7 @@ namespace Pathfinding {
                 navPowerResult->X = projectionNavPower.X;
                 navPowerResult->Y = projectionNavPower.Y;
                 const Vec3 normalNavPower =
-                    RecastAdapter::convertFromRecastToNavPower(recastAirgAdapter.calculateNormal(navQuery, polyRef));
+                    RecastAdapter::convertFromRecastToNavPower(recastAdapter.calculateNormal(navQuery, polyRef));
                 const float dNavPower = -(v1NavPower.X * normalNavPower.X + v1NavPower.Y * normalNavPower.Y +
                     v1NavPower.Z * normalNavPower.Z);
                 navPowerResult->Z =
@@ -105,7 +105,7 @@ namespace Pathfinding {
         valid = polyRef != 0;
         if (valid) {
             Vec3 closestNavPowerPos;
-            const Vec3 closestRecastPos = RecastAdapter::getAirgInstance().calculateCentroid(navQuery, polyRef);
+            const Vec3 closestRecastPos = RecastAdapter::getInstance().calculateCentroid(navQuery, polyRef);
             closestNavPowerPos = RecastAdapter::convertFromRecastToNavPower(closestRecastPos);
 
             int edgeIndex = -1;

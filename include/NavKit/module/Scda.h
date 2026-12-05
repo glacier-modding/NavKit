@@ -18,7 +18,7 @@
 #include "../render/CoreProfileDraw.h"
 #include "../util/ScatterData.h"
 
-class rcMeshLoaderGlb;
+class GlbMesh;
 class wxDialog;
 
 /// Builds the SCDAs of the scene's NavKit scatter boxes, which spread small meshes such as tall grass over the ground,
@@ -65,7 +65,7 @@ public:
         std::vector<std::string>& warnings);
 
     /// The triangles of a GLB in game coordinates, without those of water when it is skipped.
-    [[nodiscard]] std::vector<std::array<glm::vec3, 3>> groundTriangles(const rcMeshLoaderGlb& mesh) const;
+    [[nodiscard]] std::vector<std::array<glm::vec3, 3>> groundTriangles(const GlbMesh& mesh) const;
 
     /// Points the scene's scatters at the built SCDAs, so that a map GFX built next shows them.
     static void useBuilt(const std::vector<Built>& built);

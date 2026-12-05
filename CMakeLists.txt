@@ -163,7 +163,7 @@ if(CLANG_FORMAT_EXE)
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
     )
-    list(FILTER QUALITY_SOURCES EXCLUDE REGEX ".*(vcpkg_cached_data|build|vcpkg|extern|simdjson|swfmill|stb_truetype|ConcurrentQueue|easywsclient|QuickDigest|ResourceLib_HM3|RecastDemo).*")
+    list(FILTER QUALITY_SOURCES EXCLUDE REGEX ".*(vcpkg_cached_data|build|vcpkg|extern|simdjson|swfmill|stb_truetype|ConcurrentQueue|easywsclient|QuickDigest|ResourceLib_HM3).*")
 
     add_custom_target(format
             COMMAND ${CLANG_FORMAT_EXE} -i -style=file ${QUALITY_SOURCES}
@@ -192,8 +192,8 @@ if(CLANG_TIDY_EXE)
             COMMAND ${CMAKE_COMMAND} --preset generate-compile-commands -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
             COMMAND powershell -NoProfile -Command
             "$json = Get-Content '${SHADOW_TIDY_DB_DIR}/compile_commands.json' -Raw | ConvertFrom-Json;"
-            "$files = $json.file | Where-Object { $_ -match 'src|include' } | Where-Object { $_ -notmatch 'vcpkg_cached_data|build|vcpkg|extern|simdjson|swfmill|stb_truetype|ConcurrentQueue|easywsclient|QuickDigest|ResourceLib_HM3|RecastDemo' } | Select-Object -Unique;"
-            "if ($files) { & '${CLANG_TIDY_EXE}' -p '${SHADOW_TIDY_DB_DIR}' -checks='-*,readability-redundant-declaration,modernize-use-equals-default,readability-redundant-member-init,modernize-concat-nested-namespaces,performance-*' --system-headers=0 --header-filter='^(?!.*(vcpkg_cached_data^|build^|vcpkg^|extern^|simdjson^|swfmill^|stb_truetype^|ConcurrentQueue^|easywsclient^|QuickDigest^|ResourceLib_HM3^|RecastDemo)).*' --extra-arg=--driver-mode=cl --extra-arg=-D_ALLOW_RTCc_IN_STL --extra-arg=-resource-dir='${CLANG_RESOURCE_DIR}' --fix $files }"
+            "$files = $json.file | Where-Object { $_ -match 'src|include' } | Where-Object { $_ -notmatch 'vcpkg_cached_data|build|vcpkg|extern|simdjson|swfmill|stb_truetype|ConcurrentQueue|easywsclient|QuickDigest|ResourceLib_HM3' } | Select-Object -Unique;"
+            "if ($files) { & '${CLANG_TIDY_EXE}' -p '${SHADOW_TIDY_DB_DIR}' -checks='-*,readability-redundant-declaration,modernize-use-equals-default,readability-redundant-member-init,modernize-concat-nested-namespaces,performance-*' --system-headers=0 --header-filter='^(?!.*(vcpkg_cached_data^|build^|vcpkg^|extern^|simdjson^|swfmill^|stb_truetype^|ConcurrentQueue^|easywsclient^|QuickDigest^|ResourceLib_HM3)).*' --extra-arg=--driver-mode=cl --extra-arg=-D_ALLOW_RTCc_IN_STL --extra-arg=-resource-dir='${CLANG_RESOURCE_DIR}' --fix $files }"
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             COMMENT "Generating database and running isolated ClangTidy fixes..."
     )

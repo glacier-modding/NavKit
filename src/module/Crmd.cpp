@@ -19,8 +19,7 @@
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/UiIds.h"
-#include "../../include/RecastDemo/InputGeom.h"
-#include "../../include/RecastDemo/MeshLoaderGlb.h"
+#include "../../include/NavKit/model/InputGeometry.h"
 #include <nfd.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -436,7 +435,7 @@ namespace {
 
 LoadedCrowdMap::~LoadedCrowdMap() = default;
 
-Crmd::Crmd() : loading(false), saving(false), building(false), snapHeightsToGlb(true) {}
+Crmd::Crmd() : snapHeightsToGlb(true) {}
 
 Crmd::~Crmd() = default;
 
@@ -624,17 +623,17 @@ bool Crmd::loadCrmdFromFiles(const std::vector<CrmdFileToLoad>& files) {
     if (files.empty()) {
         return false;
     }
-    if (loading || saving || building) {
+    if (state.busy()) {
         Logger::log(NK_WARN, "Crmd load skipped: another Crmd load, save, or build is in progress.");
         return false;
     }
-    loading = true;
+    state.loading = true;
     Menu::updateMenuState();
     backgroundWorker.emplace([this, files] {
         for (const auto& [fileName, name, fileSource, crowdKey] : files) {
             loadCrowdMapData(fileName, name, fileSource, crowdKey);
         }
-        loading = false;
+        state.loading = false;
         Menu::updateMenuState();
     });
     return true;
@@ -857,11 +856,12 @@ bool Crmd::extractCrmdsFromRpkgs(const std::vector<CrmdResourceToLoad>& resource
 
 bool Crmd::canBuildAllCrmds() const {
     const Navp& navp = Navp::getInstance();
-    const InputGeom* inputGeom = RecastAdapter::getInstance().inputGeom;
-    const bool glbReady = SceneMesh::getInstance().glbLoaded && inputGeom != nullptr && inputGeom->getMesh() != nullptr;
-    const bool navpBusy = navp.loading || navp.building || navp.navpBuildDone || Airg::getInstance().airgBuilding;
-    return !Scene::getInstance().crowds.empty() && navp.navpLoaded && navp.navMesh != nullptr && !navpBusy &&
-        (glbReady || !snapHeightsToGlb) && !building && !loading && !saving;
+    const InputGeometry* inputGeom = RecastAdapter::getInstance().inputGeom;
+    const bool glbReady =
+        SceneMesh::getInstance().state.loaded && inputGeom != nullptr && inputGeom->getMesh() != nullptr;
+    const bool navpBusy = navp.state.busy() || Airg::getInstance().state.building;
+    return !Scene::getInstance().crowds.empty() && navp.state.loaded && navp.navMesh != nullptr && !navpBusy &&
+        (glbReady || !snapHeightsToGlb) && !state.busy();
 }
 
 void Crmd::handleBuildAllCrmdsClicked() {
@@ -871,7 +871,7 @@ void Crmd::handleBuildAllCrmdsClicked() {
     const std::vector<Json::Crowd> crowds = Scene::getInstance().crowds;
     std::vector<std::vector<glm::dvec3>> glbTriangles(crowds.size());
     if (snapHeightsToGlb) {
-        const rcMeshLoaderGlb* mesh = RecastAdapter::getInstance().inputGeom->getMesh();
+        const GlbMesh* mesh = RecastAdapter::getInstance().inputGeom->getMesh();
         for (size_t i = 0; i < crowds.size(); ++i) {
             try {
                 glbTriangles[i] = CrowdMapBuilder::groundTrianglesNearCrowd(
@@ -884,7 +884,7 @@ void Crmd::handleBuildAllCrmdsClicked() {
         }
     }
 
-    building = true;
+    state.building = true;
     Menu::updateMenuState();
     const Scene& scene = Scene::getInstance();
     backgroundWorker.emplace(
@@ -901,22 +901,22 @@ void Crmd::buildCrmds(const std::vector<Json::Crowd>& crowds, const CrowdMapBuil
     for (size_t i = 0; i < crowds.size(); ++i) {
         buildCrmd(crowds[i], sceneVolumes, navmeshTriangles, glbTriangles[i]);
     }
-    building = false;
+    state.building = false;
     Menu::updateMenuState();
 }
 
 CrowdMapBuilder::Report Crmd::buildCrmdForCrowd(const Json::Crowd& crowd) {
     const Navp& navp = Navp::getInstance();
-    if (!navp.navpLoaded || navp.navMesh == nullptr) {
+    if (!navp.state.loaded || navp.navMesh == nullptr) {
         throw std::runtime_error("A Navp must be loaded to build a Crmd.");
     }
     std::vector<glm::dvec3> glbTriangles;
     if (snapHeightsToGlb) {
-        const InputGeom* inputGeom = RecastAdapter::getInstance().inputGeom;
+        const InputGeometry* inputGeom = RecastAdapter::getInstance().inputGeom;
         if (inputGeom == nullptr || inputGeom->getMesh() == nullptr) {
             throw std::runtime_error("A GLB must be loaded to snap Crmd heights to it.");
         }
-        const rcMeshLoaderGlb* mesh = inputGeom->getMesh();
+        const GlbMesh* mesh = inputGeom->getMesh();
         glbTriangles =
             CrowdMapBuilder::groundTrianglesNearCrowd(crowd, mesh->getVerts(), mesh->getTris(), mesh->getTriCount());
     }
@@ -1080,7 +1080,7 @@ void Crmd::setCrowdMap(const CrowdMapBuilder::CrowdMap& map, const std::string& 
 }
 
 bool Crmd::canSave() const {
-    return !loading && !saving && !building && crowdMapCount() > 0;
+    return !state.busy() && crowdMapCount() > 0;
 }
 
 void Crmd::saveCrmd(const std::string& fileName, const size_t index) const {
@@ -1134,7 +1134,7 @@ void Crmd::handleSaveCrmdClicked() {
     const std::string fileNameString = fileName;
     NFD_FreePathU8(fileName);
     Logger::log(NK_INFO, ("Saving Crmd file: '" + fileNameString + "'...").c_str());
-    saving = true;
+    state.saving = true;
     Menu::updateMenuState();
     backgroundWorker.emplace(&Crmd::saveCrmdAndReport, this, fileNameString, static_cast<size_t>(index));
 }
@@ -1154,7 +1154,7 @@ void Crmd::saveCrmdAndReport(const std::string& fileName, const size_t index) {
     } catch (...) {
         Logger::log(NK_ERROR, "Failed to save CRMD file due to an unknown error.");
     }
-    saving = false;
+    state.saving = false;
     Menu::updateMenuState();
 }
 

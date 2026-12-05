@@ -5,6 +5,7 @@
 #include <map>
 #include <thread>
 #include "../model/FileSource.h"
+#include "../model/ResourceState.h"
 #include "../model/Json.h"
 #include "../util/ScatterData.h"
 
@@ -17,10 +18,6 @@ public:
     static char* openLoadSceneFileDialog();
 
     static char* openSaveSceneFileDialog();
-
-    void setLastLoadFileName(const char* fileName);
-
-    void setLastSaveFileName(char* file_name);
 
     void loadRoomsAndVolumes(const std::function<void()>& errorCallback,
         simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
@@ -78,9 +75,8 @@ public:
         return instance;
     }
 
-    std::string lastLoadSceneFile;
-    bool sceneLoaded;
-    std::atomic_bool loading = false;
+    std::string loadedSceneFile;
+    ResourceState state;
     FileSource source;
 
     std::vector<Json::Gate> gates;
@@ -126,7 +122,5 @@ private:
 
     void showLoadErrorsIfAny();
 
-    std::string loadSceneName;
-    std::string saveSceneName;
     std::vector<std::string> loadErrors;
 };

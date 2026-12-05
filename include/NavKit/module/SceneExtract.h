@@ -32,10 +32,6 @@ public:
     bool alsoBuildGlb;
     bool alsoBuildAll;
 
-    static char* openHitmanFolderDialog(char* lastHitmanFolder);
-
-    static char* openOutputFolderDialog(char* lastOutputFolder);
-
     std::optional<std::jthread> backgroundWorker;
 
     void extractScene();

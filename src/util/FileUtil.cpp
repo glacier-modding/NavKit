@@ -154,19 +154,27 @@ namespace FileUtil {
         return nullptr;
     }
 
-    char* openNfdFolderDialog(char* defaultPath) {
-        nfdu8char_t* outPath;
+    std::optional<std::string> openNfdFolderDialog(const std::string& defaultPath) {
+        nfdu8char_t* outPath = nullptr;
         const nfdpickfolderu8args_t args = {
-            .defaultPath = defaultPath,
+            .defaultPath = defaultPath.empty() ? nullptr : defaultPath.c_str(),
         };
-        const nfdresult_t result = NFD_PickFolderU8_With(&outPath, &args);
-        if (result == NFD_OKAY) {
-            return outPath;
+        if (NFD_PickFolderU8_With(&outPath, &args) != NFD_OKAY) {
+            return std::nullopt;
         }
-        if (result == NFD_CANCEL) {
-            return nullptr;
+        std::string folder = outPath;
+        NFD_FreePathU8(outPath);
+        return folder;
+    }
+
+    std::string upperExtension(const std::string& fileName) {
+        std::string extension = std::filesystem::u8path(fileName).extension().string();
+        if (!extension.empty()) {
+            extension.erase(0, 1);
         }
-        return nullptr;
+        std::ranges::transform(
+            extension, extension.begin(), [](const unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return extension;
     }
 
     std::string getExecutablePath() {

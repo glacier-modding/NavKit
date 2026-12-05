@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "../model/ResourceState.h"
 #include "../model/FileSource.h"
 #include "../render/Model.h"
 #include "../util/GfxMapAlignment.h"
@@ -57,7 +58,6 @@ class Gfxf {
     std::optional<std::jthread> backgroundWorker;
     std::optional<std::jthread> saveWorker;
     std::optional<std::jthread> buildWorker;
-    std::atomic_bool building = false;
     std::mutex gfxDataMutex;
     std::vector<unsigned char> gfxData;
     std::uint64_t loadGeneration = 0;
@@ -76,10 +76,8 @@ public:
         return instance;
     }
 
-    bool gfxfLoaded = false;
+    ResourceState state;
     bool showGfxf = true;
-    bool loading = false;
-    bool saving = false;
     bool gfxBuilt = false;
     bool aligning = false;
     float renderScale = 1.0f;

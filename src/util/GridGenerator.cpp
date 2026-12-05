@@ -7,7 +7,7 @@
 #include <vector>
 #include <stdexcept>
 #include <glm/geometric.hpp>
-#include "../../include/RecastDemo/InputGeom.h"
+#include "../../include/NavKit/model/InputGeometry.h"
 #include <wx/datetime.h>
 
 #include <DetourNavMeshQuery.h>
@@ -31,56 +31,9 @@
 
 class Scene;
 
-bool GridGenerator::initRecastAirgAdapter() {
-    Logger::log(NK_INFO, "Generating GLB from current navmesh...");
-    Airg& airg = Airg::getInstance();
-    airg.airgLoading = true;
-    airg.airgLoaded = false;
-    Menu::updateMenuState();
-    SceneMesh& obj = SceneMesh::getInstance();
-    obj.buildGlbFromNavp(false, false);
-    const RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
-    recastAirgAdapter.cleanup();
-    const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-    const std::string glbFileName = (std::filesystem::u8path(navKitSettings.outputFolder) / "outputNavp.glb").string();
-    Logger::log(NK_INFO, "Loading navmesh GLB into Recast...");
-    if (!recastAirgAdapter.loadInputGeom(glbFileName)) {
-        airg.airgLoaded = false;
-        airg.airgLoading = false;
-        airg.airgBuilding = false;
-        Menu::updateMenuState();
-        Logger::log(NK_ERROR, "Error loading navmesh GLB into Recast...");
-        return false;
-    }
-    recastAirgAdapter.handleMeshChanged();
-    const Scene& scene = Scene::getInstance();
-
-    const float bBoxMin[3] = {scene.bBoxPos[0] - scene.bBoxScale[0] / 2, scene.bBoxPos[1] - scene.bBoxScale[1] / 2,
-        scene.bBoxPos[2] - scene.bBoxScale[2] / 2};
-    const float bBoxMax[3] = {scene.bBoxPos[0] + scene.bBoxScale[0] / 2, scene.bBoxPos[1] + scene.bBoxScale[1] / 2,
-        scene.bBoxPos[2] + scene.bBoxScale[2] / 2};
-    recastAirgAdapter.setMeshBBox(bBoxMin, bBoxMax);
-    Logger::log(NK_INFO, "Building Recast detour navmesh from navmesh GLB...");
-    if (!recastAirgAdapter.handleBuildForAirg()) {
-        airg.airgLoading = false;
-        airg.airgLoaded = false;
-        airg.airgBuilding = false;
-        Menu::updateMenuState();
-
-        Logger::log(NK_ERROR, "Error building Recast detour navmesh from navmesh GLB...");
-        return false;
-    }
-    const std::string outputNavpFilename =
-        (std::filesystem::u8path(navKitSettings.outputFolder) / "outputForAirg.navp.json").string();
-    recastAirgAdapter.save(outputNavpFilename, false);
-
-    Navp::getAirgInstance().loadNavMesh(outputNavpFilename, true, false, true);
-    return true;
-}
-
 bool GridGenerator::build() {
-    const InputGeom* collision = RecastAdapter::getInstance().inputGeom;
-    if (!SceneMesh::getInstance().glbLoaded || !collision || !collision->getMesh() ||
+    const InputGeometry* collision = RecastAdapter::getInstance().inputGeom;
+    if (!SceneMesh::getInstance().state.loaded || !collision || !collision->getMesh() ||
         collision->getMesh()->getTriCount() == 0) {
         Logger::log(NK_ERROR, "Load the scene GLB generated from ALOC collision files before building AIRG.");
         return false;
@@ -89,7 +42,13 @@ bool GridGenerator::build() {
     Logger::log(NK_INFO, "Started building Airg at %s", time.c_str());
     const auto start = std::chrono::high_resolution_clock::now();
 
-    if (!initRecastAirgAdapter()) {
+    Airg& airg = Airg::getInstance();
+    airg.state.loaded = false;
+    Menu::updateMenuState();
+    // Usually built when the Navp was loaded.
+    if (!Navp::getInstance().buildDetourNavMesh()) {
+        airg.state.building = false;
+        Menu::updateMenuState();
         return false;
     }
 
@@ -98,17 +57,15 @@ bool GridGenerator::build() {
         GenerateGrid();
     } catch (const std::exception& error) {
         Logger::log(NK_ERROR, "AIRG generation failed: %s", error.what());
-        Airg::getInstance().airgLoading = false;
+        airg.state.building = false;
         return false;
     }
 
     const auto end = std::chrono::high_resolution_clock::now();
     const auto duration = std::chrono::duration_cast<std::chrono::seconds>(end - start);
     Logger::log(NK_INFO, "Finished building Airg in %lld seconds", duration.count());
-    Airg& airg = Airg::getInstance();
-    airg.airgLoading = false;
-    airg.airgLoaded = true;
-    airg.airgBuilding = false;
+    airg.state.loaded = true;
+    airg.state.building = false;
     SceneExtract& sceneExtract = SceneExtract::getInstance();
     sceneExtract.alsoBuildAll = false;
     Grid::getInstance().loadBoundsFromAirg();
@@ -117,20 +74,19 @@ bool GridGenerator::build() {
 }
 
 void GridGenerator::addVisibilityData(ReasoningGrid* grid) {
-    const InputGeom* geometry = RecastAdapter::getInstance().inputGeom;
-    if (!geometry || !geometry->getMesh() || !geometry->getChunkyMesh()) {
+    const InputGeometry* geometry = RecastAdapter::getInstance().inputGeom;
+    if (!geometry || !geometry->getMesh()) {
         throw std::runtime_error("Load the scene collision GLB before generating AIRG vision data.");
     }
     const auto* mesh = geometry->getMesh();
-    const auto* chunks = geometry->getChunkyMesh();
-    // Size for every node: a long ray must never silently drop overlapping chunks.
+    const TriangleChunkTree& chunks = geometry->getChunkTree();
     struct Triangle {
         glm::vec3 origin, edge1, edge2;
     };
-    std::vector<Triangle> triangles(chunks->ntris);
+    std::vector<Triangle> triangles(chunks.triIds.size());
     const float* vertices = mesh->getVerts();
     Threading::parallelFor(triangles.size(), [&](size_t i) {
-        const int* indices = chunks->tris + 3 * i;
+        const int* indices = chunks.tris.data() + 3 * i;
         const auto vertex = [&](int index) {
             const float* v = vertices + 3 * index;
             return glm::vec3(v[0], v[1], v[2]);
@@ -149,11 +105,11 @@ void GridGenerator::addVisibilityData(ReasoningGrid* grid) {
                 return true;
             const float epsilon = 0.0001f / length;
             thread_local std::vector<int> ids;
-            ids.resize(chunks->nnodes);
-            float p[2] = {a.X, a.Z}, q[2] = {b.X, b.Z};
-            const int count = rcGetChunksOverlappingSegment(chunks, p, q, ids.data(), static_cast<int>(ids.size()));
-            for (int i = 0; i < count; ++i) {
-                const auto& node = chunks->nodes[ids[i]];
+            ids.clear();
+            const float p[2] = {a.X, a.Z}, q[2] = {b.X, b.Z};
+            chunks.chunksOverlappingSegment(p, q, ids);
+            for (const int id : ids) {
+                const auto& node = chunks.nodes[id];
                 for (int j = 0; j < node.n; ++j) {
                     const auto& triangle = triangles[node.i + j];
                     const auto& v0 = triangle.origin;
@@ -253,9 +209,9 @@ void GridGenerator::GenerateWaypointNodes() {
     std::atomic processed_area_count{0};
 
     auto worker = [&](int start_index, int end_index, int thread_id) {
-        RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+        RecastAdapter& recastAdapter = RecastAdapter::getInstance();
         dtNavMeshQuery navQuery;
-        navQuery.init(recastAirgAdapter.getNavMesh(), 2048);
+        navQuery.init(recastAdapter.getNavMesh(), 2048);
 
         for (int areaIndex = start_index; areaIndex < end_index; ++areaIndex) {
             if (const int current_total_processed = processed_area_count.fetch_add(1) + 1;
@@ -418,9 +374,9 @@ void GridGenerator::AlignNodes() {
     Airg& airg = Airg::getInstance();
     Logger::log(NK_INFO, "GridGenerator::AlignNodes() -> Aligning nodes.");
     float gridSpacing = airg.reasoningGrid->m_Properties.fGridSpacing;
-    RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+    RecastAdapter& recastAdapter = RecastAdapter::getInstance();
     dtNavMeshQuery navQuery;
-    navQuery.init(recastAirgAdapter.getNavMesh(), 2048);
+    navQuery.init(recastAdapter.getNavMesh(), 2048);
     int curWaypoint = 0;
     // Iterate over each waypoint in the active grid
     for (Waypoint& waypoint : airg.reasoningGrid->m_WaypointList) {
@@ -505,7 +461,7 @@ void GridGenerator::AlignNodes() {
                 float4 distance = {remappedNavPowerPos - cellNavPowerPosition};
                 if (distance.x < distanceThreshold && distance.y < distanceThreshold) {
                     Navp& navp = Navp::getInstance();
-                    auto centroidNavPower = recastAirgAdapter.calculateCentroid(&navQuery, remappedLocation.polyRef);
+                    auto centroidNavPower = recastAdapter.calculateCentroid(&navQuery, remappedLocation.polyRef);
                     auto area = navp.posToAreaMap.find(centroidNavPower);
                     float radius = 0.1;
                     if ((area != navp.posToAreaMap.end() &&
@@ -568,7 +524,7 @@ void GridGenerator::GenerateConnections() {
                 RecastAdapter::convertFromNavPowerToRecast({waypoint.vPos.x, waypoint.vPos.y, waypoint.vPos.z});
             Vec3 neighborPosRecast =
                 RecastAdapter::convertFromNavPowerToRecast({neighbor->vPos.x, neighbor->vPos.y, neighbor->vPos.z});
-            RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+            RecastAdapter& recastAdapter = RecastAdapter::getInstance();
             // Check if the waypoints are connected on the navigation mesh. Waypoints can be close in a straight
             // line yet separated by a wall, so this is not a line-of-sight test: the corridor between the
             // waypoints is budgeted by the string-pulled path length. The largest distance between two
@@ -577,7 +533,7 @@ void GridGenerator::GenerateConnections() {
             const float dz = std::abs(waypoint.vPos.z - neighbor->vPos.z);
             const float maxNeighborPathCost =
                 std::sqrt(2.0f * properties->fGridSpacing * properties->fGridSpacing + dz * dz) + 0.1f;
-            if (recastAirgAdapter.pfWaypointsConnected(
+            if (recastAdapter.pfWaypointsConnected(
                     nullptr, nullptr, wayPointPosRecast, neighborPosRecast, maxNeighborPathCost)) {
                 // Connect waypoints and update connection count
                 waypoint.nNeighbors[direction] = neighborIndex;
@@ -725,15 +681,15 @@ Pathfinding::ZPFLocation* GridGenerator::MapLocation_Internal(dtNavMeshQuery* na
     Pathfinding::ZPFLocation* result, const float4* vPosNavPower, const float fAcceptance, dtPolyRef startPolyRef) {
     bool valid = false;
     std::vector<dtPolyRef> closestReachablePolys;
-    const RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+    const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
     valid = startPolyRef != 0;
 
     if (valid) {
-        closestReachablePolys = recastAirgAdapter.getClosestReachablePolys(
+        closestReachablePolys = recastAdapter.getClosestReachablePolys(
             navQuery, {vPosNavPower->x, vPosNavPower->y, vPosNavPower->z}, startPolyRef, 4);
     } else {
         closestReachablePolys =
-            recastAirgAdapter.getClosestPolys(navQuery, {vPosNavPower->x, vPosNavPower->y, vPosNavPower->z}, 20);
+            recastAdapter.getClosestPolys(navQuery, {vPosNavPower->x, vPosNavPower->y, vPosNavPower->z}, 20);
     }
 
     if (closestReachablePolys.size() <= 0) {
@@ -849,9 +805,9 @@ float4 GridGenerator::MapToCell(
             };
             if (distance.x <= distanceThreshold.x && distance.y <= distanceThreshold.y &&
                 distance.z <= distanceThreshold.z) {
-                RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+                RecastAdapter& recastAdapter = RecastAdapter::getInstance();
                 const Vec3 centroidNavPower = RecastAdapter::convertFromRecastToNavPower(
-                    recastAirgAdapter.calculateCentroid(navQuery, pfLocation.polyRef));
+                    recastAdapter.calculateCentroid(navQuery, pfLocation.polyRef));
                 if (const auto areaNavPowerPos = area.m_area->m_pos;
                     abs(centroidNavPower.X - areaNavPowerPos.X) < 0.1 &&
                     abs(centroidNavPower.Y - areaNavPowerPos.Y) < 0.1 &&
@@ -931,9 +887,9 @@ void GridGenerator::GetCellBitmap(const float4* vNavPowerPosition, bool* pBitmap
     cellNavPowerOffset.z = 0;
     cellNavPowerOffset.w = 0;
 
-    const RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+    const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
     dtNavMeshQuery navQuery;
-    navQuery.init(recastAirgAdapter.getNavMesh(), 2048);
+    navQuery.init(recastAdapter.getNavMesh(), 2048);
 
     // Iterate through a 5x5 grid of cells around the current cell
     for (int yi = 0; yi < 5; ++yi) {
@@ -963,9 +919,9 @@ void GridGenerator::GetCellBitmap(const float4* vNavPowerPosition, bool* pBitmap
                 } else {
                     // Check if cell is walkable (not stairs or other obstacles)
                     Navp& navp = Navp::getInstance();
-                    RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+                    RecastAdapter& recastAdapter = RecastAdapter::getInstance();
                     auto centroidNavPowerVec3 = RecastAdapter::convertFromRecastToNavPower(
-                        recastAirgAdapter.calculateCentroid(&navQuery, cellLocation.polyRef));
+                        recastAdapter.calculateCentroid(&navQuery, cellLocation.polyRef));
                     auto area = navp.posToAreaMap.find(centroidNavPowerVec3);
                     if (area != navp.posToAreaMap.end() &&
                         area->second->m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS) {
@@ -1060,9 +1016,9 @@ bool GridGenerator::NearestOuterEdge(dtNavMeshQuery* navQuery, Pathfinding::ZPFL
 
     // Find the closest reachable areas within the specified radius
     int numAreas = 0;
-    const RecastAdapter& recastAirgAdapter = RecastAdapter::getAirgInstance();
+    const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
     const std::vector<dtPolyRef> polys =
-        recastAirgAdapter.getClosestReachablePolys(navQuery, {lFrom.pos.x, lFrom.pos.y, lFrom.pos.z}, lFrom.polyRef, 4);
+        recastAdapter.getClosestReachablePolys(navQuery, {lFrom.pos.x, lFrom.pos.y, lFrom.pos.z}, lFrom.polyRef, 4);
     numAreas = polys.size();
     if (numAreas <= 0) {
         return false;
@@ -1077,18 +1033,18 @@ bool GridGenerator::NearestOuterEdge(dtNavMeshQuery* navQuery, Pathfinding::ZPFL
     for (int areaIndex = 0; areaIndex < numAreas; ++areaIndex) {
         int numEdges = 0;
         dtPolyRef polyRef = polys[areaIndex];
-        numEdges = recastAirgAdapter.getEdges(navQuery, polyRef).size();
+        numEdges = recastAdapter.getEdges(navQuery, polyRef).size();
         // Iterate through each edge of the current area
         for (int edgeIndex = 0; edgeIndex < numEdges; ++edgeIndex) {
             // Get adjacent area and check if it's valid
             bool adJacentAreaIsValid = false;
             polyRef = polys[areaIndex];
-            adJacentAreaIsValid = recastAirgAdapter.getAdjacentPoly(polyRef, edgeIndex) != 0;
+            adJacentAreaIsValid = recastAdapter.getAdjacentPoly(polyRef, edgeIndex) != 0;
             if (adJacentAreaIsValid) {
                 continue;
             }
             polyRef = polys[areaIndex];
-            auto edgesRecast = recastAirgAdapter.getEdges(navQuery, polyRef);
+            auto edgesRecast = recastAdapter.getEdges(navQuery, polyRef);
             const Vec3 edgeNavPowerStart = RecastAdapter::convertFromRecastToNavPower(edgesRecast[edgeIndex]);
             const Vec3 edgeNavPowerEnd =
                 RecastAdapter::convertFromRecastToNavPower(edgesRecast[(edgeIndex + 1) % numEdges]);

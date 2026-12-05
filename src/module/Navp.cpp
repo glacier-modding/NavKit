@@ -36,18 +36,17 @@
 #include "../../include/NavKit/util/BridgeJoiner.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/NavpDetour.h"
 #include "../../include/NavWeakness/NavPower.h"
 #include "../../include/NavWeakness/NavWeakness.h"
-#include "../../include/RecastDemo/InputGeom.h"
-#include "../../include/RecastDemo/imguiRenderGL.h"
+#include "../../include/NavKit/model/InputGeometry.h"
+#include "../../include/NavKit/render/TextRenderer.h"
 
 Navp::Navp() :
     navMesh(new NavPower::NavMesh()), selectedNavpAreaIndex(-1), selectedPfSeedPointIndex(-1),
-    selectedExclusionBoxIndex(-1), navpLoaded(false), showNavp(true), showKdTree(false), showNavpIndices(false),
+    selectedExclusionBoxIndex(-1), showNavp(true), showKdTree(false), showNavpIndices(false),
     showPfExclusionBoxes(true), showPfBridgeBoxes(true), showPfSeedPoints(true), showRecastDebugInfo(false),
-    doZRenderOffset(false), doNavpHitTest(false), doNavpExclusionBoxHitTest(false), doNavpPfSeedPointHitTest(false),
-    loading(false), stairsCheckboxValue(false), building(false), loadNavpName("Load Navp"),
-    lastLoadNavpFile(loadNavpName), saveNavpName("Save Navp"), lastSaveNavpFile(saveNavpName) {}
+    doZRenderOffset(false), doNavpHitTest(false), doNavpExclusionBoxHitTest(false), doNavpPfSeedPointHitTest(false) {}
 
 Navp::~Navp() = default;
 
@@ -299,7 +298,7 @@ void Navp::renderPfSeedPoints() const {
 }
 
 void Navp::renderPfSeedPointsForHitTest() const {
-    if (showPfSeedPoints && Scene::getInstance().sceneLoaded) {
+    if (showPfSeedPoints && Scene::getInstance().state.loaded) {
         Renderer& renderer = Renderer::getInstance();
         int i = 0;
         for (const Json::PfSeedPoint& seedPoint : Scene::getInstance().pfSeedPoints) {
@@ -351,7 +350,7 @@ void Navp::renderPlannerExcludedBridgeBoxes() const {
 }
 
 void Navp::renderExclusionBoxesForHitTest() const {
-    if (showPfExclusionBoxes && Scene::getInstance().sceneLoaded) {
+    if (showPfExclusionBoxes && Scene::getInstance().state.loaded) {
         Renderer& renderer = Renderer::getInstance();
         int i = 0;
         for (const Json::PfBox& exclusionBox : Scene::getInstance().exclusionBoxes) {
@@ -384,15 +383,15 @@ char* Navp::openSaveNavpFileDialog() {
 }
 
 void Navp::updateExclusionBoxConvexVolumes() {
-    if (SceneMesh::getInstance().glbLoaded) {
+    if (SceneMesh::getInstance().state.loaded) {
         if (const RecastAdapter& recastAdapter = RecastAdapter::getInstance(); recastAdapter.inputGeom) {
             const Scene& scene = Scene::getInstance();
             recastAdapter.clearConvexVolumes();
             for (const Json::PfBox& exclusionBox : scene.exclusionBoxes) {
-                recastAdapter.addConvexVolume(exclusionBox, SAMPLE_POLYAREA_WATER);
+                recastAdapter.addConvexVolume(exclusionBox, RECAST_POLYAREA_WATER);
             }
             for (const Json::PfBox& bridgeBox : scene.plannerExcludedBridgeBoxes) {
-                recastAdapter.addConvexVolume(bridgeBox, SAMPLE_POLYAREA_BRIDGE_PAD);
+                recastAdapter.addConvexVolume(bridgeBox, RECAST_POLYAREA_BRIDGE_PAD);
             }
         }
     }
@@ -402,9 +401,9 @@ bool Navp::areaIsStairs(const NavPower::Area& area) {
     return area.m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS;
 }
 
-void Navp::setStairsFlags() const {
-    for (int i = 0; i < getTotalAreaCount(navMesh); ++i) {
-        auto& area = getAreaByIndex(navMesh, i);
+void Navp::setStairsFlags(NavPower::NavMesh& targetNavMesh) {
+    for (int i = 0; i < getTotalAreaCount(&targetNavMesh); ++i) {
+        auto& area = getAreaByIndex(&targetNavMesh, i);
         if (area.m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED) {
             continue;
         }
@@ -592,7 +591,7 @@ void Navp::setSelectedExclusionBoxIndex(const int index) {
 }
 
 void Navp::renderNavMesh() {
-    if (!loading) {
+    if (!state.loading) {
         Renderer& renderer = Renderer::getInstance();
 
         if (navMeshDirty || selectedNavpAreaIndex != lastSelectedArea) {
@@ -634,7 +633,7 @@ void Navp::renderNavMesh() {
                 const auto& edges = area.m_edges;
                 const Vec3 pos = area.m_area->m_pos;
                 const glm::vec3 labelPosition(pos.X, pos.Z + 0.1f + zRenderOffset, -pos.Y);
-                if (imguiRenderGLIsWorldTextInRange(labelPosition)) {
+                if (TextRenderer::getInstance().isWorldTextInRange(labelPosition)) {
                     labels.push_back(
                         {std::to_string(areaIndex + 1), labelPosition, {colorBlue.X, colorBlue.Y, colorBlue.Z}, 20.0f});
                 }
@@ -645,7 +644,7 @@ void Navp::renderNavMesh() {
                             vertex->GetType() == NavPower::EdgeType::EDGE_PORTAL ? colorRed : colorGreen;
                         const glm::vec3 edgePosition(
                             vertex->m_pos.X, vertex->m_pos.Z + 0.1f + zRenderOffset, -vertex->m_pos.Y);
-                        if (imguiRenderGLIsWorldTextInRange(edgePosition)) {
+                        if (TextRenderer::getInstance().isWorldTextInRange(edgePosition)) {
                             labels.push_back({std::to_string(edgeIndex + 1), edgePosition,
                                 {edgeColor.X, edgeColor.Y, edgeColor.Z}, 20.0f});
                         }
@@ -655,7 +654,7 @@ void Navp::renderNavMesh() {
                             const int neighborAreaIndex = binaryAreaToAreaIndexMap[vertex->m_pAdjArea];
                             const glm::vec3 neighborPosition(
                                 midpoint.X, midpoint.Z + 0.1f + zRenderOffset, -midpoint.Y);
-                            if (imguiRenderGLIsWorldTextInRange(neighborPosition)) {
+                            if (TextRenderer::getInstance().isWorldTextInRange(neighborPosition)) {
                                 labels.push_back({std::to_string(neighborAreaIndex), neighborPosition,
                                     {colorPink.X, colorPink.Y, colorPink.Z}, 20.0f});
                             }
@@ -665,13 +664,13 @@ void Navp::renderNavMesh() {
                 }
                 areaIndex++;
             }
-            imguiRenderGLDrawWorldTextBatch(labels);
+            TextRenderer::getInstance().drawWorldText(labels);
         }
     }
 }
 
 void Navp::renderNavMeshForHitTest() const {
-    if (!loading && showNavp && navpLoaded) {
+    if (!state.loading && showNavp && state.loaded) {
         if (hitTestDirty) {
             updateHitTestBuffers(navMesh);
             hitTestDirty = false;
@@ -693,7 +692,7 @@ void Navp::renderNavMeshForHitTest() const {
 }
 
 void Navp::renderKdTree() {
-    if (!showKdTree || !navMesh || loading || !navpLoaded || selectedNavpAreaIndex == -1) {
+    if (!showKdTree || !navMesh || state.loading || !state.loaded || selectedNavpAreaIndex == -1) {
         return;
     }
 
@@ -750,13 +749,6 @@ void Navp::renderKdTree() {
             color = {0.3f, 1.0f, 1.0f};
             break; // Cyan
         }
-        // switch (node.axis) {
-        //     case NavPower::Axis::X: color = {1.0f, 0.0f, 0.0f}; break; // X Red
-        //     case NavPower::Axis::Y: color = {0.0f, 0.0f, 1.0f}; break; // Z Blue
-        //     case NavPower::Axis::Z: color = {0.0f, 1.0f, 0.0f}; break; // Y Green
-        //     case NavPower::UNDEF: color = {1.0f, 1.0f, 1.0f}; break; // Blue
-        //     break;
-        // }
 
         Vec3 outlineColor = isSelectedLeaf ? Vec3{1.0f, 1.0f, 1.0f} : Vec3{color.r, color.g, color.b};
         Vec3 dimmedColor = {outlineColor.X * 0.33f, outlineColor.Y * 0.33f, outlineColor.Z * 0.33f};
@@ -828,62 +820,80 @@ void Navp::renderKdTree() {
     }
 }
 
-void Navp::joinBridges() const {
+void Navp::joinBridges(NavPower::NavMesh& targetNavMesh) {
     for (const BridgeJoinResult& result :
-        joinPlannerExcludedBridges(*navMesh, Scene::getInstance().plannerExcludedBridgeBoxes)) {
+        joinPlannerExcludedBridges(targetNavMesh, Scene::getInstance().plannerExcludedBridgeBoxes)) {
         Logger::log(result.joined ? NK_INFO : NK_WARN,
             ("Bridge box " + result.boxName + (result.joined ? " joined: " : " not joined: ") + result.detail).c_str());
     }
 }
 
-void Navp::loadNavMesh(
-    const std::string& fileName, const bool isFromJson, const bool isFromBuildingNavp, const bool isFromBuildingAirg) {
+void Navp::loadNavMesh(const std::string& fileName, const bool isFromJson) {
+    replaceNavMesh("Navp file '" + fileName + "'", [&fileName, isFromJson] {
+        return isFromJson ? NavWeakness::LoadNavMeshFromJson(fileName.c_str())
+                          : NavWeakness::LoadNavMeshFromBinary(fileName.c_str());
+    });
+}
+
+void Navp::loadBuiltNavMesh(const RecastAdapter& adapter) {
+    replaceNavMesh("built Navp", [&adapter] {
+        NavPower::NavMesh builtNavMesh = adapter.buildNavMesh(false);
+        setStairsFlags(builtNavMesh);
+        joinBridges(builtNavMesh);
+        builtNavMesh.finalize();
+        return builtNavMesh;
+    });
+}
+
+bool Navp::buildDetourNavMesh() {
+    if (detourNavMeshCurrent) {
+        return true;
+    }
+    const auto start = std::chrono::high_resolution_clock::now();
+    dtNavMesh* detourNavMesh = NavpDetour::build(*navMesh);
+    if (!detourNavMesh) {
+        Logger::log(NK_ERROR, "Could not build the Detour navmesh from the Navp.");
+        return false;
+    }
+    RecastAdapter::getInstance().setNavMesh(detourNavMesh);
+    detourNavMeshCurrent = true;
+    const auto duration =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start);
+    Logger::log(NK_INFO, "Built the Detour navmesh from the Navp in %lld ms.", duration.count());
+    return true;
+}
+
+void Navp::replaceNavMesh(const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh) {
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::string msg = "Loading Navp from file at ";
+    std::string msg = "Loading " + description + " at ";
     msg += std::ctime(&start_time);
     Logger::log(NK_INFO, msg.c_str());
     const auto start = std::chrono::high_resolution_clock::now();
-    loading = true;
+    state.loading = true;
     Menu::updateMenuState();
     CPPTRACE_TRY {
-        NavPower::NavMesh newNavMesh = isFromJson ? NavWeakness::LoadNavMeshFromJson(fileName.c_str())
-                                                  : NavWeakness::LoadNavMeshFromBinary(fileName.c_str());
+        NavPower::NavMesh newNavMesh = makeNavMesh();
         std::swap(*navMesh, newNavMesh);
-        const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-        if (isFromBuildingNavp || isFromBuildingAirg) {
-            setStairsFlags();
-            if (isFromBuildingNavp) {
-                joinBridges();
-            }
-            outputNavpFilename = (std::filesystem::u8path(navKitSettings.outputFolder) /
-                (isFromBuildingNavp ? "output.navp" : "outputForAirg.navp"))
-                                     .string();
-            NavWeakness::OutputNavMesh_JSON_Write(navMesh, (outputNavpFilename + ".json").c_str());
-            NavPower::NavMesh reloadedNavMesh =
-                NavWeakness::LoadNavMeshFromJson((outputNavpFilename + ".json").c_str());
-            std::swap(*navMesh, reloadedNavMesh);
-        }
+        detourNavMeshCurrent = false;
+        // Built now so that generating the AIRG need not wait for it.
+        buildDetourNavMesh();
     }
     CPPTRACE_CATCH(const std::exception& e) {
-        ErrorHandler::openErrorDialog("Error loading Navp file '" + std::string(fileName) +
-            "': " + std::string(e.what()) + "\n\nStack Trace:\n" + cpptrace::from_current_exception().to_string());
-        msg = "Error loading Navp file '";
-        msg += fileName;
-        msg += "': ";
+        ErrorHandler::openErrorDialog("Error loading " + description + ": " + std::string(e.what()) +
+            "\n\nStack Trace:\n" + cpptrace::from_current_exception().to_string());
+        msg = "Error loading " + description + ": ";
         msg += e.what();
         msg += " Stack trace: ";
         msg += cpptrace::from_current_exception().to_string();
         Logger::log(NK_ERROR, msg.c_str());
-        loading = false;
+        state.loading = false;
         Menu::updateMenuState();
         return;
     }
     catch (...) {
-        msg = "Invalid Navp file: '";
-        msg += fileName;
-        msg += "'...";
+        msg = "Invalid " + description + "...";
         Logger::log(NK_ERROR, msg.c_str());
-        loading = false;
+        state.loading = false;
         Menu::updateMenuState();
         return;
     }
@@ -895,8 +905,8 @@ void Navp::loadNavMesh(
     msg += " seconds";
     Logger::log(NK_INFO, msg.c_str());
     setSelectedNavpAreaIndex(-1);
-    loading = false;
-    navpLoaded = true;
+    state.loading = false;
+    state.loaded = true;
     navMeshDirty = true;
     hitTestDirty = true;
     Menu::updateMenuState();
@@ -915,7 +925,9 @@ void Navp::buildNavp() {
         const auto start = std::chrono::high_resolution_clock::now();
         RecastAdapter& recastAdapter = RecastAdapter::getInstance();
         updateExclusionBoxConvexVolumes();
-        building = true;
+        // The Recast build replaces the adapter's Detour nav mesh.
+        detourNavMeshCurrent = false;
+        state.building = true;
         Menu::updateMenuState();
         Logger::log(NK_INFO, "Beginning Recast build...");
         const bool buildSucceeded =
@@ -929,23 +941,23 @@ void Navp::buildNavp() {
             Logger::log(NK_INFO, "Pruning areas unreachable by PF Seed Points.");
             const auto end = std::chrono::high_resolution_clock::now();
             const auto duration = std::chrono::duration_cast<std::chrono::seconds>(end - start);
-            navpBuildDone.store(true);
             msg = "Finished building Navp in ";
             msg += std::to_string(duration.count());
             msg += " seconds";
             Logger::log(NK_INFO, msg.data());
             setSelectedNavpAreaIndex(-1);
-            Menu::updateMenuState();
+            source = FileSource::generated();
+            state.loading = true;
+            state.building = false;
+            loadBuiltNavMesh(recastAdapter);
         } else {
             Logger::log(NK_ERROR, "Error building Navp");
-            building = false;
-            navpBuildDone.store(false);
+            state.building = false;
             Menu::updateMenuState();
         }
     }
     CPPTRACE_CATCH(const std::exception& e) {
-        building = false;
-        navpBuildDone.store(false);
+        state.building = false;
         Menu::updateMenuState();
         std::string msg = "Error building Navp: ";
         msg += e.what();
@@ -954,62 +966,26 @@ void Navp::buildNavp() {
         Logger::log(NK_ERROR, msg.c_str());
     }
     catch (...) {
-        building = false;
-        navpBuildDone.store(false);
+        state.building = false;
         Menu::updateMenuState();
         Logger::log(NK_ERROR, "Error building Navp.");
     }
 }
 
-void Navp::setLastLoadFileName(const char* fileName) {
-    Logger::log(NK_INFO, ("Setting last navp loaded file name: " + std::string(fileName)).c_str());
-    if (std::filesystem::exists(fileName) && !std::filesystem::is_directory(fileName)) {
-        loadNavpName = fileName;
-        lastLoadNavpFile = loadNavpName.data();
-        loadNavpName = loadNavpName.substr(loadNavpName.find_last_of("/\\") + 1);
-    }
-}
-
-void Navp::setLastSaveFileName(const char* fileName) {
-    saveNavpName = fileName;
-    lastSaveNavpFile = saveNavpName.data();
-    saveNavpName = saveNavpName.substr(saveNavpName.find_last_of("/\\") + 1);
-}
-
 bool Navp::loadNavpFromFile(const std::string& fileName) {
-    Logger::log(NK_INFO, ("Loading navp from file: " + fileName).c_str());
-    setLastLoadFileName(fileName.c_str());
-    std::string extension = loadNavpName.substr(loadNavpName.length() - 4, loadNavpName.length());
-    std::ranges::transform(extension, extension.begin(), ::toupper);
-
-    if (extension == "JSON") {
-        std::string msg = "Loading Navp.json file: '";
-        msg += fileName;
-        msg += "'...";
-        Logger::log(NK_INFO, msg.data());
-        loading = true;
-        source = FileSource::disk(fileName);
-        backgroundWorker.emplace(&Navp::loadNavMesh, this, lastLoadNavpFile, true, false, false);
-        return true;
+    const std::string extension = FileUtil::upperExtension(fileName);
+    if (extension != "JSON" && extension != "NAVP" && extension != "NMSH") {
+        return false;
     }
-    if (extension == "NAVP") {
-        std::string msg = "Loading Navp file: '";
-        msg += fileName;
-        msg += "'...";
-        Logger::log(NK_INFO, msg.data());
-        loading = true;
-        source = FileSource::disk(fileName);
-        backgroundWorker.emplace(&Navp::loadNavMesh, this, lastLoadNavpFile, false, false, false);
-        return true;
-    }
+    Logger::log(NK_INFO, "Loading %s file: '%s'...", extension.c_str(), fileName.c_str());
+    state.loading = true;
+    source = FileSource::disk(fileName);
     if (extension == "NMSH") {
-        Logger::log(NK_INFO, ("Loading Absolution Nmsh file: '" + fileName + "'...").c_str());
-        loading = true;
-        source = FileSource::disk(fileName);
-        backgroundWorker.emplace(&Navp::loadNmsh, this, lastLoadNavpFile);
-        return true;
+        backgroundWorker.emplace(&Navp::loadNmsh, this, fileName);
+    } else {
+        backgroundWorker.emplace(&Navp::loadNavMesh, this, fileName, extension == "JSON");
     }
-    return false;
+    return true;
 }
 
 std::filesystem::path Navp::convertNmshToNavpJson(const std::filesystem::path& nmshPath) {
@@ -1051,7 +1027,7 @@ void Navp::handleOpenNavpClicked() {
 }
 
 bool Navp::saveNavMesh(const std::string& fileName, const std::string& extension) {
-    loading = true;
+    state.saving = true;
     bool saved = false;
 
     const auto start = std::chrono::high_resolution_clock::now();
@@ -1064,15 +1040,8 @@ bool Navp::saveNavMesh(const std::string& fileName, const std::string& extension
         if (upper_extension == "JSON") {
             NavWeakness::OutputNavMesh_JSON_Write(navMesh, fileName.c_str());
         } else if (upper_extension == "NAVP") {
-            const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-            const std::string tempOutputJSONFilename =
-                (std::filesystem::u8path(navKitSettings.outputFolder) / "temp_save.navp.json").string();
-
-            NavWeakness::OutputNavMesh_JSON_Write(navMesh, tempOutputJSONFilename.c_str());
-
-            NavPower::NavMesh newNavMesh = NavWeakness::LoadNavMeshFromJson(tempOutputJSONFilename.c_str());
-            std::swap(*navMesh, newNavMesh);
-
+            // Area usage edits change the derived data (flags, k-d tree, checksum), so it is recalculated first.
+            navMesh->finalize();
             NavWeakness::OutputNavMesh_NAVP_Write(navMesh, fileName.c_str());
             buildAreaMaps();
         } else {
@@ -1089,20 +1058,18 @@ bool Navp::saveNavMesh(const std::string& fileName, const std::string& extension
         Logger::log(NK_ERROR, "An unknown error occurred while saving Navp file '%s'", fileName.c_str());
     }
 
-    loading = false;
+    state.saving = false;
     return saved;
 }
 
 void Navp::handleSaveNavpClicked() {
-    if (const char* fileName = openSaveNavpFileDialog()) {
-        setLastSaveFileName(fileName);
-        std::string extension = saveNavpName.substr(saveNavpName.length() - 4, saveNavpName.length());
-
-        backgroundWorker.emplace([this, fileName = lastSaveNavpFile, extension] {
-            if (saveNavMesh(fileName, extension)) {
-                Project::fileSaved([this, fileName] { source = FileSource::disk(fileName); });
-            }
-        });
+    if (const char* chosenFile = openSaveNavpFileDialog()) {
+        backgroundWorker.emplace(
+            [this, fileName = std::string(chosenFile), extension = FileUtil::upperExtension(chosenFile)] {
+                if (saveNavMesh(fileName, extension)) {
+                    Project::fileSaved([this, fileName] { source = FileSource::disk(fileName); });
+                }
+            });
     }
 }
 
@@ -1123,12 +1090,12 @@ bool Navp::canBuildNavp() const {
     const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
     const SceneMesh& obj = SceneMesh::getInstance();
     const Scene& scene = Scene::getInstance();
-    return !navpBuildDone && !building && recastAdapter.inputGeom && obj.glbLoaded &&
-        !Airg::getInstance().airgBuilding && scene.sceneLoaded;
+    return !state.busy() && recastAdapter.inputGeom && obj.state.loaded && !Airg::getInstance().state.building &&
+        scene.state.loaded;
 }
 
 bool Navp::canSave() const {
-    return navpLoaded && !loading && !building;
+    return state.loaded && !state.busy();
 }
 
 void Navp::handleEditStairsClicked() {
@@ -1145,6 +1112,10 @@ void Navp::toggleSelectedAreaUsage(const NavPower::AreaUsageFlags usage) {
     }
     NavPower::AreaUsageFlags& areaUsage = getAreaByIndex(navMesh, selectedNavpAreaIndex).m_area->m_usageFlags;
     areaUsage = areaUsage == usage ? NavPower::AreaUsageFlags::AREA_FLAT : usage;
+    if (usage == NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED) {
+        // The AIRG leaves planner-excluded areas out.
+        detourNavMeshCurrent = false;
+    }
     source.markEdited();
     Logger::log(NK_INFO, ("Setting area type to: " + NavPower::AreaUsageFlagToString(areaUsage)).c_str());
     navMeshDirty = true;
@@ -1243,21 +1214,6 @@ void Navp::buildAreaMaps() {
     }
     if (!missingArea) {
         Logger::log(NK_INFO, "Area map built successfully.");
-    }
-}
-
-void Navp::finalizeBuild() {
-    if (navpBuildDone) {
-        navpLoaded = true;
-        const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
-        const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-        outputNavpFilename = (std::filesystem::u8path(navKitSettings.outputFolder) / "output.navp.json").string();
-        recastAdapter.save(outputNavpFilename, false);
-        source = FileSource::generated();
-        backgroundWorker.emplace(&Navp::loadNavMesh, this, outputNavpFilename, true, true, false);
-        navpBuildDone.store(false);
-        building = false;
-        Menu::updateMenuState();
     }
 }
 
@@ -1438,16 +1394,13 @@ void Navp::showOpenNavpFromAbsolutionDialog() {
 void Navp::clear() {
     delete navMesh;
     navMesh = new NavPower::NavMesh();
+    detourNavMeshCurrent = false;
     selectedNavpAreaIndex = -1;
     selectedLeafBBox.reset();
     selectedPfSeedPointIndex = -1;
     selectedExclusionBoxIndex = -1;
-    navpLoaded = false;
-    loading = false;
-    building = false;
-    navpBuildDone = false;
+    state.reset();
     source = {};
-    stairsCheckboxValue = false;
     doNavpHitTest = false;
     doNavpExclusionBoxHitTest = false;
     doNavpPfSeedPointHitTest = false;
@@ -1458,15 +1411,10 @@ void Navp::clear() {
     cachedKdNodes.clear();
     loadedNavpText.clear();
     selectedRpkgNavp.clear();
-    loadNavpName = "Load Navp";
-    lastLoadNavpFile = loadNavpName;
-    saveNavpName = "Save Navp";
-    lastSaveNavpFile = saveNavpName;
     navMeshTriCount = 0;
     navMeshLineCount = 0;
     hitTestTriCount = 0;
     navMeshDirty = true;
     hitTestDirty = true;
     lastSelectedArea = -2;
-    RecastAdapter::getInstance().cleanup();
 }

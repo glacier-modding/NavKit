@@ -217,9 +217,7 @@ void Grid::renderGridText() const {
                 continue;
             }
             const Vec3 textCoords{x + gridSpacing / 2.0f, z, -(y + gridSpacing / 2.0f)};
-            // int cellIndex = xi + yi * gridWidth;
             std::string cellText = std::to_string(xi) + ", " + std::to_string(yi);
-            // + " = " + std::to_string(cellIndex);
             renderer.drawText(cellText, textCoords, color, 20);
         }
     }

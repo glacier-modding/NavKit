@@ -251,9 +251,9 @@ void Menu::updateMenuState() {
     const Crmd& crmd = Crmd::getInstance();
     const SceneMesh& obj = SceneMesh::getInstance();
     const Gfxf& gfxf = Gfxf::getInstance();
-    const bool isSceneLoaded = scene.sceneLoaded;
-    const bool isNavpLoaded = navp.navpLoaded;
-    const bool isGlbLoaded = obj.glbLoaded;
+    const bool isSceneLoaded = scene.state.loaded;
+    const bool isNavpLoaded = navp.state.loaded;
+    const bool isGlbLoaded = obj.state.loaded;
     const bool isAreaSelected = isNavpLoaded && navp.selectedNavpAreaIndex != -1;
     bool hasGfxfResources = false;
     {
@@ -265,11 +265,11 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_OPEN_GLB, obj.canLoad());
     setMenuItemEnabled(IDM_FILE_OPEN_NAVP_FROM_RPKG, Rpkg::canExtract());
     setMenuItemEnabled(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION,
-        !NavKitSettings::getInstance().absolutionFolder.empty() && !navp.loading && !navp.building);
+        !NavKitSettings::getInstance().absolutionFolder.empty() && !navp.state.loading && !navp.state.building);
     setMenuItemEnabled(IDM_FILE_OPEN_AIRG_FROM_RPKG, Rpkg::canExtract());
-    const bool crmdBusy = crmd.loading || crmd.saving || crmd.building;
+    const bool crmdBusy = crmd.state.busy();
     const bool projectBusy = Project::getInstance().isBusy();
-    setMenuItemEnabled(IDM_FILE_NEW_PROJECT, !crmd.loading && !crmd.building && !projectBusy);
+    setMenuItemEnabled(IDM_FILE_NEW_PROJECT, !crmd.state.loading && !crmd.state.building && !projectBusy);
     setMenuItemEnabled(IDM_FILE_OPEN_PROJECT, !crmdBusy && !projectBusy);
     setMenuItemEnabled(IDM_FILE_SAVE_PROJECT, !projectBusy);
     setMenuItemEnabled(IDM_FILE_SAVE_PROJECT_AS, !projectBusy);
@@ -290,7 +290,7 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_SAVE_GFX, gfxf.canSave());
     setMenuItemEnabled(IDM_FILE_SAVE_GLB, isGlbLoaded);
     const Voxl& voxl = Voxl::getInstance();
-    const bool voxlBusy = voxl.loading || voxl.saving || voxl.building;
+    const bool voxlBusy = voxl.state.busy();
     bool hasVoxlResources = false;
     {
         std::lock_guard lock(Voxl::voxlHashIoiStringMapMutex);

@@ -12,6 +12,7 @@
 #include "../render/Model.h"
 #include "../render/Shader.h"
 #include "../model/FileSource.h"
+#include "../model/ResourceState.h"
 #include "../model/Json.h"
 
 enum MeshType { ALOC, PRIM };
@@ -33,12 +34,10 @@ public:
         return instance;
     }
 
-    std::string loadGlbName;
-    std::string saveGlbName;
-    std::string lastGlbFileName;
-    std::string lastSaveGlbFileName;
+    /// The GLB file that was loaded or built.
+    std::string loadedGlbFile;
     std::string generatedGlbName;
-    bool glbLoaded;
+    ResourceState state;
     bool showGlb;
     bool loadGlb;
     std::vector<std::string> files;
@@ -81,7 +80,7 @@ public:
 
     static bool copyFile(const std::string& from, const std::string& to, const std::string& filetype);
 
-    void saveGlbMesh(char* glbToCopy, char* newFileName);
+    void saveGlbMesh(const std::string& sourcePath, const std::string& destinationPath);
 
     void saveBlendMesh(std::string blendToCopy, std::string newFileName);
 
@@ -93,17 +92,11 @@ public:
 
     void renderGlb() const;
 
-    static void renderGlbUsingRecast();
-
     static char* openLoadGlbFileDialog();
 
     static char* openSaveGlbFileDialog();
 
     static char* openSaveBlendFileDialog();
-
-    void setLastLoadFileName(const char* fileName);
-
-    void setLastSaveFileName(const char* fileName);
 
     void handleOpenGlbClicked();
 

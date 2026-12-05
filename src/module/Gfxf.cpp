@@ -722,7 +722,7 @@ namespace {
 } // namespace
 
 bool Gfxf::canLoad() const {
-    return !loading;
+    return !state.loading;
 }
 
 void Gfxf::handleOpenGfxfClicked() {
@@ -777,7 +777,7 @@ bool Gfxf::extractGfxfFromRpkgs(const std::string& hash) {
 }
 
 bool Gfxf::canSave() const {
-    return gfxBuilt && !saving;
+    return gfxBuilt && !state.saving;
 }
 
 char* Gfxf::openSaveGfxfFileDialog() {
@@ -856,7 +856,7 @@ void Gfxf::setGfxData(std::vector<unsigned char> bytes) {
 }
 
 bool Gfxf::exportGfxfToGfxfFile(const std::string& fileName) {
-    saving = true;
+    state.saving = true;
     bool saved = false;
     Menu::updateMenuState();
     const auto start = std::chrono::high_resolution_clock::now();
@@ -876,7 +876,7 @@ bool Gfxf::exportGfxfToGfxfFile(const std::string& fileName) {
         }
     }
 
-    saving = false;
+    state.saving = false;
     Menu::updateMenuState();
     return saved;
 }
@@ -894,7 +894,7 @@ void Gfxf::handleSaveGfxfClicked() {
 }
 
 bool Gfxf::exportGfxToGfxFile(const std::string& fileName) {
-    saving = true;
+    state.saving = true;
     bool saved = false;
     Menu::updateMenuState();
     Logger::log(NK_INFO, "Saving Gfx to file: '%s'...", fileName.c_str());
@@ -916,7 +916,7 @@ bool Gfxf::exportGfxToGfxFile(const std::string& fileName) {
         }
     }
 
-    saving = false;
+    state.saving = false;
     Menu::updateMenuState();
     return saved;
 }
@@ -975,7 +975,7 @@ void Gfxf::buildGfx() {
             }
         });
     }
-    building = false;
+    state.building = false;
     if (wxTheApp != nullptr) {
         wxTheApp->CallAfter([] { Menu::updateMenuState(); });
     }
@@ -1103,7 +1103,7 @@ void Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
     const std::filesystem::path sceneFile = outputDirectory / "outputForGfx.nav.json";
     const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navp.json";
     const std::filesystem::path backgroundFile = outputDirectory / "output_background.svg";
-    const std::filesystem::path glbFile = std::filesystem::u8path(SceneMesh::getInstance().lastGlbFileName);
+    const std::filesystem::path glbFile = std::filesystem::u8path(SceneMesh::getInstance().loadedGlbFile);
     if (!isRegularFile(glbFile)) {
         throw std::runtime_error("The GLB the map is built from is missing: " + pathToUtf8(glbFile));
     }
@@ -1373,13 +1373,13 @@ bool Gfxf::startLoad(const std::string& fileName) {
     ++loadGeneration;
     const std::uint64_t generation = loadGeneration;
     model.cleanup();
-    gfxfLoaded = false;
+    state.loaded = false;
     loadedFile.clear();
     layerNames.clear();
     layerImages.clear();
     layerPlacements.clear();
     selectedLayerIndex = 0;
-    loading = true;
+    state.loading = true;
     // Saving must only ever write the map on screen, so the previous GFX goes until this one has loaded.
     setGfxData({});
 
@@ -1591,7 +1591,7 @@ void Gfxf::showGfxfSettingsDialog() {
     frameSizer->Add(notebook, 1, wxEXPAND | wxALL, 6);
     frame->SetSizer(frameSizer);
     auto* content = new wxBoxSizer(wxVERTICAL);
-    if (gfxfLoaded && !layerNames.empty()) {
+    if (state.loaded && !layerNames.empty()) {
         content->Add(new wxStaticText(dialog, wxID_ANY, "Map Layer:"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
         wxArrayString choices;
         for (const std::string& layerName : layerNames) {
@@ -1650,7 +1650,7 @@ void Gfxf::showGfxfSettingsDialog() {
     auto* align = new wxButton(dialog, wxID_ANY, "Align to Scene");
     align->SetToolTip("Place the map on the loaded GLB's geometry (or, without one, on the scene's map space "
                       "volumes). The offsets above move it from there.");
-    align->Enable(gfxfLoaded && !aligning);
+    align->Enable(state.loaded && !aligning);
     auto* reset = new wxButton(dialog, IDC_BUTTON_RESET_DEFAULTS, "Reset Defaults");
     auto* buttonRow = new wxBoxSizer(wxHORIZONTAL);
     buttonRow->Add(align, 0, wxRIGHT, 8);
@@ -1749,7 +1749,7 @@ void Gfxf::finalizeLoad() {
     }
 
     backgroundWorker.reset();
-    loading = false;
+    state.loading = false;
     if (result->generation != loadGeneration) {
         Menu::updateMenuState();
         return;
@@ -1875,7 +1875,7 @@ void Gfxf::finalizeLoad() {
     model.initGl();
     selectedLayerIndex = 0;
     loadedFile = std::move(result->sourceFile);
-    gfxfLoaded = true;
+    state.loaded = true;
     setGfxData(std::move(result->gfx));
     Logger::log(NK_INFO, "GFXF load complete: %s (%zu map layers)", loadedFile.c_str(), layerNames.size());
     alignToScene();
@@ -1894,12 +1894,12 @@ void Gfxf::placeFromScene() {
 }
 
 void Gfxf::alignToScene() {
-    if (!gfxfLoaded || aligning || layerImages.empty()) {
+    if (!state.loaded || aligning || layerImages.empty()) {
         return;
     }
     placeFromScene();
     const SceneMesh& sceneMesh = SceneMesh::getInstance();
-    if (!sceneMesh.glbLoaded || sceneMesh.model.meshes.empty()) {
+    if (!sceneMesh.state.loaded || sceneMesh.model.meshes.empty()) {
         Logger::log(NK_INFO, "GFXF placed from the scene's map space volumes (no GLB is loaded to align it to).");
         return;
     }
@@ -1986,7 +1986,7 @@ void Gfxf::finalizeAlignment() {
 }
 
 void Gfxf::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection) const {
-    if (!gfxfLoaded || !showGfxf || model.meshes.empty() || selectedLayerIndex >= model.meshes.size()) {
+    if (!state.loaded || !showGfxf || model.meshes.empty() || selectedLayerIndex >= model.meshes.size()) {
         return;
     }
 
@@ -2061,7 +2061,7 @@ void Gfxf::render(const Shader& shader, const glm::mat4& view, const glm::mat4& 
 void Gfxf::clear() {
     ++loadGeneration;
     closeGfxfSettingsDialog();
-    gfxfLoaded = false;
+    state.loaded = false;
     loadedFile.clear();
     source = {};
     layerNames.clear();
@@ -2071,9 +2071,9 @@ void Gfxf::clear() {
     model.cleanup();
     setGfxData({});
     if (backgroundWorker) {
-        loading = true;
+        state.loading = true;
     } else {
-        loading = false;
+        state.loading = false;
         std::lock_guard lock(resultMutex);
         completedLoad.reset();
     }
@@ -2082,18 +2082,18 @@ void Gfxf::clear() {
 bool Gfxf::canBuildGfx() const {
     const NavKitSettings& settings = NavKitSettings::getInstance();
     const Navp& navp = Navp::getInstance();
-    return !building && settings.outputSet && settings.blenderSet && Scene::getInstance().sceneLoaded &&
-        navp.navpLoaded && navp.navMesh != nullptr && !navp.building && !navp.loading &&
-        SceneMesh::getInstance().glbLoaded;
+    return !state.building && settings.hasOutputFolder() && settings.hasBlenderPath() &&
+        Scene::getInstance().state.loaded && navp.state.loaded && navp.navMesh != nullptr && !navp.state.building &&
+        !navp.state.loading && SceneMesh::getInstance().state.loaded;
 }
 
 void Gfxf::startGfxBuild() {
-    if (building) {
+    if (state.building) {
         return;
     }
     // The previous build, if any, has finished; join its thread before starting the next one.
     buildWorker.reset();
-    building = true;
+    state.building = true;
     Gui::getInstance().showLog = true;
     buildWorker.emplace(&Gfxf::buildGfx, this);
     Menu::updateMenuState();

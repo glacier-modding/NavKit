@@ -26,10 +26,6 @@ bool Rpkg::extractionDataInitComplete = false;
 std::atomic_bool Rpkg::extractionDataInitInProgress = false;
 bool Rpkg::unknownGameVersion = false;
 PartitionManager* Rpkg::partitionManager = nullptr;
-HashList* Rpkg::hashList = nullptr;
-std::map<std::string, HashListEntry> Rpkg::hashToHashListEntryMap{};
-std::map<std::string, HashListEntry> Rpkg::ioiStringToHashListEntryMap{};
-std::mutex Rpkg::hashMapsMutex;
 std::optional<std::jthread> Rpkg::backgroundWorker{};
 
 void Rpkg::initExtractionData() {
@@ -276,51 +272,12 @@ void Rpkg::initExtractionData() {
                 [&voxlFilesInRpkgs](const auto& entry) { return !voxlFilesInRpkgs.contains(entry.first); });
         });
 
-        // Disabling for now since it's not actually used yet
-        // std::jthread hashListThread([]() {
-        //     Logger::log(NK_INFO, "Getting full hash list.");
-        //     getHashList();
-        // });
-
         airgThread.get();
         crmdThread.get();
         gfxfThread.get();
         voxlThread.get();
         scdaThread.get();
         navpThread.get();
-        // hashListThread.join();
-
-        // Logger::log(NK_INFO, "Loading hash list into memory.");
-        // RustStringList* hashListRustStringList = hash_list_get_all_hashes(hashList);
-        // Logger::log(NK_INFO, "Total hash list entries: %d, adding entries...", hashListRustStringList->length);
-        //
-        // const int numThreads = std::thread::hardware_concurrency();
-        // const int entriesPerThread = (hashListRustStringList->length + numThreads - 1) / numThreads;
-        // std::vector<std::jthread> workers;
-        //
-        // for (int t = 0; t < numThreads; ++t) {
-        //     workers.emplace_back([t, entriesPerThread, hashListRustStringList]() {
-        //         const int start = t * entriesPerThread;
-        //         const int end = std::min(start + entriesPerThread, static_cast<int>(hashListRustStringList->length));
-        //         for (int i = start; i < end; i++) {
-        //             std::string hash = hashListRustStringList->entries[i];
-        //             const char* pathCStr = hash_list_get_path_by_hash(hashList, hash.c_str());
-        //             std::string path = pathCStr ? pathCStr : "";
-        //             const char* hintCStr = hash_list_get_hint_by_hash(hashList, hash.c_str());
-        //             std::string ioiString = hintCStr ? hintCStr : "";
-        //             auto typeInt = hash_list_get_resource_type_by_hash(hashList, hash.c_str());
-        //             char typeChars[4];
-        //             std::memcpy(typeChars, &typeInt, sizeof(typeInt));
-        //             std::string type(typeChars, sizeof(typeChars));
-        //
-        //             std::lock_guard lock(hashMapsMutex);
-        //             hashToHashListEntryMap.insert({hash, {hash, ioiString, type}});
-        //             ioiStringToHashListEntryMap.insert({ioiString, {hash, ioiString, type}});
-        //         }
-        //     });
-        // }
-        // workers.clear();
-        // Logger::log(NK_INFO, "Done getting full hash list.");
         Menu::updateMenuState();
         Logger::log(NK_INFO, "Done initializing.");
     }
@@ -459,14 +416,4 @@ std::set<std::string> Rpkg::resourceHashesInRpkgs(const std::string& rpkgType) {
     }
     free_rust_string_list(list);
     return hashes;
-}
-
-int Rpkg::getHashList() {
-    const auto ret =
-        get_hash_list_from_file_or_repo(NavKitSettings::getInstance().outputFolder.c_str(), Logger::rustLogCallback);
-    if (ret == nullptr) {
-        return -1;
-    }
-    hashList = ret;
-    return 0;
 }

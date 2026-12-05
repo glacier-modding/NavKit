@@ -10,19 +10,8 @@
 #include <vector>
 
 struct PartitionManager;
-struct HashList;
 
 enum ResourceType { NAVP, AIRG, TEXT, CRMD, GFXF, PRIM_RESOURCE, VOXL, SCDA_RESOURCE };
-
-class HashListEntry {
-public:
-    HashListEntry(const std::string& hash, const std::string& ioiString, const std::string& type) :
-        hash(hash), ioiString(ioiString), type(type) {}
-
-    std::string hash;
-    std::string ioiString;
-    std::string type;
-};
 
 class Rpkg {
 public:
@@ -44,8 +33,6 @@ public:
     /// The hashes of all resources of the RPKG type @p rpkgType in the scanned RPKG files.
     static std::set<std::string> resourceHashesInRpkgs(const std::string& rpkgType);
 
-    static int getHashList();
-
     static std::string displayName(const std::string& hash, const std::string& ioiString);
 
     static std::string displayNameForHash(
@@ -55,10 +42,6 @@ public:
     static std::atomic_bool extractionDataInitInProgress;
     static std::string gameVersion;
     static PartitionManager* partitionManager;
-    static HashList* hashList;
-    static std::map<std::string, HashListEntry> hashToHashListEntryMap;
-    static std::map<std::string, HashListEntry> ioiStringToHashListEntryMap;
-    static std::mutex hashMapsMutex;
 
     static std::optional<std::jthread> backgroundWorker;
     static bool unknownGameVersion;

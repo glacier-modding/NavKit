@@ -8,7 +8,6 @@
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/WxApplication.h"
-#include "../../include/RecastDemo/imgui.h"
 
 #include <algorithm>
 #include <iterator>
@@ -51,7 +50,7 @@ namespace {
 } // namespace
 
 InputHandler::InputHandler() {
-    mouseButtonMask = 0;
+    leftMouseDown = false;
     mousePos[0] = 0, mousePos[1] = 0;
     origMousePos[0] = 0, origMousePos[1] = 0;
     mouseScroll = 0;
@@ -103,13 +102,7 @@ int InputHandler::handleInput() {
     pendingMouseScroll = 0;
 
     const wxMouseState mouseState = wxGetMouseState();
-    mouseButtonMask = 0;
-    if (mouseState.LeftIsDown()) {
-        mouseButtonMask |= IMGUI_MBUT_LEFT;
-    }
-    if (mouseState.RightIsDown()) {
-        mouseButtonMask |= IMGUI_MBUT_RIGHT;
-    }
+    leftMouseDown = mouseState.LeftIsDown();
     modifierKeyDown = mouseState.ShiftDown() || mouseState.ControlDown() || mouseState.RawControlDown() ||
         mouseState.AltDown() || mouseState.MetaDown();
 
@@ -308,13 +301,13 @@ void InputHandler::hitTest() const {
     RecastAdapter& recastAdapter = RecastAdapter::getInstance();
     const Renderer& renderer = Renderer::getInstance();
     if (!gui.mouseOverMenu) {
-        if ((navp.doNavpHitTest && navp.navpLoaded && navp.showNavp) ||
+        if ((navp.doNavpHitTest && navp.state.loaded && navp.showNavp) ||
             (navp.doNavpExclusionBoxHitTest && navp.showPfExclusionBoxes) ||
             (navp.doNavpPfSeedPointHitTest && navp.showPfSeedPoints) ||
-            (airg.doAirgHitTest && airg.airgLoaded && airg.showAirg) ||
-            (sceneMesh.doGlbHitTest && sceneMesh.glbLoaded && sceneMesh.showGlb)) {
+            (airg.doAirgHitTest && airg.state.loaded && airg.showAirg) ||
+            (sceneMesh.doGlbHitTest && sceneMesh.state.loaded && sceneMesh.showGlb)) {
             SceneMeshHitTestResult sceneMeshHitResult;
-            if (sceneMesh.showGlb && sceneMesh.glbLoaded && sceneMesh.doGlbHitTest) {
+            if (sceneMesh.showGlb && sceneMesh.state.loaded && sceneMesh.doGlbHitTest) {
                 sceneMeshHitResult = recastAdapter.doHitTest(mousePos[0], mousePos[1]);
             }
 

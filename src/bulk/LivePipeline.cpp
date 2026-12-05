@@ -836,13 +836,13 @@ namespace NavKit::LivePipeline {
                 });
 
             if (extracted && std::filesystem::is_regular_file(sceneFile) && std::filesystem::file_size(sceneFile) > 0) {
-                scene.lastLoadSceneFile = sceneFile.string();
+                scene.loadedSceneFile = sceneFile.string();
                 scene.loadScene(
-                    scene.lastLoadSceneFile, [] {},
+                    scene.loadedSceneFile, [] {},
                     [] {
                         throw std::runtime_error("Could not parse the scene JSON extracted from the running game.");
                     });
-                scene.sceneLoaded = true;
+                scene.state.loaded = true;
                 // Meshes stream in while the mission loads, so only accept a scene once two extractions agree.
                 // Dynamic entities make the count drift slightly in a loaded mission, so allow 0.5%.
                 const size_t meshCount = scene.meshes.size();
@@ -881,11 +881,11 @@ namespace NavKit::LivePipeline {
         // Some missions (the Himmelstein sniper map) crash after answering one scene request; use that answer.
         if (previousMeshCount > 0 && std::filesystem::is_regular_file(previousSceneFile)) {
             std::filesystem::copy_file(previousSceneFile, sceneFile, std::filesystem::copy_options::overwrite_existing);
-            scene.lastLoadSceneFile = sceneFile.string();
+            scene.loadedSceneFile = sceneFile.string();
             scene.loadScene(
-                scene.lastLoadSceneFile, [] {},
+                scene.loadedSceneFile, [] {},
                 [] { throw std::runtime_error("Could not parse the scene JSON extracted from the running game."); });
-            scene.sceneLoaded = true;
+            scene.state.loaded = true;
             if (!scene.meshes.empty()) {
                 LogStream(LogLevel::Warning)
                     << "The game stopped answering before a second extraction could confirm the mission had "
@@ -1045,11 +1045,10 @@ namespace NavKit::LivePipeline {
         requireNonEmptyFile(generatedGlb, "Blender-generated GLB");
 
         RecastAdapter& adapter = RecastAdapter::getInstance();
-        adapter.resetCommonSettings();
-        adapter.cleanup();
+        adapter.resetSettings();
         require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
         adapter.handleMeshChanged();
-        sceneMesh.glbLoaded = true;
+        sceneMesh.state.loaded = true;
         // A scene without a pathfinding include box is built over its own geometry.
         if (Scene::getInstance().includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
             adapter.setSceneBBoxToMesh();
@@ -1069,26 +1068,22 @@ namespace NavKit::LivePipeline {
         adapter.findPfSeedPointAreas();
         adapter.excludeNonReachableAreas();
 
-        const std::filesystem::path navpJson = outputDirectory / "output.navp.json";
-        adapter.save(navpJson.string(), false);
-        requireNonEmptyFile(navpJson, "Recast-generated NAVP JSON");
-
         Navp& navp = Navp::getInstance();
-        navp.loadNavMesh(navpJson.string(), true, true, false);
-        require(navp.navpLoaded, "NavKit could not load the Recast-generated NAVP JSON.");
+        navp.state.loaded = false;
+        navp.loadBuiltNavMesh(adapter);
+        require(navp.state.loaded, "NavKit could not convert the Recast navmesh to a NAVP.");
 
         const std::filesystem::path navpBinary = outputDirectory / "output.navp";
         navp.saveNavMesh(navpBinary.string(), "NAVP");
         requireNonEmptyFile(navpBinary, "Serialized NAVP");
 
-        navp.loadNavMesh(navpBinary.string(), false, false, false);
-        require(navp.navpLoaded && Navp::getTotalAreaCount(navp.navMesh) > 0,
+        navp.loadNavMesh(navpBinary.string(), false);
+        require(navp.state.loaded && Navp::getTotalAreaCount(navp.navMesh) > 0,
             "Serialized NAVP could not be loaded or contained no navigation areas.");
         return navpBinary;
     }
 
     std::filesystem::path buildAirg(const std::filesystem::path& outputDirectory) {
-        RecastAdapter::getAirgInstance().resetCommonSettings();
         Airg::resetDefaults();
         require(GridGenerator::getInstance().build(), "GridGenerator failed to build an AIRG from the NAVP.");
 

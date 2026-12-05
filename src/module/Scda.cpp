@@ -16,8 +16,7 @@
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FilteredListPicker.h"
 #include "../../include/NavKit/util/ScatterData.h"
-#include "../../include/RecastDemo/InputGeom.h"
-#include "../../include/RecastDemo/MeshLoaderGlb.h"
+#include "../../include/NavKit/model/InputGeometry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -185,7 +184,7 @@ Scda::Result Scda::build(const std::vector<Json::Scatter>& scatters,
     return result;
 }
 
-std::vector<std::array<glm::vec3, 3>> Scda::groundTriangles(const rcMeshLoaderGlb& mesh) const {
+std::vector<std::array<glm::vec3, 3>> Scda::groundTriangles(const GlbMesh& mesh) const {
     const float* vertices = mesh.getVerts();
     const int* indices = mesh.getTris();
     const unsigned char* water = skipWater ? mesh.getWaterTris() : nullptr;
@@ -219,9 +218,10 @@ void Scda::useBuilt(const std::vector<Built>& built) {
 }
 
 bool Scda::canBuild() const {
-    const InputGeom* inputGeom = RecastAdapter::getInstance().inputGeom;
-    const bool glbReady = SceneMesh::getInstance().glbLoaded && inputGeom != nullptr && inputGeom->getMesh() != nullptr;
-    return !building && glbReady && NavKitSettings::getInstance().outputSet && !scatterBoxes().empty();
+    const InputGeometry* inputGeom = RecastAdapter::getInstance().inputGeom;
+    const bool glbReady =
+        SceneMesh::getInstance().state.loaded && inputGeom != nullptr && inputGeom->getMesh() != nullptr;
+    return !building && glbReady && NavKitSettings::getInstance().hasOutputFolder() && !scatterBoxes().empty();
 }
 
 void Scda::handleBuildClicked() {
@@ -551,7 +551,7 @@ void Scda::handleOpenScdaClicked() {
 }
 
 bool Scda::canLoad() const {
-    return Scene::getInstance().sceneLoaded;
+    return Scene::getInstance().state.loaded;
 }
 
 size_t Scda::loadedCount() const {

@@ -15,8 +15,7 @@
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FilteredListPicker.h"
-#include "../../include/RecastDemo/InputGeom.h"
-#include "../../include/RecastDemo/MeshLoaderGlb.h"
+#include "../../include/NavKit/model/InputGeometry.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -118,7 +117,7 @@ const Json::VoxelSpace* Voxl::findVoxelSpace(
     return voxelSpaces.size() == 1 ? &voxelSpaces.front() : nullptr;
 }
 
-std::vector<std::array<glm::vec3, 3>> Voxl::glbTriangles(const rcMeshLoaderGlb& mesh) {
+std::vector<std::array<glm::vec3, 3>> Voxl::glbTriangles(const GlbMesh& mesh) {
     const float* vertices = mesh.getVerts();
     const int* indices = mesh.getTris();
     std::vector<std::array<glm::vec3, 3>> triangles;
@@ -137,11 +136,11 @@ std::vector<std::array<glm::vec3, 3>> Voxl::glbTriangles(const rcMeshLoaderGlb& 
 
 void Voxl::updatePlacements() {
     const Scene& scene = Scene::getInstance();
-    if (scene.loading) {
+    if (scene.state.loading) {
         return;
     }
     static const std::vector<Json::VoxelSpace> none;
-    const std::vector<Json::VoxelSpace>& sceneVoxelSpaces = scene.sceneLoaded ? scene.voxelSpaces : none;
+    const std::vector<Json::VoxelSpace>& sceneVoxelSpaces = scene.state.loaded ? scene.voxelSpaces : none;
     for (const auto& voxelSpace : voxelSpaces) {
         if (!voxelSpace->data) {
             continue;
@@ -339,7 +338,7 @@ void Voxl::loadVoxl(const VoxlFileToLoad& file) {
         summary.extent.z);
     {
         const Scene& scene = Scene::getInstance();
-        if (!scene.sceneLoaded ||
+        if (!scene.state.loaded ||
             findVoxelSpace(scene.voxelSpaces, voxelSpace->resourceHash, voxelSpace->entityId) == nullptr) {
             Logger::log(NK_WARN,
                 "No ZVoxelSpaceEntity of the loaded scene uses Voxl %s, so it is drawn at the origin. Load the scene "
@@ -354,11 +353,11 @@ bool Voxl::loadVoxlFromFiles(const std::vector<VoxlFileToLoad>& files) {
     if (files.empty()) {
         return false;
     }
-    if (loading || saving || building) {
+    if (state.busy()) {
         Logger::log(NK_WARN, "Voxl load skipped: another Voxl load, save, or build is in progress.");
         return false;
     }
-    loading = true;
+    state.loading = true;
     Menu::updateMenuState();
     backgroundWorker.emplace([this, files] {
         for (const VoxlFileToLoad& file : files) {
@@ -370,7 +369,7 @@ bool Voxl::loadVoxlFromFiles(const std::vector<VoxlFileToLoad>& files) {
                 Logger::log(NK_ERROR, "Error loading Voxl file '%s': %s", file.fileName.c_str(), error.what());
             }
         }
-        loading = false;
+        state.loading = false;
         Menu::updateMenuState();
     });
     return true;
@@ -431,7 +430,7 @@ void Voxl::handleSaveVoxlClicked() {
     const std::string fileNameString = fileName;
     NFD_FreePathU8(fileName);
     Logger::log(NK_INFO, "Saving Voxl file: '%s'...", fileNameString.c_str());
-    saving = true;
+    state.saving = true;
     Menu::updateMenuState();
     backgroundWorker.emplace([this, fileNameString, index] {
         try {
@@ -447,7 +446,7 @@ void Voxl::handleSaveVoxlClicked() {
             ErrorHandler::openErrorDialog("Error saving Voxl file '" + fileNameString + "': " + error.what());
             Logger::log(NK_ERROR, "Failed to save Voxl file: %s", error.what());
         }
-        saving = false;
+        state.saving = false;
         Menu::updateMenuState();
     });
 }
@@ -545,14 +544,15 @@ bool Voxl::extractVoxlsFromRpkgs(const std::vector<std::pair<std::string, std::s
 }
 
 bool Voxl::canSave() const {
-    return voxelSpaceCount() > 0 && !loading && !saving && !building;
+    return voxelSpaceCount() > 0 && !state.busy();
 }
 
 bool Voxl::canBuild() const {
-    const InputGeom* inputGeom = RecastAdapter::getInstance().inputGeom;
-    const bool glbReady = SceneMesh::getInstance().glbLoaded && inputGeom != nullptr && inputGeom->getMesh() != nullptr;
+    const InputGeometry* inputGeom = RecastAdapter::getInstance().inputGeom;
+    const bool glbReady =
+        SceneMesh::getInstance().state.loaded && inputGeom != nullptr && inputGeom->getMesh() != nullptr;
     const Scene& scene = Scene::getInstance();
-    return glbReady && scene.sceneLoaded && !scene.voxelSpaces.empty() && !loading && !saving && !building;
+    return glbReady && scene.state.loaded && !scene.voxelSpaces.empty() && !state.busy();
 }
 
 void Voxl::buildForVoxelSpace(
@@ -588,7 +588,7 @@ void Voxl::handleBuildClicked() {
     if (!canBuild()) {
         return;
     }
-    building = true;
+    state.building = true;
     Gui::getInstance().showLog = true;
     Menu::updateMenuState();
     backgroundWorker.emplace([this, voxelSpaces = Scene::getInstance().voxelSpaces,
@@ -603,7 +603,7 @@ void Voxl::handleBuildClicked() {
                     NK_ERROR, "Failed to build Voxl for voxel space %s: %s", voxelSpace.name.c_str(), error.what());
             }
         }
-        building = false;
+        state.building = false;
         Menu::updateMenuState();
     });
 }

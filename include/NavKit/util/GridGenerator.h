@@ -16,8 +16,6 @@ public:
         return instance;
     }
 
-    bool initRecastAirgAdapter();
-
     std::unordered_map<int, std::vector<int>> m_WaypointMap{};
     std::map<int, std::vector<Pathfinding::SGCell>> waypointCells{};
 

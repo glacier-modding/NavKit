@@ -7,21 +7,20 @@
 #include <vector>
 #include <wx/dialog.h>
 
-#include "../../RecastDemo/Sample_TileMesh.h"
+#include "RecastNavKitTileMesh.h"
 
 #include "../../NavWeakness/Vec3.h"
-
-struct ConvexVolume;
 
 namespace Json {
     class Vec3;
     class PfBox;
 } // namespace Json
 
-class Sample;
-class BuildContext;
-class InputGeom;
-class DebugDrawGL;
+namespace NavPower {
+    class NavMesh;
+} // namespace NavPower
+
+class InputGeometry;
 class SceneMeshHitTestResult;
 
 class RecastAdapter {
@@ -33,20 +32,9 @@ public:
         return instance;
     }
 
-    static RecastAdapter& getAirgInstance() {
-        static RecastAdapter airgInstance;
-        return airgInstance;
-    }
-
-    void log(int category, const std::string& message) const;
-
     void showRecastDialog();
 
-    void drawInputGeom() const;
-
     [[nodiscard]] bool loadInputGeom(const std::string& fileName) const;
-
-    void setTileSettings(const float* bBoxMin, const float* bBoxMax) const;
 
     void setMeshBBox(const float* bBoxMin, const float* bBoxMax) const;
 
@@ -62,17 +50,14 @@ public:
 
     [[nodiscard]] bool handleBuild() const;
 
-    void cleanup() const;
-
     void resetMesh();
 
-    bool handleBuildForAirg() const;
+    /// Replaces the Detour nav mesh with navMesh, which the adapter then owns.
+    void setNavMesh(dtNavMesh* navMesh) const;
 
-    void handleCommonSettings() const;
+    void resetSettings() const;
 
-    void resetCommonSettings() const;
-
-    void renderRecastNavmesh(bool isAirgInstance) const;
+    void renderRecastNavmesh(bool useAirgColors) const;
 
     dtPolyRef getPoly(int tileIndex, int polyIndex) const;
 
@@ -83,7 +68,9 @@ public:
 
     void excludeNonReachableAreas() const;
 
-    void save(const std::string& data, bool isKnt) const;
+    /// The built navigation mesh as a NAVP nav mesh, with the edge positions and adjacent areas set. Disabled (pruned
+    /// and water) polygons are left out. Call NavPower::NavMesh::finalize on it before using or writing it.
+    [[nodiscard]] NavPower::NavMesh buildNavMesh(bool isKnt) const;
 
     [[nodiscard]] int getVertCount() const;
 
@@ -92,10 +79,6 @@ public:
     void addConvexVolume(const Json::PfBox& pfBox, unsigned char area) const;
 
     static void pfBoxFootprintToRecast(const Json::PfBox& pfBox, float* verts);
-
-    [[nodiscard]] const ConvexVolume* getConvexVolumes() const;
-
-    int getConvexVolumeCount() const;
 
     void clearConvexVolumes() const;
 
@@ -136,10 +119,9 @@ public:
 
     std::vector<dtPolyRef> getClosestPolys(dtNavMeshQuery* navQuery, Vec3 navPowerPos, int maxPolys) const;
 
-    Sample_TileMesh* sample;
-    BuildContext* buildContext;
-    InputGeom* inputGeom;
-    DebugDrawGL* debugDraw;
+    RecastNavKitTileMesh* tileMesh;
+    rcContext* buildContext;
+    InputGeometry* inputGeom;
 
     dtQueryFilter* filter;
     dtQueryFilter* filterWithExcluded;

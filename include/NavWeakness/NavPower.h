@@ -282,6 +282,8 @@ namespace NavPower {
 
             void writeJson(std::ostream& f, uint64_t s_areaIndex);
             void readJson(auto p_Json);
+            // Sets the flags a new area starts with: everything but its usage, edge count and basis vertex.
+            void setDefaultFlags();
             void writeBinary(std::ostream& f);
             bool operator==(Area const& other) const;
         };
@@ -336,6 +338,8 @@ namespace NavPower {
 
             void writeJson(std::ostream& f, std::map<Binary::Area*, uint32_t>* p_AreaPointerToIndexMap);
             void readJson(simdjson::ondemand::object p_Json);
+            // Sets the flags a new edge starts with, keeping its type.
+            void setDefaultFlags(EdgeType p_EdgeType);
             void writeBinary(std::ostream& f, std::map<Binary::Area*, Binary::Area*>* s_AreaPointerToOffsetPointerMap);
             void updateAdjacentDistances(const Area* m_pParentArea);
             bool operator==(Edge const& other) const;
@@ -497,11 +501,11 @@ namespace NavPower {
 
     class NavGraph {
     public:
-        Binary::NavGraphHeaderBase* m_hdr;
+        Binary::NavGraphHeaderBase* m_hdr = nullptr;
         std::vector<Area> m_areas;
-        Binary::KDTreeData* m_kdTreeData;
-        Binary::KDNode* m_rootKDNode;
-        bool m_isKnt;
+        Binary::KDTreeData* m_kdTreeData = nullptr;
+        Binary::KDNode* m_rootKDNode = nullptr;
+        bool m_isKnt = false;
 
         NavGraph() {}
         NavGraph(auto s_NavGraphJson);
@@ -539,6 +543,11 @@ namespace NavPower {
         void readJson(auto s_NavGraphJson, bool s_IsKnt);
         void writeBinary(std::ostream& f);
 
+        // Recalculates everything derived from the areas' edge positions, adjacent areas, edge types and usage
+        // flags: the other area and edge flags, area centres and radii, the distances between adjacent areas, the
+        // bounding box, the k-d tree and the header sizes. Call it after building or changing the areas.
+        void finalize();
+
         void read(uintptr_t& p_data, bool& p_isKnt);
 
         // This parses the k-d tree and outputs it as a vector of bounding boxes
@@ -568,6 +577,9 @@ namespace NavPower {
         void writeJson(std::ofstream& f);
 
         void writeBinary(std::ostream& f);
+
+        // Sets the section's sizes from its nav graphs.
+        void updateSize();
     };
 
     class NavMesh {
@@ -589,6 +601,14 @@ namespace NavPower {
         void writeJson(std::ofstream& f);
 
         void writeBinary(std::ostream& f);
+
+        // Finalizes every nav graph (see NavGraph::finalize), then sets the sizes and checksum. Call it after building
+        // or changing the nav mesh and before writing it.
+        void finalize();
+
+    private:
+        // Sets the image size from the sections and the checksum from the data written after the header.
+        void updateSizeAndChecksum();
     };
 
     // This function was made by github.com/OrfeasZ aka NoFaTe

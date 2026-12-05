@@ -30,7 +30,7 @@ jobs:
           # Keep this exclusion list in sync with QUALITY_SOURCES in CMakeLists.txt.
           clang-format-19 --version
           find src/ include/ -type f \( -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \) |
-            grep -Ev 'vcpkg_cached_data|build|vcpkg|extern|simdjson|swfmill|stb_truetype|ConcurrentQueue|easywsclient|QuickDigest|ResourceLib_HM3|RecastDemo' |
+            grep -Ev 'vcpkg_cached_data|build|vcpkg|extern|simdjson|swfmill|stb_truetype|ConcurrentQueue|easywsclient|QuickDigest|ResourceLib_HM3' |
             xargs -r clang-format-19 -i -style=file
 
       - name: Commit Formatting Changes

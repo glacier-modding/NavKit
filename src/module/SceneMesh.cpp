@@ -43,14 +43,12 @@
 #include "../../include/NavWeakness/NavPower.h"
 
 SceneMesh::SceneMesh() :
-    loadGlbName("Load GLB"), saveGlbName("Save GLB"), lastGlbFileName("Load GLB"), lastSaveGlbFileName("Save GLB"),
-    glbLoaded(false), showGlb(true), loadGlb(false), startedSceneMeshGeneration(false),
-    blenderSceneMeshBuildStarted(false), blenderSceneMeshGenerationDone(false), blendFileOnlyBuild(false),
-    blendFileAndGlbBuild(false), filterToIncludeBox(true), onlyCollidable(true), errorBuilding(false),
-    skipExtractingAlocsOrPrims(false), errorExtracting(false), extractingResources(false),
-    doneExtractingAlocsOrPrims(false), doGlbHitTest(false), meshTypeForBuild(ALOC), sceneMeshBuildType(COPY),
-    primLods{true, true, true, true, true, true, true, true}, blendFileBuilt(false), extractTextures(false),
-    applyTextures(false) {}
+    showGlb(true), loadGlb(false), startedSceneMeshGeneration(false), blenderSceneMeshBuildStarted(false),
+    blenderSceneMeshGenerationDone(false), blendFileOnlyBuild(false), blendFileAndGlbBuild(false),
+    filterToIncludeBox(true), onlyCollidable(true), errorBuilding(false), skipExtractingAlocsOrPrims(false),
+    errorExtracting(false), extractingResources(false), doneExtractingAlocsOrPrims(false), doGlbHitTest(false),
+    meshTypeForBuild(ALOC), sceneMeshBuildType(COPY), primLods{true, true, true, true, true, true, true, true},
+    blendFileBuilt(false), extractTextures(false), applyTextures(false) {}
 
 wxDialog* SceneMesh::hSceneMeshDialog = nullptr;
 
@@ -316,7 +314,7 @@ void SceneMesh::buildGlbFromNavp(const bool alsoLoadIntoUi, const bool includePl
     Logger::log(NK_INFO, "Done building GLB from loaded Navp.");
     if (alsoLoadIntoUi) {
         generatedGlbName = "outputNavp.glb";
-        glbLoaded = false;
+        state.loaded = false;
         blenderSceneMeshGenerationDone = true;
         loadGlb = true;
         Menu::updateMenuState();
@@ -327,7 +325,7 @@ void SceneMesh::buildSceneMeshFromScene() {
     const auto start = std::chrono::high_resolution_clock::now();
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const Scene& scene = Scene::getInstance();
-    glbLoaded = false;
+    state.loaded = false;
     Menu::updateMenuState();
     startedSceneMeshGeneration = true;
     std::string buildOutputFileType = blendFileAndGlbBuild ? "both" : blendFileOnlyBuild ? "blend" : "glb";
@@ -337,7 +335,7 @@ void SceneMesh::buildSceneMeshFromScene() {
     command += "\" -b --factory-startup -P \"";
     command += FileUtil::getApplicationResourcePath("Glacier2Glb.py").string();
     command += "\" -- \""; //--debug-all
-    command += scene.lastLoadSceneFile;
+    command += scene.loadedSceneFile;
     command += "\" \"";
     command += (std::filesystem::u8path(navKitSettings.outputFolder) / ("output." + buildOutputFileType)).string();
     command += "\"";
@@ -404,7 +402,7 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
         return;
     }
     Scene& scene = Scene::getInstance();
-    const std::string& fileNameString = scene.lastLoadSceneFile;
+    const std::string& fileNameString = scene.loadedSceneFile;
     const std::filesystem::path hitmanPath = std::filesystem::u8path(navKitSettings.hitmanFolder);
     const std::string runtimeFolder = (hitmanPath / "Runtime").string();
     const std::string retailFolder = (hitmanPath / "Retail").string();
@@ -505,7 +503,7 @@ void SceneMesh::finalizeExtractResources() {
     if (doneExtractingAlocsOrPrims) {
         doneExtractingAlocsOrPrims = false;
         const Scene& scene = Scene::getInstance();
-        const std::string& fileNameString = scene.lastLoadSceneFile;
+        const std::string& fileNameString = scene.loadedSceneFile;
         extractingResources = false;
         buildSceneMeshFromScene();
         Logger::log(NK_INFO, ("Done loading nav.json file: '" + fileNameString + "'.").c_str());
@@ -525,7 +523,7 @@ void SceneMesh::finalizeSceneMeshBuild() {
         startedSceneMeshGeneration = false;
         glbToLoad = (std::filesystem::u8path(navKitSettings.outputFolder) / generatedGlbName).string();
         loadGlb = !blendFileOnlyBuild;
-        lastGlbFileName = (std::filesystem::u8path(navKitSettings.outputFolder) / generatedGlbName).string();
+        loadedGlbFile = (std::filesystem::u8path(navKitSettings.outputFolder) / generatedGlbName).string();
         if (loadGlb) {
             source = FileSource::generated();
         }
@@ -539,7 +537,7 @@ void SceneMesh::finalizeSceneMeshBuild() {
         startedSceneMeshGeneration = false;
         blenderSceneMeshBuildStarted = false;
         blenderSceneMeshGenerationDone = false;
-        glbLoaded = false;
+        state.loaded = false;
         sceneExtract.alsoBuildAll = false;
         sceneExtract.alsoBuildGlb = false;
         blendFileOnlyBuild = false;
@@ -568,13 +566,11 @@ bool SceneMesh::copyFile(const std::string& from, const std::string& to, const s
     }
 }
 
-void SceneMesh::saveGlbMesh(char* glbToCopy, char* newFileName) {
+void SceneMesh::saveGlbMesh(const std::string& sourcePath, const std::string& destinationPath) {
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::string msg = "Saving GLB to file at ";
     msg += std::ctime(&start_time);
     Logger::log(NK_INFO, msg.data());
-    const std::string sourcePath = glbToCopy;
-    const std::string destinationPath = newFileName;
     backgroundWorker.emplace([this, sourcePath, destinationPath] {
         if (copyFile(sourcePath, destinationPath, "GLB")) {
             Project::fileSaved([this, destinationPath] { source = FileSource::disk(destinationPath); });
@@ -616,23 +612,6 @@ void SceneMesh::loadGlbMesh() {
     if (recastFuture.get()) {
         if (glbLoadDone.empty()) {
             glbLoadDone.push_back(true);
-            // Disabling for now. Maybe would be good to add a button to resize the scene bbox to the GLB.
-            // But it's pretty rare for there to not be an include box in the scene, so don't want to override
-            // a bbox that has been manually set.
-            // if (scene.includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
-            // Scene &scene = Scene::getInstance();
-            // const float pos[3] = {
-            //     scene.bBoxPos[0],
-            //     scene.bBoxPos[1],
-            //     scene.bBoxPos[2]
-            // };
-            // const float size[3] = {
-            //     scene.bBoxScale[0],
-            //     scene.bBoxScale[1],
-            //     scene.bBoxScale[2]
-            // };
-            //     scene.setBBox(pos, size);
-            // }
             const auto end = std::chrono::high_resolution_clock::now();
             const auto duration = std::chrono::duration_cast<std::chrono::seconds>(end - start);
             msg = "Finished loading GLB in ";
@@ -675,10 +654,6 @@ void SceneMesh::renderGlb() const {
     model.draw(renderer.shader, renderer.projection * renderer.view);
 }
 
-void SceneMesh::renderGlbUsingRecast() {
-    RecastAdapter::getInstance().drawInputGeom();
-}
-
 char* SceneMesh::openLoadGlbFileDialog() {
     nfdu8filteritem_t filters[1] = {{"GLB files", "glb"}};
     return FileUtil::openNfdLoadDialog(filters, 1);
@@ -694,19 +669,6 @@ char* SceneMesh::openSaveBlendFileDialog() {
     return FileUtil::openNfdSaveDialog(filters, 1, "output.blend");
 }
 
-void SceneMesh::setLastLoadFileName(const char* fileName) {
-    if (std::filesystem::exists(fileName) && !std::filesystem::is_directory(fileName)) {
-        loadGlbName = fileName;
-        lastGlbFileName = loadGlbName;
-        loadGlbName = loadGlbName.substr(loadGlbName.find_last_of("/\\") + 1);
-    }
-}
-
-void SceneMesh::setLastSaveFileName(const char* fileName) {
-    lastSaveGlbFileName = fileName;
-    loadGlbName = loadGlbName.substr(loadGlbName.find_last_of("/\\") + 1);
-}
-
 void SceneMesh::handleOpenGlbClicked() {
     if (const char* fileName = openLoadGlbFileDialog()) {
         loadGlbFromFile(fileName, FileSource::disk(fileName));
@@ -714,9 +676,9 @@ void SceneMesh::handleOpenGlbClicked() {
 }
 
 void SceneMesh::loadGlbFromFile(const std::string& fileName, const FileSource& fileSource) {
-    setLastLoadFileName(fileName.c_str());
+    loadedGlbFile = fileName;
     source = fileSource;
-    glbLoaded = false;
+    state.loaded = false;
     glbToLoad = fileName;
     loadGlb = true;
     Menu::updateMenuState();
@@ -732,10 +694,7 @@ void SceneMesh::handleSaveGlbClicked() {
         if (outputPath.extension() != ".glb") {
             outputPath.replace_extension(".glb");
         }
-        loadGlbName = outputPath.string();
-        setLastSaveFileName(loadGlbName.c_str());
-        saveGlbMesh(lastGlbFileName.data(), lastSaveGlbFileName.data());
-        saveGlbName = loadGlbName;
+        saveGlbMesh(loadedGlbFile, outputPath.string());
     }
 }
 
@@ -756,15 +715,15 @@ bool SceneMesh::canLoad() const {
 bool SceneMesh::canBuildGlbFromNavp() {
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const Navp& navp = Navp::getInstance();
-    return navKitSettings.outputSet && navp.navpLoaded;
+    return navKitSettings.hasOutputFolder() && navp.state.loaded;
 }
 
 bool SceneMesh::canBuildGlbFromScene() const {
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const Scene& scene = Scene::getInstance();
-    return navKitSettings.hitmanSet && navKitSettings.outputSet && !extractingResources && navKitSettings.blenderSet &&
-        scene.sceneLoaded && !blenderSceneMeshBuildStarted && !blenderSceneMeshGenerationDone &&
-        Rpkg::extractionDataInitComplete;
+    return navKitSettings.hasHitmanFolder() && navKitSettings.hasOutputFolder() && !extractingResources &&
+        navKitSettings.hasBlenderPath() && scene.state.loaded && !blenderSceneMeshBuildStarted &&
+        !blenderSceneMeshGenerationDone && Rpkg::extractionDataInitComplete;
 }
 
 bool SceneMesh::canSaveBlend() const {
@@ -801,7 +760,7 @@ void SceneMesh::handleBuildGlbFromNavpClicked() {
 
 void SceneMesh::finalizeLoad() {
     if (loadGlb) {
-        lastGlbFileName = glbToLoad;
+        loadedGlbFile = glbToLoad;
         RecastAdapter& recastAdapter = RecastAdapter::getInstance();
         recastAdapter.selectedObject = "";
         recastAdapter.markerPositionSet = false;
@@ -830,7 +789,7 @@ void SceneMesh::finalizeLoad() {
             recastAdapter.handleMeshChanged();
             Navp::updateExclusionBoxConvexVolumes();
         }
-        glbLoaded = true;
+        state.loaded = true;
         glbLoadDone.clear();
         glbToLoad.clear();
         Menu::updateMenuState();
@@ -905,13 +864,10 @@ void SceneMesh::resetDefaults() {
 }
 
 void SceneMesh::clear() {
-    loadGlbName = "Load GLB";
-    saveGlbName = "Save GLB";
-    lastGlbFileName = "Load GLB";
-    lastSaveGlbFileName = "Save GLB";
+    loadedGlbFile.clear();
     generatedGlbName.clear();
     source = {};
-    glbLoaded = false;
+    state.loaded = false;
     glbLoadFailed = false;
     loadGlb = false;
     files.clear();

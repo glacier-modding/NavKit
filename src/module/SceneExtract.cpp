@@ -38,14 +38,14 @@ bool SceneExtract::canExtractFromGame() const {
 bool SceneExtract::canExtractFromGameAndBuildGlb() const {
     const SceneMesh& obj = SceneMesh::getInstance();
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-    return canExtractFromGame() && navKitSettings.blenderSet && !obj.blenderSceneMeshBuildStarted &&
+    return canExtractFromGame() && navKitSettings.hasBlenderPath() && !obj.blenderSceneMeshBuildStarted &&
         !obj.blenderSceneMeshGenerationDone;
 }
 
 bool SceneExtract::canExtractFromGameAndBuildAll() const {
     const SceneMesh& obj = SceneMesh::getInstance();
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-    return canExtractFromGame() && navKitSettings.blenderSet && !obj.blenderSceneMeshBuildStarted &&
+    return canExtractFromGame() && navKitSettings.hasBlenderPath() && !obj.blenderSceneMeshBuildStarted &&
         !obj.blenderSceneMeshGenerationDone;
 }
 
@@ -53,7 +53,7 @@ void SceneExtract::handleExtractFromGameAndBuildGlbClicked() {
     Gui& gui = Gui::getInstance();
     gui.showLog = true;
     alsoBuildGlb = true;
-    SceneMesh::getInstance().glbLoaded = false;
+    SceneMesh::getInstance().state.loaded = false;
     extractScene();
 }
 
@@ -61,7 +61,7 @@ void SceneExtract::handleExtractFromGameAndBuildAllClicked() {
     Gui& gui = Gui::getInstance();
     gui.showLog = true;
     alsoBuildAll = true;
-    SceneMesh::getInstance().glbLoaded = false;
+    SceneMesh::getInstance().state.loaded = false;
     extractScene();
 }
 
@@ -118,9 +118,9 @@ void SceneExtract::finalizeExtractScene() {
             [sceneFile, this] {
                 Scene& sceneScoped = Scene::getInstance();
                 SceneMesh& obj = SceneMesh::getInstance();
-                sceneScoped.sceneLoaded = true;
+                sceneScoped.state.loaded = true;
                 const std::string& fileNameString = sceneFile;
-                sceneScoped.lastLoadSceneFile = sceneFile;
+                sceneScoped.loadedSceneFile = sceneFile;
                 try {
                     const ScatterData::Conversion conversion = sceneScoped.convertGameScatters(sceneFile);
                     for (const std::string& name : conversion.converted) {
@@ -154,12 +154,4 @@ void SceneExtract::finalizeExtractScene() {
                 Menu::updateMenuState();
             });
     }
-}
-
-char* SceneExtract::openHitmanFolderDialog(char* lastHitmanFolder) {
-    return FileUtil::openNfdFolderDialog(lastHitmanFolder);
-}
-
-char* SceneExtract::openOutputFolderDialog(char* lastOutputFolder) {
-    return FileUtil::openNfdFolderDialog(lastOutputFolder);
 }

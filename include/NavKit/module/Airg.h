@@ -10,6 +10,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 #include "../model/FileSource.h"
+#include "../model/ResourceState.h"
 #include "../model/ReasoningGrid.h"
 
 struct Vec3;
@@ -40,17 +41,10 @@ public:
         return instance;
     }
 
-    std::string airgName;
-    std::string lastLoadAirgFile;
-    std::string saveAirgName;
-    std::string lastSaveAirgFile;
-    bool airgLoaded;
-    bool airgLoading;
-    bool airgBuilding;
+    ResourceState state;
     FileSource source;
     bool connectWaypointModeEnabled;
     bool disconnectWaypointModeEnabled;
-    std::vector<bool> airgSaveState;
     bool showAirg;
     bool showAirgIndices;
     bool showRecastDebugInfo;
@@ -63,8 +57,6 @@ public:
     static void resetDefaults();
 
     void clear();
-
-    void finalizeSave();
 
     static int visibilityDataSize(const ReasoningGrid* reasoningGrid, int waypointIndex);
 
@@ -86,10 +78,6 @@ public:
     void connectWaypoints(int startWaypointIndex, int endWaypointIndex);
 
     void disconnectWaypoints(int startWaypointIndex, int endWaypointIndex);
-
-    void setLastLoadFileName(const char* fileName);
-
-    void setLastSaveFileName(const char* fileName);
 
     void handleOpenAirgClicked();
 

@@ -33,9 +33,7 @@
 #include "../include/NavKit/util/GridGenerator.h"
 #include "../include/NavKit/util/Math.h"
 #include "../include/NavKit/util/Pathfinding.h"
-#include "../include/RecastDemo/UnpartitionedAreaRegions.h"
-#include "../include/RecastDemo/InputGeom.h"
-#include "../include/RecastDemo/MeshLoaderGlb.h"
+#include "../include/NavKit/model/InputGeometry.h"
 #include <Recast.h>
 #include "../include/ResourceLib_HM3/Generated/HM3/ZHMGen.h"
 #include <DetourNavMesh.h>
@@ -1043,13 +1041,13 @@ namespace {
 
     void testPlannerExcludedAreaUsage() {
         Navp& navp = Navp::getInstance();
-        navp.loadNavMesh("tests/resources/triangles.navp", false, false, false);
+        navp.loadNavMesh("tests/resources/triangles.navp", false);
         check(Navp::getTotalAreaCount(navp.navMesh) > 0, "test NAVP should have areas");
         for (int i = 0; i < Navp::getTotalAreaCount(navp.navMesh); ++i) {
             Navp::getAreaByIndex(navp.navMesh, i).m_area->m_usageFlags =
                 NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED;
         }
-        navp.setStairsFlags();
+        Navp::setStairsFlags(*navp.navMesh);
         for (int i = 0; i < Navp::getTotalAreaCount(navp.navMesh); ++i) {
             check(Navp::getAreaByIndex(navp.navMesh, i).m_area->m_usageFlags ==
                     NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED,
@@ -1078,7 +1076,7 @@ namespace {
                 "planner-excluded usage should survive a .navp.json round trip");
         }
         std::filesystem::remove(path);
-        navp.navpLoaded = false;
+        navp.state.loaded = false;
     }
 
     void testUnpartitionedAreaRegionAssignment() {
@@ -1100,7 +1098,7 @@ namespace {
         compact->spans[compact->cells[4].index].reg = 3;
         compact->maxRegions = 5;
 
-        assignRegionsToUnpartitionedArea(*compact, bridgeArea);
+        RecastNavKitTileMesh::assignRegionsToUnpartitionedArea(*compact, bridgeArea);
         const auto region = [&](const int x) { return compact->spans[compact->cells[x].index].reg; };
         check(region(0) == 6 && region(1) == 6, "a connected patch should share one new region");
         check(region(3) == 7, "a separate patch should get its own new region");
@@ -1563,7 +1561,7 @@ namespace {
         const std::vector<unsigned char> reloaded = Gfxf::loadGfxFromFile(savedPath.string());
         std::filesystem::remove(savedPath);
         gfxf.setGfxData({});
-        check(!gfxf.saving, "Save Gfxf should clear the saving flag when it finishes");
+        check(!gfxf.state.saving, "Save Gfxf should clear the saving flag when it finishes");
         check(reloaded == readGfxfTestBytes("src/resource/map_template.gfx"),
             "Save Gfxf should write the stored GFX into the GFXF");
     }
@@ -1579,7 +1577,7 @@ namespace {
         const std::vector<unsigned char> saved = readGfxfTestBytes(savedPath);
         const std::vector<unsigned char> reloaded = Gfxf::loadGfxFromFile(savedPath.string());
         std::filesystem::remove(savedPath);
-        check(!gfxf.saving, "Save Gfx should clear the saving flag when it finishes");
+        check(!gfxf.state.saving, "Save Gfx should clear the saving flag when it finishes");
         check(saved == gfx, "Save Gfx should write the raw GFX, without a Gfxf container");
         check(reloaded == gfx, "a saved GFX should load back unchanged");
 
@@ -2140,7 +2138,7 @@ namespace {
         const float minimum[3] = {-2.0f, -1.0f, -4.0f};
         const float maximum[3] = {12.0f, 3.0f, 2.0f};
         adapter.setMeshBBox(minimum, maximum);
-        check(adapter.sample->m_maxTiles > 0 && adapter.sample->m_maxPolysPerTile > 0,
+        check(adapter.tileMesh->maxTiles > 0 && adapter.tileMesh->maxPolysPerTile > 0,
             "tile settings should remain valid after setting a mesh bound");
     }
 
@@ -2184,7 +2182,7 @@ namespace {
         auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
         const auto savedRanges = ranges;
         {
-            rcMeshLoaderGlb loader;
+            GlbMesh loader;
             check(loader.load(glbPath.string()), "a GLB of nodes sharing a mesh should load");
             // The meshes have no material, which once made the loader join them into one object.
             check(loader.getTriCount() == 2, "each node should get its own copy of the shared mesh");
@@ -2212,12 +2210,12 @@ namespace {
         auto& scene = Scene::getInstance();
         auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
         const auto savedRanges = ranges;
-        const bool loaded = scene.sceneLoaded;
+        const bool loaded = scene.state.loaded;
         const auto selected = adapter.selectedObject;
         const bool markerSet = adapter.markerPositionSet;
         const std::array<float, 3> marker = {
             adapter.markerPosition[0], adapter.markerPosition[1], adapter.markerPosition[2]};
-        scene.sceneLoaded = true;
+        scene.state.loaded = true;
         SceneMeshHitTestResult hit;
         hit.hitIndex = 0;
         hit.hitTime = 0.5f;
@@ -2237,7 +2235,7 @@ namespace {
         adapter.setMarker(hit);
         checkNear(adapter.markerPosition[0], 1);
         ranges = savedRanges;
-        scene.sceneLoaded = loaded;
+        scene.state.loaded = loaded;
         adapter.selectedObject = selected;
         adapter.markerPositionSet = markerSet;
         std::copy(marker.begin(), marker.end(), adapter.markerPosition);
@@ -2245,10 +2243,11 @@ namespace {
 
     void testNavpBinaryLoading() {
         Navp& navp = Navp::getInstance();
-        navp.loadNavMesh("tests/resources/triangles.navp", false, false, false);
-        check(navp.navpLoaded, "valid test NAVP should mark the module loaded");
+        navp.loadNavMesh("tests/resources/triangles.navp", false);
+        check(navp.state.loaded, "valid test NAVP should mark the module loaded");
         check(Navp::getTotalAreaCount(navp.navMesh) > 0, "binary NAVP should expose test areas");
-        check(!navp.canSave() || (!navp.loading && !navp.building), "Navp load should finish its loading state");
+        check(!navp.canSave() || (!navp.state.loading && !navp.state.building),
+            "Navp load should finish its loading state");
 
         NavKitSettings& settings = NavKitSettings::getInstance();
         const std::string originalOutputFolder = settings.outputFolder;
@@ -2264,7 +2263,7 @@ namespace {
         check(adapter.getTriCount() > 0, "Navp GLB export should contain triangles");
         std::filesystem::remove_all(outputDirectory);
         settings.outputFolder = originalOutputFolder;
-        navp.navpLoaded = false;
+        navp.state.loaded = false;
     }
 
     /// Two unit squares side by side, in NMSH's layout: polygon 0 is flat, polygon 1 is steps, and they share the edge
@@ -2452,57 +2451,56 @@ namespace {
         sceneMesh.blendFileBuilt = false;
         check(!sceneMesh.canSaveBlend(), "unbuilt Blender scene should not be saveable");
 
-        airg.airgLoaded = false;
-        airg.airgLoading = false;
-        airg.airgSaveState.clear();
-        navp.navpLoaded = false;
+        airg.state.loaded = false;
+        airg.state.loading = false;
+        airg.state.saving = false;
+        navp.state.loaded = false;
         check(airg.canLoad(), "Airg load should be available when idle");
         check(!airg.canSave(), "Airg save should be unavailable without loaded data");
         check(!airg.canBuildAirg(), "Airg build should require a loaded Navp");
-        navp.navpLoaded = true;
-        sceneMesh.glbLoaded = false;
+        navp.state.loaded = true;
+        sceneMesh.state.loaded = false;
         check(!airg.canBuildAirg(), "Airg build should require loaded collision geometry");
-        sceneMesh.glbLoaded = true;
+        sceneMesh.state.loaded = true;
         check(airg.canBuildAirg(), "Airg build should be enabled with Navp and collision geometry");
-        airg.airgBuilding = true;
+        airg.state.building = true;
         check(!airg.canBuildAirg(), "Airg build should be disabled while already building");
-        airg.airgBuilding = false;
-        airg.airgLoaded = true;
+        airg.state.building = false;
+        airg.state.loaded = true;
         check(airg.canSave(), "loaded Airg should be saveable");
-        airg.airgLoading = true;
+        airg.state.loading = true;
         check(!airg.canLoad(), "Airg load should be disabled while loading");
-        airg.airgLoading = false;
-        airg.airgSaveState.push_back(true);
+        airg.state.loading = false;
+        airg.state.saving = true;
         check(!airg.canLoad() && !airg.canSave() && !airg.canBuildAirg(),
             "Airg save transaction should lock load, save, and build actions");
-        airg.airgSaveState.clear();
+        airg.state.saving = false;
 
-        navp.navpLoaded = true;
-        navp.loading = false;
-        navp.building = false;
-        navp.navpBuildDone.store(false);
+        navp.state.loaded = true;
+        navp.state.loading = false;
+        navp.state.building = false;
         check(navp.canSave(), "loaded idle Navp should be saveable");
-        navp.loading = true;
+        navp.state.loading = true;
         check(!navp.canSave(), "Navp should not be saveable while loading");
-        navp.loading = false;
-        navp.building = true;
+        navp.state.loading = false;
+        navp.state.building = true;
         check(!navp.canSave(), "Navp should not be saveable while building");
-        navp.building = false;
-        navp.navpLoaded = false;
+        navp.state.building = false;
+        navp.state.loaded = false;
 
-        const bool oldHitmanSet = settings.hitmanSet;
-        const bool oldOutputSet = settings.outputSet;
-        const bool oldBlenderSet = settings.blenderSet;
+        const std::string oldHitmanFolder = settings.hitmanFolder;
+        const std::string oldOutputFolder = settings.outputFolder;
+        const std::string oldBlenderPath = settings.blenderPath;
         const bool oldExtracting = sceneMesh.extractingResources;
-        const bool oldSceneLoaded = scene.sceneLoaded;
+        const bool oldSceneLoaded = scene.state.loaded;
         const bool oldBuildStarted = sceneMesh.blenderSceneMeshBuildStarted;
         const bool oldBuildDone = sceneMesh.blenderSceneMeshGenerationDone;
         const bool oldExtractionReady = Rpkg::extractionDataInitComplete;
-        settings.hitmanSet = true;
-        settings.outputSet = true;
-        settings.blenderSet = true;
+        settings.hitmanFolder = "hitman";
+        settings.outputFolder = "output";
+        settings.blenderPath = "blender";
         sceneMesh.extractingResources = false;
-        scene.sceneLoaded = true;
+        scene.state.loaded = true;
         sceneMesh.blenderSceneMeshBuildStarted = false;
         sceneMesh.blenderSceneMeshGenerationDone = false;
         Rpkg::extractionDataInitComplete = true;
@@ -2513,11 +2511,11 @@ namespace {
         sceneMesh.blenderSceneMeshBuildStarted = true;
         check(!sceneMesh.canBuildGlbFromScene(), "scene mesh build should not start twice");
 
-        settings.hitmanSet = oldHitmanSet;
-        settings.outputSet = oldOutputSet;
-        settings.blenderSet = oldBlenderSet;
+        settings.hitmanFolder = oldHitmanFolder;
+        settings.outputFolder = oldOutputFolder;
+        settings.blenderPath = oldBlenderPath;
         sceneMesh.extractingResources = oldExtracting;
-        scene.sceneLoaded = oldSceneLoaded;
+        scene.state.loaded = oldSceneLoaded;
         sceneMesh.blenderSceneMeshBuildStarted = oldBuildStarted;
         sceneMesh.blenderSceneMeshGenerationDone = oldBuildDone;
         Rpkg::extractionDataInitComplete = oldExtractionReady;
@@ -2530,8 +2528,8 @@ namespace {
         Airg& airg = Airg::getInstance();
 
         // 1. Test Scene::clear and Menu New Scene
-        scene.sceneLoaded = true;
-        scene.lastLoadSceneFile = "test.nav.json";
+        scene.state.loaded = true;
+        scene.loadedSceneFile = "test.nav.json";
         scene.version = 3;
         scene.gates.push_back({});
         scene.rooms.push_back({});
@@ -2541,8 +2539,8 @@ namespace {
         navp.selectedPfSeedPointIndex = 0;
 
         Menu::handleMenuClicked(IDM_FILE_NEW_SCENE);
-        check(!scene.sceneLoaded, "New Scene should set sceneLoaded to false");
-        check(scene.lastLoadSceneFile.empty(), "New Scene should clear lastLoadSceneFile");
+        check(!scene.state.loaded, "New Scene should set sceneLoaded to false");
+        check(scene.loadedSceneFile.empty(), "New Scene should clear loadedSceneFile");
         check(scene.gates.empty(), "New Scene should clear gates");
         check(scene.rooms.empty(), "New Scene should clear rooms");
         check(scene.exclusionBoxes.empty(), "New Scene should clear exclusionBoxes");
@@ -2551,14 +2549,14 @@ namespace {
         check(navp.selectedPfSeedPointIndex == -1, "New Scene should reset selectedPfSeedPointIndex");
 
         // 2. Test SceneMesh::clear and Menu New Scene Mesh
-        sceneMesh.glbLoaded = true;
-        sceneMesh.lastGlbFileName = "test.glb";
+        sceneMesh.state.loaded = true;
+        sceneMesh.loadedGlbFile = "test.glb";
         sceneMesh.blendFileBuilt = true;
         RecastAdapter::getInstance().selectedObject = "SomeObject";
         RecastAdapter::getInstance().markerPositionSet = true;
 
         Menu::handleMenuClicked(IDM_FILE_NEW_SCENE_MESH);
-        check(!sceneMesh.glbLoaded, "New Scene Mesh should set glbLoaded to false");
+        check(!sceneMesh.state.loaded, "New Scene Mesh should clear the loaded GLB");
         check(!sceneMesh.blendFileBuilt, "New Scene Mesh should set blendFileBuilt to false");
         check(sceneMesh.model.meshes.empty(), "New Scene Mesh should clear model meshes");
         check(RecastAdapter::getInstance().selectedObject.empty(),
@@ -2566,34 +2564,34 @@ namespace {
         check(!RecastAdapter::getInstance().markerPositionSet, "New Scene Mesh should clear markerPositionSet");
 
         // 3. Test Navp::clear and Menu New Navp
-        navp.navpLoaded = true;
+        navp.state.loaded = true;
         navp.selectedNavpAreaIndex = 5;
         navp.loadedNavpText = "test.navp";
         navp.kdTreeNodes.push_back({});
 
         Menu::handleMenuClicked(IDM_FILE_NEW_NAVP);
-        check(!navp.navpLoaded, "New Navp should set navpLoaded to false");
+        check(!navp.state.loaded, "New Navp should clear the loaded state");
         check(navp.selectedNavpAreaIndex == -1, "New Navp should reset selectedNavpAreaIndex");
         check(navp.loadedNavpText.empty(), "New Navp should clear loadedNavpText");
         check(navp.kdTreeNodes.empty(), "New Navp should clear kdTreeNodes");
 
         // 4. Test Airg::clear and Menu New Airg
-        airg.airgLoaded = true;
+        airg.state.loaded = true;
         airg.selectedWaypointIndex = 3;
-        airg.lastLoadAirgFile = "test.airg";
+        airg.loadedAirgText = "test.airg";
         airg.reasoningGrid->m_WaypointList.push_back({});
 
         Menu::handleMenuClicked(IDM_FILE_NEW_AIRG);
-        check(!airg.airgLoaded, "New Airg should set airgLoaded to false");
+        check(!airg.state.loaded, "New Airg should clear the loaded state");
         check(airg.selectedWaypointIndex == -1, "New Airg should reset selectedWaypointIndex");
         check(airg.reasoningGrid->m_WaypointList.empty(), "New Airg should reset reasoningGrid");
 
         // 5. Test New Project clears everything
-        scene.sceneLoaded = true;
-        sceneMesh.glbLoaded = true;
-        navp.navpLoaded = true;
-        airg.airgLoaded = true;
-        Gfxf::getInstance().gfxfLoaded = true;
+        scene.state.loaded = true;
+        sceneMesh.state.loaded = true;
+        navp.state.loaded = true;
+        airg.state.loaded = true;
+        Gfxf::getInstance().state.loaded = true;
         Gfxf::getInstance().loadedFile = "test.gfx";
         Gfxf::getInstance().layerNames = {"Level 00", "Level 01"};
         Gfxf::getInstance().selectedLayerIndex = 1;
@@ -2602,24 +2600,24 @@ namespace {
         airg.selectedWaypointIndex = 1;
 
         Menu::handleMenuClicked(IDM_FILE_NEW_PROJECT);
-        check(!scene.sceneLoaded, "New Project should clear Scene");
-        check(!sceneMesh.glbLoaded, "New Project should clear SceneMesh");
-        check(!navp.navpLoaded, "New Project should clear Navp");
-        check(!airg.airgLoaded, "New Project should clear Airg");
+        check(!scene.state.loaded, "New Project should clear Scene");
+        check(!sceneMesh.state.loaded, "New Project should clear SceneMesh");
+        check(!navp.state.loaded, "New Project should clear Navp");
+        check(!airg.state.loaded, "New Project should clear Airg");
         check(scene.gates.empty(), "New Project should clear scene gates");
         check(navp.selectedNavpAreaIndex == -1, "New Project should reset navp selection");
         check(airg.selectedWaypointIndex == -1, "New Project should reset airg selection");
-        check(!Gfxf::getInstance().gfxfLoaded, "New Project should clear GFXF");
+        check(!Gfxf::getInstance().state.loaded, "New Project should clear GFXF");
         check(Gfxf::getInstance().loadedFile.empty(), "New Project should clear the loaded GFXF path");
         check(Gfxf::getInstance().layerNames.empty(), "New Project should clear the loaded map layers");
         check(Gfxf::getInstance().selectedLayerIndex == 0, "New Project should reset the selected map layer");
 
-        Gfxf::getInstance().gfxfLoaded = true;
+        Gfxf::getInstance().state.loaded = true;
         Gfxf::getInstance().loadedFile = "test.gfx";
         Gfxf::getInstance().layerNames = {"Level 00", "Level 01"};
         Gfxf::getInstance().selectedLayerIndex = 1;
         Menu::handleMenuClicked(IDM_FILE_NEW_GFXF);
-        check(!Gfxf::getInstance().gfxfLoaded, "New GFXF should clear the loaded GFXF");
+        check(!Gfxf::getInstance().state.loaded, "New GFXF should clear the loaded GFXF");
         check(Gfxf::getInstance().loadedFile.empty(), "New GFXF should clear the loaded GFXF path");
         check(Gfxf::getInstance().layerNames.empty(), "New GFXF should clear the loaded map layers");
         check(Gfxf::getInstance().selectedLayerIndex == 0, "New GFXF should reset the selected map layer");
@@ -2830,9 +2828,9 @@ namespace {
 
     void testSceneClearResetsLoading() {
         Scene& scene = Scene::getInstance();
-        scene.loading = true;
+        scene.state.loading = true;
         scene.clear();
-        check(!scene.loading, "Clearing the scene resets its loading flag");
+        check(!scene.state.loading, "Clearing the scene resets its loading flag");
     }
 
     void testRpkgDisplayNames() {
@@ -2850,11 +2848,11 @@ namespace {
         Navp& navp = Navp::getInstance();
         Airg& airg = Airg::getInstance();
         SceneMesh& sceneMesh = SceneMesh::getInstance();
-        scene.sceneLoaded = true;
+        scene.state.loaded = true;
         scene.source = FileSource::disk("scene.nav.json");
-        navp.navpLoaded = true;
+        navp.state.loaded = true;
         navp.source = FileSource::rpkg("00ABCDEF01234567");
-        airg.airgLoaded = true;
+        airg.state.loaded = true;
         sceneMesh.source = FileSource::disk("not-loaded.glb");
 
         const ProjectFile project = Project::captureCurrentProject();
@@ -2894,8 +2892,8 @@ namespace {
         check(project.isBusy(), "The missing navp is queued for loading");
         project.update();
         check(!project.isBusy(), "A missing file is skipped");
-        check(!Navp::getInstance().navpLoaded, "Nothing is loaded for a missing file");
-        check(!Scene::getInstance().sceneLoaded, "Nothing is loaded for a generated file");
+        check(!Navp::getInstance().state.loaded, "Nothing is loaded for a missing file");
+        check(!Scene::getInstance().state.loaded, "Nothing is loaded for a generated file");
 
         project.newProject();
         std::filesystem::remove_all(directory);
@@ -2906,7 +2904,7 @@ namespace {
         Project& project = Project::getInstance();
         project.newProject();
         Navp& navp = Navp::getInstance();
-        navp.navpLoaded = true;
+        navp.state.loaded = true;
         navp.source = FileSource::generated();
         const std::string navpPath = (directory / "Saved.NAVP").string();
 

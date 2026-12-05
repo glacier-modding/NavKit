@@ -50,7 +50,7 @@ public:
     bool movedDuringRotate;
     float keybSpeed = 22.0f;
 
-    unsigned char mouseButtonMask;
+    bool leftMouseDown;
 
     float moveFront;
     float moveBack;

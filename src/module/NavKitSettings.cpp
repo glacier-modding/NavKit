@@ -79,8 +79,7 @@ void NavKitSettings::setDialogInputs(wxDialog* dialog, const DialogSettings& tem
 }
 
 NavKitSettings::NavKitSettings() :
-    backgroundColor(0.30f), hitmanSet(false), outputSet(false), blenderSet(false), showDebugLogs(false), darkMode(true),
-    shouldOpenSettingsDialog(false) {}
+    backgroundColor(0.30f), showDebugLogs(false), darkMode(true), shouldOpenSettingsDialog(false) {}
 
 void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
     if (hSettingsDialog) {
@@ -145,20 +144,20 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
 
     dialog->Bind(wxEVT_BUTTON, [this, dialog, settings](wxCommandEvent& event) {
         if (event.GetId() == IDC_BUTTON_BROWSE_HITMAN) {
-            if (const char* folder = SceneExtract::openHitmanFolderDialog(hitmanFolder.data())) {
-                settings->hitmanFolder = folder;
+            if (auto folder = FileUtil::openNfdFolderDialog(settings->hitmanFolder)) {
+                settings->hitmanFolder = *folder;
             }
         } else if (event.GetId() == IDC_BUTTON_BROWSE_OUTPUT) {
-            if (const char* folder = SceneExtract::openOutputFolderDialog(outputFolder.data())) {
-                settings->outputFolder = folder;
+            if (auto folder = FileUtil::openNfdFolderDialog(settings->outputFolder)) {
+                settings->outputFolder = *folder;
             }
         } else if (event.GetId() == IDC_BUTTON_BROWSE_BLENDER) {
             if (const char* file = SceneMesh::openSetBlenderFileDialog()) {
                 settings->blenderPath = file;
             }
         } else if (event.GetId() == IDC_BUTTON_BROWSE_ABSOLUTION) {
-            if (const char* folder = FileUtil::openNfdFolderDialog(absolutionFolder.data())) {
-                settings->absolutionFolder = folder;
+            if (auto folder = FileUtil::openNfdFolderDialog(settings->absolutionFolder)) {
+                settings->absolutionFolder = *folder;
             }
         } else if (event.GetId() == IDC_BUTTON_RESET_DEFAULTS) {
             resetDefaults(*settings);
@@ -237,7 +236,6 @@ void NavKitSettings::loadSettings(const bool scanRpkgFiles) {
 
 void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool scanRpkgFiles) {
     if (std::filesystem::exists(folderName) && std::filesystem::is_directory(folderName)) {
-        hitmanSet = true;
         bool shouldReinitExtractionData = false;
         if (folderName != hitmanFolder) {
             shouldReinitExtractionData = true;
@@ -256,7 +254,6 @@ void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool s
 
 void NavKitSettings::setOutputFolder(const std::string& folderName) {
     if (std::filesystem::exists(folderName) && std::filesystem::is_directory(folderName)) {
-        outputSet = true;
         outputFolder = folderName;
         Logger::log(NK_INFO, ("Setting output folder to: " + outputFolder).c_str());
     } else {
@@ -267,7 +264,6 @@ void NavKitSettings::setOutputFolder(const std::string& folderName) {
 
 void NavKitSettings::setBlenderFile(const std::string& fileName) {
     if (std::filesystem::exists(fileName) && !std::filesystem::is_directory(fileName)) {
-        blenderSet = true;
         blenderPath = fileName;
         Logger::log(NK_INFO, ("Setting Blender exe path to: " + blenderPath).c_str());
     } else {

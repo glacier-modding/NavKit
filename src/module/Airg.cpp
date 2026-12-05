@@ -29,17 +29,16 @@
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/SceneExtract.h"
-#include "../../include/RecastDemo/imguiRenderGL.h"
+#include "../../include/NavKit/render/TextRenderer.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GridGenerator.h"
 
 #include <array>
 
 Airg::Airg() :
-    airgName("Load Airg"), lastLoadAirgFile(airgName), saveAirgName("Save Airg"), lastSaveAirgFile(saveAirgName),
-    airgLoaded(false), airgLoading(false), airgBuilding(false), connectWaypointModeEnabled(false), showAirg(true),
-    showAirgIndices(false), showRecastDebugInfo(false), cellColorSource(OFF), reasoningGrid(new ReasoningGrid()),
-    selectedWaypointIndex(-1), doAirgHitTest(false), buildingVisionAndDeadEndData(false) {}
+    connectWaypointModeEnabled(false), showAirg(true), showAirgIndices(false), showRecastDebugInfo(false),
+    cellColorSource(OFF), reasoningGrid(new ReasoningGrid()), selectedWaypointIndex(-1), doAirgHitTest(false),
+    buildingVisionAndDeadEndData(false) {}
 
 Airg::~Airg() = default;
 
@@ -164,64 +163,37 @@ void Airg::resetDefaults() {
 void Airg::clear() {
     delete reasoningGrid;
     reasoningGrid = new ReasoningGrid();
-    airgLoaded = false;
-    airgLoading = false;
-    airgBuilding = false;
+    state.reset();
     source = {};
     connectWaypointModeEnabled = false;
     disconnectWaypointModeEnabled = false;
     selectedWaypointIndex = -1;
     doAirgHitTest = false;
     buildingVisionAndDeadEndData = false;
-    airgSaveState.clear();
-    airgName = "Load Airg";
-    lastLoadAirgFile = airgName;
-    saveAirgName = "Save Airg";
-    lastSaveAirgFile = saveAirgName;
     loadedAirgText.clear();
     selectedRpkgAirg.clear();
     airgTriCount = 0;
     airgLineCount = 0;
     airgHitTestCount = 0;
     airgDirty = true;
-    RecastAdapter::getAirgInstance().cleanup();
     if (hAirgDialog) {
         UpdateDialogControls(hAirgDialog);
     }
 }
 
-void Airg::setLastLoadFileName(const char* fileName) {
-    if (std::filesystem::exists(fileName) && !std::filesystem::is_directory(fileName)) {
-        airgName = fileName;
-        lastLoadAirgFile = airgName;
-        airgLoaded = false;
-        Menu::updateMenuState();
-        airgName = airgName.substr(airgName.find_last_of("/\\") + 1);
-    }
-}
-
-void Airg::setLastSaveFileName(const char* fileName) {
-    saveAirgName = fileName;
-    lastSaveAirgFile = saveAirgName;
-    saveAirgName = saveAirgName.substr(saveAirgName.find_last_of("/\\") + 1);
-}
-
 bool Airg::loadAirgFromFile(const std::string& fileName) {
-    setLastLoadFileName(fileName.c_str());
-    std::string fileNameStr = fileName;
-    std::string extension = airgName.substr(airgName.length() - 4, airgName.length());
-    std::ranges::transform(extension, extension.begin(), ::toupper);
-
-    airgDirty = true;
-    if (extension != "AIRG") {
+    if (FileUtil::upperExtension(fileName) != "AIRG") {
         return false;
     }
+    airgDirty = true;
+    state.loaded = false;
     delete reasoningGrid;
     reasoningGrid = new ReasoningGrid();
-    Logger::log(NK_INFO, "Loading Airg file: '%s'...", fileNameStr.c_str());
-    airgLoading = true;
+    Logger::log(NK_INFO, "Loading Airg file: '%s'...", fileName.c_str());
+    state.loading = true;
     source = FileSource::disk(fileName);
-    backgroundWorker.emplace(&Airg::loadAirg, this, fileNameStr);
+    Menu::updateMenuState();
+    backgroundWorker.emplace(&Airg::loadAirg, this, fileName);
     return true;
 }
 
@@ -234,12 +206,8 @@ void Airg::handleOpenAirgClicked() {
 
 void Airg::handleSaveAirgClicked() {
     if (char* fileName = openSaveAirgFileDialog()) {
-        setLastSaveFileName(fileName);
         const auto fileNameString = std::string{fileName};
-        std::string msg = "Saving Airg file: '";
-        msg += fileName;
-        msg += "'...";
-        Logger::log(NK_INFO, msg.data());
+        Logger::log(NK_INFO, "Saving Airg file: '%s'...", fileName);
         backgroundWorker.emplace([this, fileNameString] {
             if (saveAirg(this, fileNameString)) {
                 Project::fileSaved([this, fileNameString] { source = FileSource::disk(fileNameString); });
@@ -249,17 +217,16 @@ void Airg::handleSaveAirgClicked() {
 }
 
 bool Airg::canLoad() const {
-    return !airgLoading && airgSaveState.empty();
+    return !state.loading && !state.saving;
 }
 
 bool Airg::canSave() const {
-    return airgLoaded && airgSaveState.empty();
+    return state.loaded && !state.saving;
 }
 
 bool Airg::canBuildAirg() const {
     const Navp& navp = Navp::getInstance();
-    return navp.navpLoaded && SceneMesh::getInstance().glbLoaded && !airgLoading && airgSaveState.empty() &&
-        !airgBuilding;
+    return navp.state.loaded && SceneMesh::getInstance().state.loaded && !state.busy();
 }
 
 void Airg::handleBuildAirgClicked() {
@@ -267,9 +234,9 @@ void Airg::handleBuildAirgClicked() {
         Logger::log(NK_ERROR,
             "Loaded NAVP has too many areas. Ensure the scene has PF Seed Points and has a fully contained boundary.");
     }
-    airgLoaded = false;
+    state.loaded = false;
     Menu::updateMenuState();
-    airgBuilding = true;
+    state.building = true;
     source = FileSource::generated();
     delete reasoningGrid;
     reasoningGrid = new ReasoningGrid();
@@ -280,11 +247,11 @@ void Airg::handleBuildAirgClicked() {
 }
 
 bool Airg::canEnterConnectWaypointMode() const {
-    return airgLoaded && selectedWaypointIndex != -1;
+    return state.loaded && selectedWaypointIndex != -1;
 }
 
 bool Airg::canEnterDisconnectWaypointMode() const {
-    return airgLoaded && selectedWaypointIndex != -1;
+    return state.loaded && selectedWaypointIndex != -1;
 }
 
 void Airg::handleConnectWaypointClicked() {
@@ -305,12 +272,6 @@ void Airg::handleDisconnectWaypointClicked() {
         Logger::log(NK_INFO, "Exiting Disconnect Waypoint mode.");
     }
     Menu::updateMenuState();
-}
-
-void Airg::finalizeSave() {
-    if (airgSaveState.size() == 2) {
-        airgSaveState.clear();
-    }
 }
 
 void Airg::connectWaypoints(const int startWaypointIndex, const int endWaypointIndex) {
@@ -456,8 +417,8 @@ int Airg::visibilityDataSize(const ReasoningGrid* reasoningGrid, const int waypo
 void Airg::buildAirg(Airg* airg) {
     NavKit::ProcessFlow::buildAirg([] { return GridGenerator::getInstance().build(); },
         [airg](const bool succeeded) {
-            airg->airgBuilding = false;
-            airg->airgLoaded = succeeded;
+            airg->state.building = false;
+            airg->state.loaded = succeeded;
             airgDirty = true;
             Menu::updateMenuState();
         });
@@ -695,16 +656,16 @@ void Airg::renderAirg() {
         for (size_t i = 0; i < numWaypoints; i++) {
             const Waypoint& waypoint = reasoningGrid->m_WaypointList[i];
             const glm::vec3 position(waypoint.vPos.x, waypoint.vPos.z + 0.1f, -waypoint.vPos.y);
-            if (imguiRenderGLIsWorldTextInRange(position)) {
+            if (TextRenderer::getInstance().isWorldTextInRange(position)) {
                 labels.push_back({std::to_string(i), position, {1.0f, 0.7f, 0.7f}, 20.0f});
             }
         }
-        imguiRenderGLDrawWorldTextBatch(labels);
+        TextRenderer::getInstance().drawWorldText(labels);
     }
 }
 
 void Airg::renderAirgForHitTest() const {
-    if (showAirg && airgLoaded) {
+    if (showAirg && state.loaded) {
         std::vector<AirgVertex> triVerts;
         std::vector<AirgVertex> lineVerts; // Unused for hit test, but needed for helper
 
@@ -804,12 +765,10 @@ void Airg::setSelectedAirgWaypointIndex(const int index) {
                     waypointVisibilityDataString += " ";
                 }
                 if ((count - 1) % 96 == 0) {
-                    // Logger::log(RC_LOG_PROGRESS, ("  " + waypointVisibilityDataString).c_str());
                     waypointVisibilityDataString = "";
                 }
             }
         }
-        // Logger::log(RC_LOG_PROGRESS, ("  " + waypointVisibilityDataString).c_str());
         const unsigned int colorRgb = (waypoint.nLayerIndex << 6) | 0xC0000000;
         std::stringstream ss;
         ss << std::hex << colorRgb;
@@ -820,7 +779,7 @@ void Airg::setSelectedAirgWaypointIndex(const int index) {
 }
 
 bool Airg::saveAirg(Airg* airg, const std::string& fileName) {
-    airg->airgSaveState.push_back(true);
+    airg->state.saving = true;
     bool saved = false;
     try {
         const std::time_t startTime = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -842,13 +801,13 @@ bool Airg::saveAirg(Airg* airg, const std::string& fileName) {
     } catch (...) {
         Logger::log(NK_ERROR, "Failed to save AIRG file due to an unknown error.");
     }
-    airg->airgSaveState.push_back(true);
+    airg->state.saving = false;
     return saved;
 }
 
 void Airg::loadAirg(Airg* airg, const std::string& fileName) {
-    airg->airgLoading = true;
-    airg->airgLoaded = false;
+    airg->state.loading = true;
+    airg->state.loaded = false;
 
     Menu::updateMenuState();
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -871,14 +830,14 @@ void Airg::loadAirg(Airg* airg, const std::string& fileName) {
             previousOffset = waypoint.nVisionDataOffset;
         }
     } catch (const std::exception& error) {
-        airg->airgLoading = false;
-        airg->airgLoaded = false;
+        airg->state.loading = false;
+        airg->state.loaded = false;
         Logger::log(NK_ERROR, ("Failed to load AIRG file: " + std::string(error.what())).c_str());
         Menu::updateMenuState();
         return;
     } catch (...) {
-        airg->airgLoading = false;
-        airg->airgLoaded = false;
+        airg->state.loading = false;
+        airg->state.loaded = false;
         Logger::log(NK_ERROR, "Failed to load AIRG file due to an unknown error.");
         Menu::updateMenuState();
         return;
@@ -958,8 +917,8 @@ void Airg::loadAirg(Airg* airg, const std::string& fileName) {
             " vMax.y: " + std::to_string(airg->reasoningGrid->m_Properties.vMax.y) +
             " vMax.z: " + std::to_string(airg->reasoningGrid->m_Properties.vMax.z))
             .c_str());
-    airg->airgLoading = false;
-    airg->airgLoaded = true;
+    airg->state.loading = false;
+    airg->state.loaded = true;
     airgDirty = true;
     airgDirty = true;
     Grid::getInstance().loadBoundsFromAirg();

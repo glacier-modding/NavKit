@@ -11,6 +11,7 @@
 #include <vector>
 #include <GL/glew.h>
 #include <glm/glm.hpp>
+#include "../model/ResourceState.h"
 #include "../model/CrmdSource.h"
 #include "../render/CoreProfileDraw.h"
 #include "../util/CrowdMapBuilder.h"
@@ -104,9 +105,7 @@ public:
     static void updateCrmdSettingsDialogList();
 
     std::optional<std::jthread> backgroundWorker;
-    std::atomic<bool> loading;
-    std::atomic<bool> saving;
-    std::atomic<bool> building;
+    ResourceState state;
     bool snapHeightsToGlb;
     bool showCrmd = true;
     static std::map<std::string, std::string> crmdHashIoiStringMap;

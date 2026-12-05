@@ -27,9 +27,6 @@ public:
     }
 
     float backgroundColor;
-    bool hitmanSet;
-    bool outputSet;
-    bool blenderSet;
     std::string hitmanFolder;
     std::string outputFolder;
     std::string blenderPath;
@@ -38,6 +35,17 @@ public:
     bool showDebugLogs;
     bool darkMode;
     bool shouldOpenSettingsDialog;
+
+    /// Whether the folder or file was set: the setters only accept ones that exist.
+    [[nodiscard]] bool hasHitmanFolder() const {
+        return !hitmanFolder.empty();
+    }
+    [[nodiscard]] bool hasOutputFolder() const {
+        return !outputFolder.empty();
+    }
+    [[nodiscard]] bool hasBlenderPath() const {
+        return !blenderPath.empty();
+    }
     static wxDialog* hSettingsDialog;
 
     /// @p scanRpkgFiles: whether a new folder starts the background RPKG scan NavKit's own features use.

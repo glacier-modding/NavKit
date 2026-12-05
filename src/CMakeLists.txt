@@ -1,23 +1,14 @@
 configure_file("${NavKit_SOURCE_DIR}/include/NavKit/NavKitConfig.h.in" "${NavKit_SOURCE_DIR}/include/NavKit/NavKitConfig.h")
 configure_file("${NavKit_SOURCE_DIR}/include/NavKit/NavKitConfig.h.in" "${NavKit_BINARY_DIR}/NavKit/NavKitConfig.h")
-set(RECAST_DEMO_SOURCES
-        extern/RecastDemo/ChunkyTriMesh.cpp
-        extern/RecastDemo/UnpartitionedAreaRegions.cpp
-        extern/RecastDemo/InputGeom.cpp
-        extern/RecastDemo/MeshLoaderGlb.cpp
-        extern/RecastDemo/PerfTimer.cpp
-        extern/RecastDemo/Sample.cpp
-        extern/RecastDemo/SampleInterfaces.cpp
-        extern/RecastDemo/Sample_TileMesh.cpp
-        extern/RecastDemo/imgui.cpp
-        extern/RecastDemo/imguiRenderGL.cpp
-)
 set(MODEL_SOURCES
         model/ReasoningGrid.cpp
         model/VisionData.cpp
         model/Json.cpp
         model/Nmsh.cpp
         model/VoxelSpace.cpp
+        model/GlbMesh.cpp
+        model/TriangleChunkTree.cpp
+        model/InputGeometry.cpp
 )
 set(NAVWEAKNESS_SOURCES
         extern/NavWeakness/NavPower.cpp
@@ -53,6 +44,7 @@ set(RENDER_SOURCES
         render/Mesh.cpp
         render/Model.cpp
         render/Shader.cpp
+        render/TextRenderer.cpp
         render/stb_image_impl.cpp
 )
 set(UTIL_SOURCES
@@ -68,15 +60,16 @@ set(UTIL_SOURCES
         util/GfxMapStyle.cpp
         util/GridGenerator.cpp
         util/Math.cpp
+        util/NavpDetour.cpp
         util/Pathfinding.cpp
         util/ScatterData.cpp
         util/UpdateChecker.cpp
 )
 add_library(NavKitLib STATIC
         adapter/RecastAdapter.cpp
+        adapter/RecastNavKitTileMesh.cpp
         extern/easywsclient/easywsclient.cpp
         extern/QuickDigest/quickdigest5.cpp
-        ${RECAST_DEMO_SOURCES}
         ${NAVWEAKNESS_SOURCES}
         ${MODEL_SOURCES}
         ${MODULE_SOURCES}
@@ -116,7 +109,6 @@ target_link_libraries(NavKitLib PUBLIC
         GLEW::GLEW
         navkit-rpkg-lib
         OpenGL::GL
-        RecastNavigation::DebugUtils
         RecastNavigation::Detour
         RecastNavigation::DetourCrowd
         RecastNavigation::DetourTileCache

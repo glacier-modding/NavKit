@@ -1,7 +1,8 @@
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 
+#include <DetourCommon.h>
 #include <DetourNavMeshQuery.h>
-#include <RecastDebugDraw.h>
+#include <Recast.h>
 
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/model/ReasoningGrid.h"
@@ -14,7 +15,8 @@
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/util/Math.h"
 #include "../../include/NavKit/module/WxApplication.h"
-#include "../../include/RecastDemo/InputGeom.h"
+#include "../../include/NavKit/model/InputGeometry.h"
+#include "../../include/NavWeakness/NavPower.h"
 #include <wx/button.h>
 #include <wx/radiobut.h>
 #include <wx/scrolwin.h>
@@ -115,39 +117,10 @@ static std::string formatRecastFloat(const float val, const int precision) {
     return ss.str();
 }
 
-// From Recast
-inline unsigned int ilog2(unsigned int v) {
-    unsigned int r = (v > 0xffff) << 4;
-    v >>= r;
-    unsigned int shift = (v > 0xff) << 3;
-    v >>= shift;
-    r |= shift;
-    shift = (v > 0xf) << 2;
-    v >>= shift;
-    r |= shift;
-    shift = (v > 0x3) << 1;
-    v >>= shift;
-    r |= shift;
-    r |= (v >> 1);
-    return r;
-}
-
-// From Recast
-inline unsigned int nextPow2(unsigned int v) {
-    v--;
-    v |= v >> 1;
-    v |= v >> 2;
-    v |= v >> 4;
-    v |= v >> 8;
-    v |= v >> 16;
-    v++;
-    return v;
-}
-
 static void updateRecastDialogControls(wxDialog* dialog) {
     const RecastAdapter& adapter = RecastAdapter::getInstance();
-    Sample_TileMesh* sample = adapter.sample;
-    if (!sample) {
+    RecastNavKitTileMesh* tileMesh = adapter.tileMesh;
+    if (!tileMesh) {
         return;
     }
 
@@ -160,73 +133,62 @@ static void updateRecastDialogControls(wxDialog* dialog) {
         dialog->FindWindow(textId)->SetLabel(formatRecastFloat(value, precision));
     };
 
-    set_slider(IDC_SLIDER_CELL_SIZE, IDC_STATIC_CELL_SIZE_VAL, sample->m_cellSize, 0.01f, 0.01f, 39, 2);
+    set_slider(IDC_SLIDER_CELL_SIZE, IDC_STATIC_CELL_SIZE_VAL, tileMesh->cellSize, 0.01f, 0.01f, 39, 2);
     // Range: 0.01 to 0.40
-    set_slider(IDC_SLIDER_CELL_HEIGHT, IDC_STATIC_CELL_HEIGHT_VAL, sample->m_cellHeight, 0.01f, 0.01f, 39, 2);
+    set_slider(IDC_SLIDER_CELL_HEIGHT, IDC_STATIC_CELL_HEIGHT_VAL, tileMesh->cellHeight, 0.01f, 0.01f, 39, 2);
     // Range: 0.01 to 0.40
 
-    set_slider(IDC_SLIDER_AGENT_HEIGHT, IDC_STATIC_AGENT_HEIGHT_VAL, sample->m_agentHeight, 0.1f, 0.01f, 490, 2);
+    set_slider(IDC_SLIDER_AGENT_HEIGHT, IDC_STATIC_AGENT_HEIGHT_VAL, tileMesh->agentHeight, 0.1f, 0.01f, 490, 2);
     // Range: 0.1 to 5.0
-    set_slider(IDC_SLIDER_AGENT_RADIUS, IDC_STATIC_AGENT_RADIUS_VAL, sample->m_agentRadius, 0.0f, 0.01f, 200, 2);
+    set_slider(IDC_SLIDER_AGENT_RADIUS, IDC_STATIC_AGENT_RADIUS_VAL, tileMesh->agentRadius, 0.0f, 0.01f, 200, 2);
     // Range: 0.0 to 2.0
-    set_slider(IDC_SLIDER_AGENT_MAX_CLIMB, IDC_STATIC_AGENT_MAX_CLIMB_VAL, sample->m_agentMaxClimb, 0.0f, 0.01f, 500,
+    set_slider(IDC_SLIDER_AGENT_MAX_CLIMB, IDC_STATIC_AGENT_MAX_CLIMB_VAL, tileMesh->agentMaxClimb, 0.0f, 0.01f, 500,
         2); // Range: 0.0 to 5.0
-    set_slider(IDC_SLIDER_AGENT_MAX_SLOPE, IDC_STATIC_AGENT_MAX_SLOPE_VAL, sample->m_agentMaxSlope, 0.0f, 1.0f, 90,
+    set_slider(IDC_SLIDER_AGENT_MAX_SLOPE, IDC_STATIC_AGENT_MAX_SLOPE_VAL, tileMesh->agentMaxSlope, 0.0f, 1.0f, 90,
         0); // Range: 0 to 90
 
-    set_slider(IDC_SLIDER_REGION_MIN_SIZE, IDC_STATIC_REGION_MIN_SIZE_VAL, sample->m_regionMinSize, 0.0f, 1.0f, 150,
+    set_slider(IDC_SLIDER_REGION_MIN_SIZE, IDC_STATIC_REGION_MIN_SIZE_VAL, tileMesh->regionMinSize, 0.0f, 1.0f, 150,
         0); // Range: 0 to 150
-    set_slider(IDC_SLIDER_REGION_MERGE_SIZE, IDC_STATIC_REGION_MERGE_SIZE_VAL, sample->m_regionMergeSize, 0.0f, 1.0f,
+    set_slider(IDC_SLIDER_REGION_MERGE_SIZE, IDC_STATIC_REGION_MERGE_SIZE_VAL, tileMesh->regionMergeSize, 0.0f, 1.0f,
         150, 0); // Range: 0 to 150
 
-    set_slider(IDC_SLIDER_POLY_MAX_EDGE_LEN, IDC_STATIC_POLY_MAX_EDGE_LEN_VAL, sample->m_edgeMaxLen, 0.0f, 1.0f, 50,
+    set_slider(IDC_SLIDER_POLY_MAX_EDGE_LEN, IDC_STATIC_POLY_MAX_EDGE_LEN_VAL, tileMesh->edgeMaxLen, 0.0f, 1.0f, 50,
         1); // Range: 0.0 to 50.0
-    set_slider(IDC_SLIDER_POLY_MAX_EDGE_ERR, IDC_STATIC_POLY_MAX_EDGE_ERR_VAL, sample->m_edgeMaxError, 0.1f, 0.1f, 29,
+    set_slider(IDC_SLIDER_POLY_MAX_EDGE_ERR, IDC_STATIC_POLY_MAX_EDGE_ERR_VAL, tileMesh->edgeMaxError, 0.1f, 0.1f, 29,
         2); // Range: 0.1 to 3.0
-    set_slider(IDC_SLIDER_POLY_VERTS_PER_POLY, IDC_STATIC_POLY_VERTS_PER_POLY_VAL, sample->m_vertsPerPoly, 3.0f, 1.0f,
+    set_slider(IDC_SLIDER_POLY_VERTS_PER_POLY, IDC_STATIC_POLY_VERTS_PER_POLY_VAL, tileMesh->vertsPerPoly, 3.0f, 1.0f,
         9, 0); // Range: 3 to 12
 
-    set_slider(IDC_SLIDER_DETAIL_SAMPLE_DIST, IDC_STATIC_DETAIL_SAMPLE_DIST_VAL, sample->m_detailSampleDist, 0.0f, 1.0f,
+    set_slider(IDC_SLIDER_DETAIL_SAMPLE_DIST, IDC_STATIC_DETAIL_SAMPLE_DIST_VAL, tileMesh->detailSampleDist, 0.0f, 1.0f,
         16, 1); // Range: 0.0 to 16.0
-    set_slider(IDC_SLIDER_DETAIL_SAMPLE_MAX_ERR, IDC_STATIC_DETAIL_SAMPLE_MAX_ERR_VAL, sample->m_detailSampleMaxError,
+    set_slider(IDC_SLIDER_DETAIL_SAMPLE_MAX_ERR, IDC_STATIC_DETAIL_SAMPLE_MAX_ERR_VAL, tileMesh->detailSampleMaxError,
         0.0f, 1.0f, 16, 1); // Range: 0.0 to 16.0
 
-    set_slider(IDC_SLIDER_TILING_TILE_SIZE, IDC_STATIC_TILING_TILE_SIZE_VAL, sample->m_tileSize, 16.0f, 16.0f, 15,
+    set_slider(IDC_SLIDER_TILING_TILE_SIZE, IDC_STATIC_TILING_TILE_SIZE_VAL, tileMesh->tileSize, 16.0f, 16.0f, 15,
         0); // Range: 16 to 256
 
     static_cast<wxRadioButton*>(dialog->FindWindow(IDC_RADIO_PARTITION_WATERSHED))
-        ->SetValue(sample->m_partitionType == SAMPLE_PARTITION_WATERSHED);
+        ->SetValue(tileMesh->partitionType == RecastPartitionType::Watershed);
     static_cast<wxRadioButton*>(dialog->FindWindow(IDC_RADIO_PARTITION_MONOTONE))
-        ->SetValue(sample->m_partitionType == SAMPLE_PARTITION_MONOTONE);
+        ->SetValue(tileMesh->partitionType == RecastPartitionType::Monotone);
     static_cast<wxRadioButton*>(dialog->FindWindow(IDC_RADIO_PARTITION_LAYERS))
-        ->SetValue(sample->m_partitionType == SAMPLE_PARTITION_LAYERS);
+        ->SetValue(tileMesh->partitionType == RecastPartitionType::Layers);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_FILTER_LOW_HANGING))
-        ->SetValue(sample->m_filterLowHangingObstacles);
-    static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_FILTER_LEDGE_SPANS))->SetValue(sample->m_filterLedgeSpans);
+        ->SetValue(tileMesh->filterLowHangingObstacles);
+    static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_FILTER_LEDGE_SPANS))->SetValue(tileMesh->filterLedgeSpans);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_FILTER_WALKABLE_LOW))
-        ->SetValue(sample->m_filterWalkableLowHeightSpans);
+        ->SetValue(tileMesh->filterWalkableLowHeightSpans);
 
-    if (sample->m_geom) {
-        int gw = 0, gh = 0;
-        const float* bmin = sample->m_geom->getNavMeshBoundsMin();
-        const float* bmax = sample->m_geom->getNavMeshBoundsMax();
-        rcCalcGridSize(bmin, bmax, sample->m_cellSize, &gw, &gh);
-        const int ts = (int)sample->m_tileSize;
-        const int tw = (gw + ts - 1) / ts;
-        const int th = (gh + ts - 1) / ts;
-
-        int tileBits = rcMin((int)ilog2(nextPow2(tw * th)), 14);
-        if (tileBits > 14) {
-            tileBits = 14;
-        }
-        const int polyBits = 22 - tileBits;
-        sample->m_maxTiles = 1 << tileBits;
-        sample->m_maxPolysPerTile = 1 << polyBits;
+    if (tileMesh->getInputGeom()) {
+        const float* bmin = tileMesh->getInputGeom()->getNavMeshBoundsMin();
+        const float* bmax = tileMesh->getInputGeom()->getNavMeshBoundsMax();
+        const auto [tw, th] = tileMesh->tileGrid(bmin, bmax);
+        tileMesh->updateTileLimits(bmin, bmax);
         dialog->FindWindow(IDC_STATIC_TILING_INFO_TILES)->SetLabel(wxString::Format("Tiles: %d x %d", tw, th));
         dialog->FindWindow(IDC_STATIC_TILING_INFO_MAX_TILES)
-            ->SetLabel(wxString::Format("Max Tiles: %d", sample->m_maxTiles));
+            ->SetLabel(wxString::Format("Max Tiles: %d", tileMesh->maxTiles));
         dialog->FindWindow(IDC_STATIC_TILING_INFO_MAX_POLYS)
-            ->SetLabel(wxString::Format("Max Polys: %d", sample->m_maxPolysPerTile));
+            ->SetLabel(wxString::Format("Max Polys: %d", tileMesh->maxPolysPerTile));
     } else {
         dialog->FindWindow(IDC_STATIC_TILING_INFO_TILES)->SetLabel("Tiles: N/A");
         dialog->FindWindow(IDC_STATIC_TILING_INFO_MAX_TILES)->SetLabel("Max Tiles: N/A");
@@ -307,7 +269,7 @@ void RecastAdapter::showRecastDialog() {
         dialog->Bind(
             wxEVT_SLIDER,
             [dialog, id = row.id](wxCommandEvent& event) {
-                Sample_TileMesh* sample = getInstance().sample;
+                RecastNavKitTileMesh* tileMesh = getInstance().tileMesh;
                 const int pos = event.GetInt();
                 bool updateTiling = false;
                 auto updateFloat = [pos, dialog](float& value, const float minimum, const float step, const int labelId,
@@ -321,47 +283,47 @@ void RecastAdapter::showRecastDialog() {
                 };
                 switch (id) {
                 case IDC_SLIDER_CELL_SIZE:
-                    updateFloat(sample->m_cellSize, 0.01f, 0.01f, IDC_STATIC_CELL_SIZE_VAL, 2);
+                    updateFloat(tileMesh->cellSize, 0.01f, 0.01f, IDC_STATIC_CELL_SIZE_VAL, 2);
                     updateTiling = true;
                     break;
                 case IDC_SLIDER_CELL_HEIGHT:
-                    updateFloat(sample->m_cellHeight, 0.01f, 0.01f, IDC_STATIC_CELL_HEIGHT_VAL, 2);
+                    updateFloat(tileMesh->cellHeight, 0.01f, 0.01f, IDC_STATIC_CELL_HEIGHT_VAL, 2);
                     break;
                 case IDC_SLIDER_AGENT_HEIGHT:
-                    updateFloat(sample->m_agentHeight, 0.1f, 0.01f, IDC_STATIC_AGENT_HEIGHT_VAL, 2);
+                    updateFloat(tileMesh->agentHeight, 0.1f, 0.01f, IDC_STATIC_AGENT_HEIGHT_VAL, 2);
                     break;
                 case IDC_SLIDER_AGENT_RADIUS:
-                    updateFloat(sample->m_agentRadius, 0.0f, 0.01f, IDC_STATIC_AGENT_RADIUS_VAL, 2);
+                    updateFloat(tileMesh->agentRadius, 0.0f, 0.01f, IDC_STATIC_AGENT_RADIUS_VAL, 2);
                     break;
                 case IDC_SLIDER_AGENT_MAX_CLIMB:
-                    updateFloat(sample->m_agentMaxClimb, 0.0f, 0.01f, IDC_STATIC_AGENT_MAX_CLIMB_VAL, 2);
+                    updateFloat(tileMesh->agentMaxClimb, 0.0f, 0.01f, IDC_STATIC_AGENT_MAX_CLIMB_VAL, 2);
                     break;
                 case IDC_SLIDER_AGENT_MAX_SLOPE:
-                    updateInt(sample->m_agentMaxSlope, 0, 1, IDC_STATIC_AGENT_MAX_SLOPE_VAL);
+                    updateInt(tileMesh->agentMaxSlope, 0, 1, IDC_STATIC_AGENT_MAX_SLOPE_VAL);
                     break;
                 case IDC_SLIDER_REGION_MIN_SIZE:
-                    updateInt(sample->m_regionMinSize, 0, 1, IDC_STATIC_REGION_MIN_SIZE_VAL);
+                    updateInt(tileMesh->regionMinSize, 0, 1, IDC_STATIC_REGION_MIN_SIZE_VAL);
                     break;
                 case IDC_SLIDER_REGION_MERGE_SIZE:
-                    updateInt(sample->m_regionMergeSize, 0, 1, IDC_STATIC_REGION_MERGE_SIZE_VAL);
+                    updateInt(tileMesh->regionMergeSize, 0, 1, IDC_STATIC_REGION_MERGE_SIZE_VAL);
                     break;
                 case IDC_SLIDER_POLY_MAX_EDGE_LEN:
-                    updateFloat(sample->m_edgeMaxLen, 0.0f, 1.0f, IDC_STATIC_POLY_MAX_EDGE_LEN_VAL, 1);
+                    updateFloat(tileMesh->edgeMaxLen, 0.0f, 1.0f, IDC_STATIC_POLY_MAX_EDGE_LEN_VAL, 1);
                     break;
                 case IDC_SLIDER_POLY_MAX_EDGE_ERR:
-                    updateFloat(sample->m_edgeMaxError, 0.1f, 0.1f, IDC_STATIC_POLY_MAX_EDGE_ERR_VAL, 2);
+                    updateFloat(tileMesh->edgeMaxError, 0.1f, 0.1f, IDC_STATIC_POLY_MAX_EDGE_ERR_VAL, 2);
                     break;
                 case IDC_SLIDER_POLY_VERTS_PER_POLY:
-                    updateInt(sample->m_vertsPerPoly, 3, 1, IDC_STATIC_POLY_VERTS_PER_POLY_VAL);
+                    updateInt(tileMesh->vertsPerPoly, 3, 1, IDC_STATIC_POLY_VERTS_PER_POLY_VAL);
                     break;
                 case IDC_SLIDER_DETAIL_SAMPLE_DIST:
-                    updateFloat(sample->m_detailSampleDist, 0.0f, 1.0f, IDC_STATIC_DETAIL_SAMPLE_DIST_VAL, 1);
+                    updateFloat(tileMesh->detailSampleDist, 0.0f, 1.0f, IDC_STATIC_DETAIL_SAMPLE_DIST_VAL, 1);
                     break;
                 case IDC_SLIDER_DETAIL_SAMPLE_MAX_ERR:
-                    updateFloat(sample->m_detailSampleMaxError, 0.0f, 1.0f, IDC_STATIC_DETAIL_SAMPLE_MAX_ERR_VAL, 1);
+                    updateFloat(tileMesh->detailSampleMaxError, 0.0f, 1.0f, IDC_STATIC_DETAIL_SAMPLE_MAX_ERR_VAL, 1);
                     break;
                 case IDC_SLIDER_TILING_TILE_SIZE:
-                    updateInt(sample->m_tileSize, 16, 16, IDC_STATIC_TILING_TILE_SIZE_VAL);
+                    updateInt(tileMesh->tileSize, 16, 16, IDC_STATIC_TILING_TILE_SIZE_VAL);
                     updateTiling = true;
                     break;
                 default:
@@ -375,30 +337,30 @@ void RecastAdapter::showRecastDialog() {
             row.id);
     }
     dialog->Bind(wxEVT_RADIOBUTTON, [](wxCommandEvent& event) {
-        auto* sample = getInstance().sample;
+        auto* tileMesh = getInstance().tileMesh;
         if (event.GetId() == IDC_RADIO_PARTITION_WATERSHED) {
-            sample->m_partitionType = SAMPLE_PARTITION_WATERSHED;
+            tileMesh->partitionType = RecastPartitionType::Watershed;
         } else if (event.GetId() == IDC_RADIO_PARTITION_MONOTONE) {
-            sample->m_partitionType = SAMPLE_PARTITION_MONOTONE;
+            tileMesh->partitionType = RecastPartitionType::Monotone;
         } else {
-            sample->m_partitionType = SAMPLE_PARTITION_LAYERS;
+            tileMesh->partitionType = RecastPartitionType::Layers;
         }
         getInstance().saveSettings();
     });
     dialog->Bind(wxEVT_CHECKBOX, [](wxCommandEvent& event) {
         const bool checked = event.IsChecked();
-        auto* sample = getInstance().sample;
+        auto* tileMesh = getInstance().tileMesh;
         if (event.GetId() == IDC_CHECK_FILTER_LOW_HANGING) {
-            sample->m_filterLowHangingObstacles = checked;
+            tileMesh->filterLowHangingObstacles = checked;
         } else if (event.GetId() == IDC_CHECK_FILTER_LEDGE_SPANS) {
-            sample->m_filterLedgeSpans = checked;
+            tileMesh->filterLedgeSpans = checked;
         } else {
-            sample->m_filterWalkableLowHeightSpans = checked;
+            tileMesh->filterWalkableLowHeightSpans = checked;
         }
         getInstance().saveSettings();
     });
     reset->Bind(wxEVT_BUTTON, [dialog](wxCommandEvent&) {
-        getInstance().resetCommonSettings();
+        getInstance().resetSettings();
         updateRecastDialogControls(dialog);
         getInstance().saveSettings();
     });
@@ -412,79 +374,16 @@ void RecastAdapter::showRecastDialog() {
     dialog->Show();
 }
 
-void RecastAdapter::drawInputGeom() const {
-    if (!inputGeom || !inputGeom->getMesh()) {
-        return;
-    }
-    const rcMeshLoaderGlb* mesh = inputGeom->getMesh();
-    const unsigned char* waterTris = mesh->getWaterTris();
-    if (!waterTris) {
-        duDebugDrawTriMesh(debugDraw, mesh->getVerts(), mesh->getVertCount(), mesh->getTris(), mesh->getNormals(),
-            mesh->getTriCount(), nullptr, 1.0f);
-        return;
-    }
-    // As duDebugDrawTriMesh, with water surfaces in WATER_COLOR.
-    const float* verts = mesh->getVerts();
-    const int* tris = mesh->getTris();
-    const float* normals = mesh->getNormals();
-    const unsigned int water = duRGBAf(WATER_COLOR.r, WATER_COLOR.g, WATER_COLOR.b, WATER_COLOR.a);
-    debugDraw->texture(true);
-    debugDraw->begin(DU_DRAW_TRIS);
-    for (int i = 0; i < mesh->getTriCount() * 3; i += 3) {
-        const float* norm = &normals[i];
-        const auto shade = static_cast<unsigned char>(220 * (2 + norm[0] + norm[1]) / 4);
-        const unsigned int grey = duRGBA(shade, shade, shade, 255);
-        const unsigned int color = waterTris[i / 3] ? duLerpCol(grey, water, 192) : grey;
-        int ax = 0;
-        if (std::abs(norm[1]) > std::abs(norm[ax])) {
-            ax = 1;
-        }
-        if (std::abs(norm[2]) > std::abs(norm[ax])) {
-            ax = 2;
-        }
-        ax = (1 << ax) & 3; // +1 mod 3
-        const int ay = (1 << ax) & 3; // +1 mod 3
-        for (int corner = 0; corner < 3; ++corner) {
-            const float* vertex = &verts[tris[i + corner] * 3];
-            const float uv[2] = {vertex[ax], vertex[ay]};
-            debugDraw->vertex(vertex, color, uv);
-        }
-    }
-    debugDraw->end();
-    debugDraw->texture(false);
-}
-
 bool RecastAdapter::loadInputGeom(const std::string& fileName) const {
-    return inputGeom->load(buildContext, fileName);
-}
-
-void RecastAdapter::setTileSettings(const float* bBoxMin, const float* bBoxMax) const {
-    int gw = 0, gh = 0;
-    rcCalcGridSize(bBoxMin, bBoxMax, sample->m_cellSize, &gw, &gh);
-    const int ts = (int)sample->m_tileSize;
-    const int tw = (gw + ts - 1) / ts;
-    const int th = (gh + ts - 1) / ts;
-
-    int tileBits = rcMin((int)ilog2(nextPow2(tw * th)), 14);
-    if (tileBits > 14) {
-        tileBits = 14;
-    }
-    const int polyBits = 22 - tileBits;
-    sample->m_maxTiles = 1 << tileBits;
-    sample->m_maxPolysPerTile = 1 << polyBits;
+    return inputGeom->load(fileName);
 }
 
 void RecastAdapter::setMeshBBox(const float* bBoxMin, const float* bBoxMax) const {
     if (inputGeom == nullptr) {
         return;
     }
-    inputGeom->m_meshBMin[0] = bBoxMin[0];
-    inputGeom->m_meshBMin[1] = bBoxMin[1];
-    inputGeom->m_meshBMin[2] = bBoxMin[2];
-    inputGeom->m_meshBMax[0] = bBoxMax[0];
-    inputGeom->m_meshBMax[1] = bBoxMax[1];
-    inputGeom->m_meshBMax[2] = bBoxMax[2];
-    setTileSettings(bBoxMin, bBoxMax);
+    inputGeom->setNavMeshBounds(bBoxMin, bBoxMax);
+    tileMesh->updateTileLimits(bBoxMin, bBoxMax);
 }
 
 const float* RecastAdapter::getBBoxMin() const {
@@ -499,7 +398,7 @@ std::pair<int, int> RecastAdapter::getGridSize() const {
     const float* bmin = inputGeom->getNavMeshBoundsMin();
     const float* bmax = inputGeom->getNavMeshBoundsMax();
     int gw = 0, gh = 0;
-    rcCalcGridSize(bmin, bmax, sample->m_cellSize, &gw, &gh);
+    rcCalcGridSize(bmin, bmax, tileMesh->cellSize, &gw, &gh);
     return {gw, gh};
 }
 
@@ -515,66 +414,40 @@ void RecastAdapter::setSceneBBoxToMesh() const {
         (meshBMax[0] - meshBMin[0]) * 1.1f, (meshBMax[1] - meshBMin[1]) * 1.1f, (meshBMax[2] - meshBMin[2]) * 1.1f};
     Scene& scene = Scene::getInstance();
     scene.setBBox(pos, scale);
-    setTileSettings(meshBMin, meshBMax);
+    tileMesh->updateTileLimits(meshBMin, meshBMax);
 }
 
 void RecastAdapter::handleMeshChanged() const {
-    sample->handleMeshChanged(inputGeom);
-    // if (const Scene &scene = Scene::getInstance();
-    //     !scene.sceneLoaded ||
-    //     scene.includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
-    //     setSceneBBoxToMesh();
-    // }
-}
-
-void RecastAdapter::cleanup() const {
-    sample->cleanup();
+    tileMesh->setInputGeom(inputGeom);
 }
 
 void RecastAdapter::resetMesh() {
     delete inputGeom;
-    inputGeom = new InputGeom();
-    sample->handleMeshChanged(inputGeom);
+    inputGeom = new InputGeometry();
+    tileMesh->setInputGeom(inputGeom);
     selectedObject = "";
     markerPositionSet = false;
     pfSeedPointAreas.clear();
 }
 
 bool RecastAdapter::handleBuild() const {
-    sample->cleanup();
-    return sample->handleBuild();
+    return tileMesh->build();
 }
 
-bool RecastAdapter::handleBuildForAirg() const {
-    const float agentRadius = sample->m_agentRadius;
-    const float agentMaxSlope = sample->m_agentMaxSlope;
-    const float detailSampleMaxError = sample->m_detailSampleMaxError;
-    sample->m_agentRadius = 0;
-    sample->m_agentMaxSlope = agentMaxSlope + 1;
-    // sample->m_detailSampleMaxError = 0.1;
-    sample->handleTileSettingsWithNoUI();
-    const bool success = sample->handleBuild();
-    sample->m_agentRadius = agentRadius;
-    sample->m_agentMaxSlope = agentMaxSlope;
-    sample->m_detailSampleMaxError = detailSampleMaxError;
-    return success;
+void RecastAdapter::setNavMesh(dtNavMesh* navMesh) const {
+    tileMesh->setNavMesh(navMesh);
 }
 
-void RecastAdapter::handleCommonSettings() const {
-    sample->handleSettings();
+void RecastAdapter::resetSettings() const {
+    tileMesh->resetSettings();
 }
 
-void RecastAdapter::resetCommonSettings() const {
-    sample->resetCommonSettings();
-    sample->m_tileSize = 64;
-}
-
-void RecastAdapter::renderRecastNavmesh(const bool isAirgInstance) const {
-    const dtNavMesh* mesh = sample->getNavMesh();
+void RecastAdapter::renderRecastNavmesh(const bool useAirgColors) const {
+    const dtNavMesh* mesh = tileMesh->getNavMesh();
     if (!mesh) {
         return;
     }
-    dtNavMeshQuery* navQuery = sample->getNavMeshQuery();
+    dtNavMeshQuery* navQuery = tileMesh->getNavMeshQuery();
     for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); tileIndex++) {
         const dtMeshTile* tile = mesh->getTile(tileIndex);
         if (!tile || !tile->header) {
@@ -582,7 +455,7 @@ void RecastAdapter::renderRecastNavmesh(const bool isAirgInstance) const {
         }
         const Vec3 redColor = {0.8, 0.0, 0.0};
         const Vec3 purpleColor = {0.8, 0.0, 0.8};
-        const Vec3 color = isAirgInstance ? redColor : purpleColor;
+        const Vec3 color = useAirgColors ? redColor : purpleColor;
         const Vec3 min{tile->header->bmin[0], tile->header->bmin[1], tile->header->bmin[2]};
         const Vec3 max{tile->header->bmax[0], tile->header->bmax[1], tile->header->bmax[2]};
         Renderer& renderer = Renderer::getInstance();
@@ -600,7 +473,7 @@ void RecastAdapter::renderRecastNavmesh(const bool isAirgInstance) const {
         renderer.drawText(std::to_string(tileIndex + 1), {min.X, 0, min.Z}, color);
         const Vec3 tealColor = {0.8, 0.0, 0.0};
         const Vec3 greyColor = {0.8, 0.8, 0.8};
-        const Vec3 polyColor = isAirgInstance ? tealColor : greyColor;
+        const Vec3 polyColor = useAirgColors ? tealColor : greyColor;
         for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++) {
             const dtPolyRef polyRef = getPoly(tileIndex, polyIndex);
             auto edges = getEdges(navQuery, polyRef);
@@ -616,7 +489,7 @@ void RecastAdapter::renderRecastNavmesh(const bool isAirgInstance) const {
 }
 
 dtPolyRef RecastAdapter::getPoly(const int tileIndex, const int polyIndex) const {
-    const dtNavMesh* mesh = sample->getNavMesh();
+    const dtNavMesh* mesh = tileMesh->getNavMesh();
     if (!mesh) {
         Logger::log(NK_ERROR, "getPoly: NavMesh is null.");
         return 0;
@@ -650,8 +523,8 @@ dtPolyRef RecastAdapter::getPoly(const int tileIndex, const int polyIndex) const
 
 dtStatus RecastAdapter::findNearestPoly(
     const float* recastPos, dtPolyRef* polyRef, float* nearestPt, const bool includeExcludedAreas = false) const {
-    const dtNavMesh* navMesh = sample->getNavMesh();
-    const dtNavMeshQuery* navQuery = sample->getNavMeshQuery();
+    const dtNavMesh* navMesh = tileMesh->getNavMesh();
+    const dtNavMeshQuery* navQuery = tileMesh->getNavMeshQuery();
     if (!navMesh) {
         return DT_FAILURE;
     }
@@ -691,9 +564,9 @@ void RecastAdapter::excludeNonReachableAreas() const {
         return;
     }
     std::map<dtPolyRef, bool> pathFoundForPoly;
-    const dtNavMesh* cmesh = sample->getNavMesh();
-    dtNavMesh* mesh = sample->getNavMesh();
-    constexpr SamplePolyFlags pruneFlagType = SAMPLE_POLYFLAGS_DISABLED;
+    const dtNavMesh* cmesh = tileMesh->getNavMesh();
+    dtNavMesh* mesh = tileMesh->getNavMesh();
+    constexpr RecastPolyFlags pruneFlagType = RECAST_POLYFLAGS_DISABLED;
     if (!mesh) {
         return;
     }
@@ -717,10 +590,10 @@ void RecastAdapter::excludeNonReachableAreas() const {
         const unsigned int polyIndex = mesh->decodePolyIdPoly(pfSeedPointRef);
         const dtMeshTile* tile = cmesh->getTile(tileIndex);
         dtPoly& poly = tile->polys[polyIndex];
-        bool overrideExclude = poly.flags == SAMPLE_POLYFLAGS_DISABLED;
+        bool overrideExclude = poly.flags == RECAST_POLYFLAGS_DISABLED;
         polyAndOverrideExcludeQueue.push({pfSeedPointRef, overrideExclude});
         pathFoundForPoly[pfSeedPointRef] = true;
-        poly.flags = SAMPLE_POLYFLAGS_ALL;
+        poly.flags = RECAST_POLYFLAGS_ALL;
     }
 
     while (!polyAndOverrideExcludeQueue.empty()) {
@@ -765,7 +638,7 @@ void RecastAdapter::excludeNonReachableAreas() const {
                         const dtPolyRef adjacentPolyRef =
                             mesh->encodePolyId(targetTile->salt, targetTileIndex, targetPolyIndex);
                         if (!pathFoundForPoly.contains(adjacentPolyRef)) {
-                            if (overrideExclude || poly.flags != SAMPLE_POLYFLAGS_DISABLED) {
+                            if (overrideExclude || poly.flags != RECAST_POLYFLAGS_DISABLED) {
                                 pathFoundForPoly[adjacentPolyRef] = true;
                                 polyAndOverrideExcludeQueue.push({adjacentPolyRef, overrideExclude});
                             }
@@ -774,7 +647,7 @@ void RecastAdapter::excludeNonReachableAreas() const {
                                 const unsigned int adjacentPolyIndex = mesh->decodePolyIdPoly(adjacentPolyRef);
                                 const dtMeshTile* adjacentTile = cmesh->getTile(adjacentTileIndex);
                                 dtPoly& adjacentPoly = adjacentTile->polys[adjacentPolyIndex];
-                                adjacentPoly.flags = SAMPLE_POLYFLAGS_ALL;
+                                adjacentPoly.flags = RECAST_POLYFLAGS_ALL;
                             }
                         }
                     }
@@ -805,8 +678,83 @@ void RecastAdapter::excludeNonReachableAreas() const {
         NK_INFO, ("Pruned " + std::to_string(areasPruned) + " areas with no path to any PF Seed Point.").c_str());
 }
 
-void RecastAdapter::save(const std::string& data, bool isKnt) const {
-    sample->saveAll(data.c_str(), isKnt);
+NavPower::NavMesh RecastAdapter::buildNavMesh(const bool isKnt) const {
+    NavPower::NavGraph graph;
+    graph.m_isKnt = isKnt;
+    if (isKnt) {
+        graph.m_hdr = new NavPower::Binary::NavGraphHeaderKnt();
+    } else {
+        graph.m_hdr = new NavPower::Binary::NavGraphHeaderHm();
+    }
+
+    if (const dtNavMesh* mesh = tileMesh->getNavMesh()) {
+        // The NAVP area of each enabled polygon, by tile and polygon index, in the order the areas are written.
+        std::vector<std::vector<NavPower::Binary::Area*>> tileAreas(mesh->getMaxTiles());
+        for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); ++tileIndex) {
+            const dtMeshTile* tile = mesh->getTile(tileIndex);
+            if (!tile || !tile->header || !tile->dataSize) {
+                continue;
+            }
+            tileAreas[tileIndex].assign(tile->header->polyCount, nullptr);
+            for (int polyIndex = 0; polyIndex < tile->header->polyCount; ++polyIndex) {
+                if (tile->polys[polyIndex].flags == RECAST_POLYFLAGS_DISABLED) {
+                    continue;
+                }
+                auto* area = new NavPower::Binary::Area();
+                area->m_usageFlags = NavPower::AreaUsageFlags::AREA_FLAT;
+                tileAreas[tileIndex][polyIndex] = area;
+                graph.m_areas.push_back({area, {}});
+            }
+        }
+
+        size_t areaIndex = 0;
+        for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); ++tileIndex) {
+            const dtMeshTile* tile = mesh->getTile(tileIndex);
+            if (tileAreas[tileIndex].empty()) {
+                continue;
+            }
+            for (int polyIndex = 0; polyIndex < tile->header->polyCount; ++polyIndex) {
+                if (!tileAreas[tileIndex][polyIndex]) {
+                    continue;
+                }
+                const dtPoly& poly = tile->polys[polyIndex];
+                NavPower::Area& area = graph.m_areas[areaIndex++];
+                for (int vertexIndex = 0; vertexIndex < poly.vertCount; ++vertexIndex) {
+                    auto* edge = new NavPower::Binary::Edge();
+                    const float* vertex = &tile->verts[poly.verts[vertexIndex] * 3];
+                    edge->m_pos = convertFromRecastToNavPower({vertex[0], vertex[1], vertex[2]});
+                    // The edge from this vertex to the next is shared with the first enabled polygon linked to it.
+                    for (unsigned int linkIndex = poly.firstLink; linkIndex != DT_NULL_LINK;
+                        linkIndex = tile->links[linkIndex].next) {
+                        const dtLink& link = tile->links[linkIndex];
+                        if (link.edge != vertexIndex) {
+                            continue;
+                        }
+                        unsigned int salt = 0;
+                        unsigned int targetTileIndex = 0;
+                        unsigned int targetPolyIndex = 0;
+                        mesh->decodePolyId(link.ref, salt, targetTileIndex, targetPolyIndex);
+                        if (targetTileIndex < tileAreas.size() && targetPolyIndex < tileAreas[targetTileIndex].size() &&
+                            tileAreas[targetTileIndex][targetPolyIndex]) {
+                            edge->m_pAdjArea = tileAreas[targetTileIndex][targetPolyIndex];
+                            break;
+                        }
+                    }
+                    area.m_edges.push_back(edge);
+                }
+            }
+        }
+    }
+
+    NavPower::Section section;
+    section.m_hdr = new NavPower::Binary::SectionHeader();
+    section.m_setHdr = new NavPower::Binary::NavSetHeader();
+    section.m_aNavGraphs.push_back(graph);
+    NavPower::NavMesh navMesh;
+    navMesh.m_isKnt = isKnt;
+    navMesh.m_hdr = new NavPower::Binary::Header();
+    navMesh.m_aSections.push_back(section);
+    return navMesh;
 }
 
 int RecastAdapter::getVertCount() const {
@@ -884,24 +832,13 @@ void RecastAdapter::addConvexVolume(const Json::PfBox& pfBox, const unsigned cha
     inputGeom->addConvexVolume(verts, 4, pfBox.pos.z - pfBox.scale.z / 2 - 0.5, pfBox.pos.z + pfBox.scale.z / 2, area);
 }
 
-const ConvexVolume* RecastAdapter::getConvexVolumes() const {
-    return inputGeom->getConvexVolumes();
-}
-
-int RecastAdapter::getConvexVolumeCount() const {
-    return inputGeom->getConvexVolumeCount();
-}
-
 void RecastAdapter::clearConvexVolumes() const {
-    const int count = inputGeom->getConvexVolumeCount();
-    for (int i = 0; i < count; i++) {
-        inputGeom->deleteConvexVolume(0);
-    }
+    inputGeom->clearConvexVolumes();
 }
 
 dtPolyRef RecastAdapter::getPolyRefForLink(const dtLink& link) const {
-    const dtNavMesh* mesh = sample->getNavMesh();
-    const dtNavMesh* cmesh = sample->getNavMesh();
+    const dtNavMesh* mesh = tileMesh->getNavMesh();
+    const dtNavMesh* cmesh = tileMesh->getNavMesh();
     const dtMeshTile* targetTile = nullptr;
     const dtPoly* targetPoly = nullptr;
 
@@ -933,7 +870,7 @@ dtPolyRef RecastAdapter::getPolyRefForLink(const dtLink& link) const {
 bool RecastAdapter::pfWaypointsConnected(const dtNavMeshQuery* navQuery, const dtQueryFilter* queryFilter,
     const Vec3& recastStart, const Vec3& recastEnd, const float maxPathCost) const {
     const dtNavMeshQuery* navMeshQuery = navQuery != nullptr ? navQuery
-        : sample != nullptr                                  ? sample->getNavMeshQuery()
+        : tileMesh != nullptr                                ? tileMesh->getNavMeshQuery()
                                                              : nullptr;
     if (!navMeshQuery) {
         return false;
@@ -984,9 +921,6 @@ dtPolyRef RecastAdapter::getAdjacentPoly(const dtPolyRef polyRef, const int edge
         if (link.edge == edgeIndex) {
             return getPolyRefForLink(link);
         }
-        //        if (link.edge > edgeIndex) { // TODO: Check if this was needed. I think it was just an optimization
-        //            break;
-        //        }
     }
     return 0;
 }
@@ -1016,7 +950,7 @@ void RecastAdapter::setMarker(const SceneMeshHitTestResult& result) {
     const bool hasSceneIdentity = selectedObject.size() >= 33 && selectedObject[16] == '_' &&
         std::all_of(selectedObject.begin(), selectedObject.begin() + 16, isHex) &&
         std::all_of(selectedObject.begin() + 17, selectedObject.begin() + 33, isHex);
-    if (Scene::getInstance().sceneLoaded && hasSceneIdentity) {
+    if (Scene::getInstance().state.loaded && hasSceneIdentity) {
         if (const auto mesh = Scene::getInstance().findMeshByHashAndIdAndPos(
                 selectedObject.substr(0, 16), selectedObject.substr(17, 16), markerPosition);
             mesh != nullptr) {
@@ -1071,65 +1005,65 @@ SceneMeshHitTestResult RecastAdapter::doHitTest(const int mx, const int my) {
 
 void RecastAdapter::loadSettings() const {
     const ProjectSettings& projectSettings = ProjectSettings::getInstance();
-    sample->m_cellSize = static_cast<float>(atof(projectSettings.getValue("Recast", "cellSize")));
-    sample->m_cellHeight = static_cast<float>(atof(projectSettings.getValue("Recast", "cellHeight")));
-    sample->m_agentHeight = static_cast<float>(atof(projectSettings.getValue("Recast", "agentHeight")));
-    sample->m_agentRadius = static_cast<float>(atof(projectSettings.getValue("Recast", "agentRadius")));
-    sample->m_agentMaxClimb = static_cast<float>(atof(projectSettings.getValue("Recast", "agentMaxClimb")));
-    sample->m_agentMaxSlope = static_cast<float>(atof(projectSettings.getValue("Recast", "agentMaxSlope")));
-    sample->m_regionMinSize = static_cast<float>(atof(projectSettings.getValue("Recast", "regionMinSize")));
-    sample->m_regionMergeSize = static_cast<float>(atof(projectSettings.getValue("Recast", "regionMergeSize")));
+    tileMesh->cellSize = static_cast<float>(atof(projectSettings.getValue("Recast", "cellSize")));
+    tileMesh->cellHeight = static_cast<float>(atof(projectSettings.getValue("Recast", "cellHeight")));
+    tileMesh->agentHeight = static_cast<float>(atof(projectSettings.getValue("Recast", "agentHeight")));
+    tileMesh->agentRadius = static_cast<float>(atof(projectSettings.getValue("Recast", "agentRadius")));
+    tileMesh->agentMaxClimb = static_cast<float>(atof(projectSettings.getValue("Recast", "agentMaxClimb")));
+    tileMesh->agentMaxSlope = static_cast<float>(atof(projectSettings.getValue("Recast", "agentMaxSlope")));
+    tileMesh->regionMinSize = static_cast<float>(atof(projectSettings.getValue("Recast", "regionMinSize")));
+    tileMesh->regionMergeSize = static_cast<float>(atof(projectSettings.getValue("Recast", "regionMergeSize")));
     if (const char* partitionTypeStr(projectSettings.getValue("Recast", "partitionType"));
         strcmp(partitionTypeStr, "SAMPLE_PARTITION_MONOTONE") == 0) {
-        sample->m_partitionType = SAMPLE_PARTITION_MONOTONE;
+        tileMesh->partitionType = RecastPartitionType::Monotone;
     } else if (strcmp(partitionTypeStr, "SAMPLE_PARTITION_LAYERS") == 0) {
-        sample->m_partitionType = SAMPLE_PARTITION_LAYERS;
+        tileMesh->partitionType = RecastPartitionType::Layers;
     } else {
-        sample->m_partitionType = SAMPLE_PARTITION_WATERSHED;
+        tileMesh->partitionType = RecastPartitionType::Watershed;
     }
-    sample->m_filterLowHangingObstacles =
+    tileMesh->filterLowHangingObstacles =
         static_cast<bool>(atoi(projectSettings.getValue("Recast", "filterLowHangingObstacles")));
-    sample->m_filterLedgeSpans = static_cast<bool>(atoi(projectSettings.getValue("Recast", "filterLedgeSpans")));
-    sample->m_filterWalkableLowHeightSpans =
+    tileMesh->filterLedgeSpans = static_cast<bool>(atoi(projectSettings.getValue("Recast", "filterLedgeSpans")));
+    tileMesh->filterWalkableLowHeightSpans =
         static_cast<bool>(atoi(projectSettings.getValue("Recast", "filterWalkableLowHeightSpans")));
-    sample->m_edgeMaxLen = static_cast<float>(atof(projectSettings.getValue("Recast", "polygonizationEdgeMaxLen")));
-    sample->m_edgeMaxError = static_cast<float>(atof(projectSettings.getValue("Recast", "polygonizationEdgeMaxError")));
-    sample->m_vertsPerPoly = static_cast<float>(atof(projectSettings.getValue("Recast", "polygonizationVertsPerPoly")));
-    sample->m_detailSampleDist = static_cast<float>(atof(projectSettings.getValue("Recast", "detailSampleDist")));
-    sample->m_detailSampleMaxError =
+    tileMesh->edgeMaxLen = static_cast<float>(atof(projectSettings.getValue("Recast", "polygonizationEdgeMaxLen")));
+    tileMesh->edgeMaxError = static_cast<float>(atof(projectSettings.getValue("Recast", "polygonizationEdgeMaxError")));
+    tileMesh->vertsPerPoly = static_cast<float>(atof(projectSettings.getValue("Recast", "polygonizationVertsPerPoly")));
+    tileMesh->detailSampleDist = static_cast<float>(atof(projectSettings.getValue("Recast", "detailSampleDist")));
+    tileMesh->detailSampleMaxError =
         static_cast<float>(atof(projectSettings.getValue("Recast", "detailSampleMaxError")));
-    sample->m_tileSize = static_cast<float>(atof(projectSettings.getValue("Recast", "tilingTileSize")));
+    tileMesh->tileSize = static_cast<float>(atof(projectSettings.getValue("Recast", "tilingTileSize")));
 }
 
 void RecastAdapter::saveSettings() const {
     ProjectSettings& projectSettings = ProjectSettings::getInstance();
-    projectSettings.setValue("Recast", "cellSize", std::to_string(sample->m_cellSize));
-    projectSettings.setValue("Recast", "cellHeight", std::to_string(sample->m_cellHeight));
-    projectSettings.setValue("Recast", "agentHeight", std::to_string(sample->m_agentHeight));
-    projectSettings.setValue("Recast", "agentRadius", std::to_string(sample->m_agentRadius));
-    projectSettings.setValue("Recast", "agentMaxClimb", std::to_string(sample->m_agentMaxClimb));
-    projectSettings.setValue("Recast", "agentMaxSlope", std::to_string(sample->m_agentMaxSlope));
-    projectSettings.setValue("Recast", "regionMinSize", std::to_string(sample->m_regionMinSize));
-    projectSettings.setValue("Recast", "regionMergeSize", std::to_string(sample->m_regionMergeSize));
+    projectSettings.setValue("Recast", "cellSize", std::to_string(tileMesh->cellSize));
+    projectSettings.setValue("Recast", "cellHeight", std::to_string(tileMesh->cellHeight));
+    projectSettings.setValue("Recast", "agentHeight", std::to_string(tileMesh->agentHeight));
+    projectSettings.setValue("Recast", "agentRadius", std::to_string(tileMesh->agentRadius));
+    projectSettings.setValue("Recast", "agentMaxClimb", std::to_string(tileMesh->agentMaxClimb));
+    projectSettings.setValue("Recast", "agentMaxSlope", std::to_string(tileMesh->agentMaxSlope));
+    projectSettings.setValue("Recast", "regionMinSize", std::to_string(tileMesh->regionMinSize));
+    projectSettings.setValue("Recast", "regionMergeSize", std::to_string(tileMesh->regionMergeSize));
     projectSettings.setValue(
-        "Recast", "filterLowHangingObstacles", std::to_string(sample->m_filterLowHangingObstacles));
-    projectSettings.setValue("Recast", "filterLedgeSpans", std::to_string(sample->m_filterLedgeSpans));
+        "Recast", "filterLowHangingObstacles", std::to_string(tileMesh->filterLowHangingObstacles));
+    projectSettings.setValue("Recast", "filterLedgeSpans", std::to_string(tileMesh->filterLedgeSpans));
     projectSettings.setValue(
-        "Recast", "filterWalkableLowHeightSpans", std::to_string(sample->m_filterWalkableLowHeightSpans));
-    projectSettings.setValue("Recast", "polygonizationEdgeMaxLen", std::to_string(sample->m_edgeMaxLen));
-    projectSettings.setValue("Recast", "polygonizationEdgeMaxError", std::to_string(sample->m_edgeMaxError));
-    projectSettings.setValue("Recast", "polygonizationVertsPerPoly", std::to_string(sample->m_vertsPerPoly));
-    projectSettings.setValue("Recast", "detailSampleDist", std::to_string(sample->m_detailSampleDist));
-    projectSettings.setValue("Recast", "detailSampleMaxError", std::to_string(sample->m_detailSampleMaxError));
-    projectSettings.setValue("Recast", "tilingTileSize", std::to_string(sample->m_tileSize));
-    switch (sample->m_partitionType) {
-    case SAMPLE_PARTITION_MONOTONE:
+        "Recast", "filterWalkableLowHeightSpans", std::to_string(tileMesh->filterWalkableLowHeightSpans));
+    projectSettings.setValue("Recast", "polygonizationEdgeMaxLen", std::to_string(tileMesh->edgeMaxLen));
+    projectSettings.setValue("Recast", "polygonizationEdgeMaxError", std::to_string(tileMesh->edgeMaxError));
+    projectSettings.setValue("Recast", "polygonizationVertsPerPoly", std::to_string(tileMesh->vertsPerPoly));
+    projectSettings.setValue("Recast", "detailSampleDist", std::to_string(tileMesh->detailSampleDist));
+    projectSettings.setValue("Recast", "detailSampleMaxError", std::to_string(tileMesh->detailSampleMaxError));
+    projectSettings.setValue("Recast", "tilingTileSize", std::to_string(tileMesh->tileSize));
+    switch (tileMesh->partitionType) {
+    case RecastPartitionType::Monotone:
         projectSettings.setValue("Recast", "partitionType", "SAMPLE_PARTITION_MONOTONE");
         break;
-    case SAMPLE_PARTITION_LAYERS:
+    case RecastPartitionType::Layers:
         projectSettings.setValue("Recast", "partitionType", "SAMPLE_PARTITION_LAYERS");
         break;
-    case SAMPLE_PARTITION_WATERSHED:
+    case RecastPartitionType::Watershed:
     default:
         projectSettings.setValue("Recast", "partitionType", "SAMPLE_PARTITION_WATERSHED");
         break;
@@ -1255,7 +1189,7 @@ Vec3 RecastAdapter::calculateCentroid(dtNavMeshQuery* navQuery, const dtPolyRef 
 }
 
 const dtNavMesh* RecastAdapter::getNavMesh() const {
-    return sample->getNavMesh();
+    return tileMesh->getNavMesh();
 }
 
 /**
@@ -1269,7 +1203,7 @@ const dtNavMesh* RecastAdapter::getNavMesh() const {
 std::vector<dtPolyRef> RecastAdapter::getClosestReachablePolys(
     dtNavMeshQuery* navQuery, const Vec3 navpowerPos, const dtPolyRef start, const int maxPolys) const {
     std::vector<dtPolyRef> polys;
-    const dtNavMesh* navMesh = sample->getNavMesh();
+    const dtNavMesh* navMesh = tileMesh->getNavMesh();
     if (!navMesh || !navQuery || start == 0) {
         return polys;
     }
@@ -1325,7 +1259,7 @@ std::vector<dtPolyRef> RecastAdapter::getClosestReachablePolys(
 std::vector<dtPolyRef> RecastAdapter::getClosestPolys(
     dtNavMeshQuery* navQuery, const Vec3 navPowerPos, const int maxPolys) const {
     std::vector<dtPolyRef> polys;
-    const dtNavMesh* navMesh = sample->getNavMesh();
+    const dtNavMesh* navMesh = tileMesh->getNavMesh();
     if (!navMesh || !navQuery) {
         return polys;
     }

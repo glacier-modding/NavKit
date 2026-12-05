@@ -33,6 +33,7 @@ SOFTWARE.
 #include <fstream>
 #include <functional>
 #include <set>
+#include <sstream>
 #include <limits>
 
 #include "../../../include/NavKit/module/Logger.h"
@@ -278,6 +279,10 @@ namespace NavPower {
             } else {
                 m_usageFlags = AreaUsageFlags::AREA_FLAT;
             }
+            setDefaultFlags();
+        }
+
+        void Binary::Area::setDefaultFlags() {
             m_flags.m_flags1 = 0x1FC0000;
             m_flags.m_flags2 = 0;
             m_flags.SetIslandNum(262143);
@@ -346,15 +351,19 @@ namespace NavPower {
             }
             simdjson::ondemand::object m_posJson = p_Json["Position"];
             m_pos.readJson(m_posJson);
+            auto result = p_Json.find_field("Type");
+            if (result.error() == simdjson::SUCCESS) {
+                setDefaultFlags(EdgeTypeStringToEnumValue(std::string{std::string_view(p_Json["Type"])}));
+            } else {
+                setDefaultFlags(EDGE_NORMAL);
+            }
+        }
+
+        void Binary::Edge::setDefaultFlags(const EdgeType p_EdgeType) {
             m_flags1 = 0xFFFF0000;
             SetPartition(false);
             SetObID(0);
-            auto result = p_Json.find_field("Type");
-            if (result.error() == simdjson::SUCCESS) {
-                SetType(EdgeTypeStringToEnumValue(std::string{std::string_view(p_Json["Type"])}));
-            } else {
-                SetType(EDGE_NORMAL);
-            }
+            SetType(p_EdgeType);
         }
 
         void Edge::updateAdjacentDistances(const Area* m_pParentArea) {
@@ -488,9 +497,6 @@ namespace NavPower {
             edge->readJson(edgeJson);
             m_edges.push_back(edge);
         }
-        m_area->m_pos = CalculateCentroid();
-        m_area->m_flags.SetNumEdges(m_edges.size());
-        m_area->m_flags.SetBasisVert(CalculateBasisVert());
     }
 
     void Area::writeBinary(std::ostream& f, std::map<Binary::Area*, Binary::Area*>* s_AreaPointerToOffsetPointerMap) {
@@ -977,17 +983,12 @@ namespace NavPower {
             a_Area.readJson(areaJson);
             m_areas.push_back(a_Area);
         }
-        uint32_t s_areaBytes = 0;
-        uint64_t s_AreaIndex = 0;
         std::map<uint64_t, Binary::Area*> s_AreaIndexToPointerMap = AreaIndexToPointerMap();
         for (auto& area : m_areas) {
-            s_areaBytes += sizeof(Binary::Area) + sizeof(Binary::Edge) * area.m_edges.size();
-            float s_radius = -1.;
             for (Binary::Edge* edge : area.m_edges) {
-                s_radius = std::max(s_radius, area.m_area->m_pos.DistanceTo(edge->m_pos));
                 if (reinterpret_cast<uint64_t>(edge->m_pAdjArea) != 0) {
                     // Convert index of adjacent area + 1 back to Area pointer
-                    s_AreaIndex = reinterpret_cast<uint64_t>(edge->m_pAdjArea);
+                    const uint64_t s_AreaIndex = reinterpret_cast<uint64_t>(edge->m_pAdjArea);
                     std::map<uint64_t, Binary::Area*>::const_iterator s_MapPosition =
                         s_AreaIndexToPointerMap.find(s_AreaIndex);
                     if (s_MapPosition == s_AreaIndexToPointerMap.end()) {
@@ -997,14 +998,36 @@ namespace NavPower {
                     }
                 }
             }
+        }
+        finalize();
+    }
+
+    void NavGraph::finalize() {
+        for (auto& area : m_areas) {
+            area.m_area->setDefaultFlags();
+            for (Binary::Edge* edge : area.m_edges) {
+                edge->setDefaultFlags(edge->GetType());
+            }
+            area.m_area->m_pos = area.CalculateCentroid();
+            area.m_area->m_flags.SetNumEdges(area.m_edges.size());
+            area.m_area->m_flags.SetBasisVert(area.CalculateBasisVert());
+        }
+        uint32_t s_areaBytes = 0;
+        for (auto& area : m_areas) {
+            s_areaBytes += sizeof(Binary::Area) + sizeof(Binary::Edge) * area.m_edges.size();
+            float s_radius = -1.;
+            for (const Binary::Edge* edge : area.m_edges) {
+                s_radius = std::max(s_radius, area.m_area->m_pos.DistanceTo(edge->m_pos));
+            }
             area.m_area->m_radius = s_radius;
         }
         m_hdr->m_areaBytes = s_areaBytes;
 
-        for (auto area : m_areas) {
+        for (const auto& area : m_areas) {
             area.updateAdjacentDistances();
         }
 
+        // A nav graph read from a NAVP points into the file's data, so the tree is always allocated anew.
         m_kdTreeData = new Binary::KDTreeData();
 
         // Calculate Bbox Areas and Edges
@@ -1306,8 +1329,15 @@ namespace NavPower {
         for (const auto& navGraphJson : p_SectionJson["NavGraphs"]) {
             NavGraph s_NavGraph;
             s_NavGraph.readJson(navGraphJson, s_IsKnt);
-            m_hdr->m_size += s_NavGraph.m_hdr->m_totalBytes;
             m_aNavGraphs.push_back(s_NavGraph);
+        }
+        updateSize();
+    }
+
+    void Section::updateSize() {
+        m_hdr->m_size = sizeof(Binary::NavSetHeader);
+        for (const auto& s_NavGraph : m_aNavGraphs) {
+            m_hdr->m_size += s_NavGraph.m_hdr->m_totalBytes;
         }
         m_setHdr->m_numGraphs = static_cast<uint32_t>(m_aNavGraphs.size());
     }
@@ -1376,7 +1406,6 @@ namespace NavPower {
             throw std::runtime_error("This version of NavWeakness only supports version 0.3");
         }
         m_hdr = new Binary::Header();
-        m_hdr->m_imageSize = 0;
         auto s_Game = std::string{std::string_view(s_NavMeshDocument["Game"])};
         m_isKnt = s_Game == "Knt";
 
@@ -1385,33 +1414,31 @@ namespace NavPower {
             Section s_Section;
             s_Section.readJson(s_SectionJson, m_isKnt);
             m_aSections.push_back(s_Section);
-            // Set size fields
+        }
+        // The checksum is recalculated in case the JSON file was edited by hand.
+        updateSizeAndChecksum();
+    }
+
+    void NavMesh::finalize() {
+        for (auto& s_Section : m_aSections) {
+            for (auto& s_NavGraph : s_Section.m_aNavGraphs) {
+                s_NavGraph.finalize();
+            }
+            s_Section.updateSize();
+        }
+        updateSizeAndChecksum();
+    }
+
+    void NavMesh::updateSizeAndChecksum() {
+        m_hdr->m_imageSize = 0;
+        for (const auto& s_Section : m_aSections) {
             m_hdr->m_imageSize += sizeof(Binary::SectionHeader) + s_Section.m_hdr->m_size;
         }
-
-        // Recalculate the checksum in case the JSON file was manually edited
-        // Write the Navmesh to a temporary NAVP binary file
-        std::string p_ChecksumCalculationTempPath(p_NavGraphJsonPath);
-        p_ChecksumCalculationTempPath.append(".TEMP");
-        std::filesystem::remove(p_ChecksumCalculationTempPath);
-        std::ofstream fileOutputStream(p_ChecksumCalculationTempPath, std::ios::out | std::ios::binary | std::ios::app);
-        writeBinary(fileOutputStream);
-        // Read the entire file to memory.
-        fileOutputStream.close();
-        if (!std::filesystem::is_regular_file(p_NavGraphJsonPath))
-            throw std::runtime_error("Input path is not a regular file.");
-        const long s_FileSize = std::filesystem::file_size(p_ChecksumCalculationTempPath);
-        std::ifstream s_FileStream(p_ChecksumCalculationTempPath, std::ios::in | std::ios::binary);
-        if (!s_FileStream)
-            throw std::runtime_error("Error creating input file stream.");
-        void* s_FileData = malloc(s_FileSize);
-        s_FileStream.read(static_cast<char*>(s_FileData), s_FileSize);
-        s_FileStream.close();
-        std::filesystem::remove(p_ChecksumCalculationTempPath);
-        const auto s_FileStartPtr = reinterpret_cast<uintptr_t>(s_FileData);
-        const uint32_t s_Checksum = CalculateChecksum(
-            reinterpret_cast<void*>(s_FileStartPtr + sizeof(Binary::Header)), (s_FileSize - sizeof(Binary::Header)));
-        m_hdr->m_checksum = s_Checksum;
+        std::ostringstream s_Binary(std::ios::out | std::ios::binary);
+        writeBinary(s_Binary);
+        std::string s_Data = s_Binary.str();
+        m_hdr->m_checksum = CalculateChecksum(
+            s_Data.data() + sizeof(Binary::Header), static_cast<uint32_t>(s_Data.size() - sizeof(Binary::Header)));
     }
 
     void NavMesh::writeJson(std::ofstream& f) {

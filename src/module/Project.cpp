@@ -303,11 +303,11 @@ ProjectFile Project::captureCurrentProject() {
         return source.kind == FileSource::Kind::None ? FileSource::generated() : source;
     };
     ProjectFile project;
-    project.scene = loadedSource(Scene::getInstance().sceneLoaded, Scene::getInstance().source);
-    project.sceneMesh = loadedSource(SceneMesh::getInstance().glbLoaded, SceneMesh::getInstance().source);
-    project.navp = loadedSource(Navp::getInstance().navpLoaded, Navp::getInstance().source);
-    project.airg = loadedSource(Airg::getInstance().airgLoaded, Airg::getInstance().source);
-    project.gfxf = loadedSource(Gfxf::getInstance().gfxfLoaded, Gfxf::getInstance().source);
+    project.scene = loadedSource(Scene::getInstance().state.loaded, Scene::getInstance().source);
+    project.sceneMesh = loadedSource(SceneMesh::getInstance().state.loaded, SceneMesh::getInstance().source);
+    project.navp = loadedSource(Navp::getInstance().state.loaded, Navp::getInstance().source);
+    project.airg = loadedSource(Airg::getInstance().state.loaded, Airg::getInstance().source);
+    project.gfxf = loadedSource(Gfxf::getInstance().state.loaded, Gfxf::getInstance().source);
     for (const auto& [file, crowdKey] : Crmd::getInstance().crowdMapSources()) {
         project.crmds.push_back({loadedSource(true, file), crowdKey});
     }
@@ -530,7 +530,7 @@ void Project::queueLoadSteps(const ProjectFile& project) {
             scene.loadSceneFromFile(path, FileSource::disk(path));
             return true;
         },
-        unsupported, [&scene] { return scene.loading.load(); }, [&scene] { return scene.sceneLoaded; });
+        unsupported, [&scene] { return scene.state.loading.load(); }, [&scene] { return scene.state.loaded.load(); });
 
     SceneMesh& sceneMesh = SceneMesh::getInstance();
     addStep(
@@ -539,7 +539,8 @@ void Project::queueLoadSteps(const ProjectFile& project) {
             sceneMesh.loadGlbFromFile(path, FileSource::disk(path));
             return true;
         },
-        unsupported, [&sceneMesh] { return sceneMesh.isLoadingGlb(); }, [&sceneMesh] { return sceneMesh.glbLoaded; });
+        unsupported, [&sceneMesh] { return sceneMesh.isLoadingGlb(); },
+        [&sceneMesh] { return sceneMesh.state.loaded.load(); });
 
     Navp& navp = Navp::getInstance();
     addStep(
@@ -553,7 +554,7 @@ void Project::queueLoadSteps(const ProjectFile& project) {
                 Rpkg::displayNameForHash(Navp::navpHashIoiStringMap, Navp::navpHashIoiStringMapMutex, hash);
             return Navp::extractNavpFromRpkgs(hash);
         },
-        [&navp] { return navp.loading; }, [&navp] { return navp.navpLoaded; });
+        [&navp] { return navp.state.loading.load(); }, [&navp] { return navp.state.loaded.load(); });
 
     Airg& airg = Airg::getInstance();
     addStep(
@@ -567,7 +568,7 @@ void Project::queueLoadSteps(const ProjectFile& project) {
                 Rpkg::displayNameForHash(Airg::airgHashIoiStringMap, Airg::airgHashIoiStringMapMutex, hash);
             return Airg::extractAirgFromRpkgs(hash);
         },
-        [&airg] { return airg.airgLoading; }, [&airg] { return airg.airgLoaded; });
+        [&airg] { return airg.state.loading.load(); }, [&airg] { return airg.state.loaded.load(); });
 
     Crmd& crmd = Crmd::getInstance();
     for (const CrmdSource& source : project.crmds) {
@@ -585,7 +586,7 @@ void Project::queueLoadSteps(const ProjectFile& project) {
                     {{hash, Rpkg::displayNameForHash(Crmd::crmdHashIoiStringMap, Crmd::crmdHashIoiStringMapMutex, hash),
                         crowdKey}});
             },
-            [&crmd] { return crmd.loading.load(); },
+            [&crmd] { return crmd.state.loading.load(); },
             [&crmd, countBeforeLoad] { return crmd.crowdMapCount() > *countBeforeLoad; });
     }
 
@@ -605,15 +606,15 @@ void Project::queueLoadSteps(const ProjectFile& project) {
                 return Voxl::extractVoxlsFromRpkgs({{hash,
                     Rpkg::displayNameForHash(Voxl::voxlHashIoiStringMap, Voxl::voxlHashIoiStringMapMutex, hash)}});
             },
-            [&voxl] { return voxl.loading.load(); },
+            [&voxl] { return voxl.state.loading.load(); },
             [&voxl, countBeforeLoad] { return voxl.loadedTotal() > *countBeforeLoad; });
     }
 
     Gfxf& gfxf = Gfxf::getInstance();
     addStep(
         "Gfxf", project.gfxf, [&gfxf](const std::string& path) { return gfxf.loadGfxfFromFile(path); },
-        [](const std::string& hash) { return Gfxf::extractGfxfFromRpkgs(hash); }, [&gfxf] { return gfxf.loading; },
-        [&gfxf] { return gfxf.gfxfLoaded; });
+        [](const std::string& hash) { return Gfxf::extractGfxfFromRpkgs(hash); },
+        [&gfxf] { return gfxf.state.loading.load(); }, [&gfxf] { return gfxf.state.loaded.load(); });
 
     if (loadSteps.empty()) {
         finishLoad();
@@ -657,7 +658,7 @@ void Project::exportProject() {
     exportTasks.clear();
 
     Scene& scene = Scene::getInstance();
-    if (scene.sceneLoaded && scene.source.kind != FileSource::Kind::Rpkg) {
+    if (scene.state.loaded && scene.source.kind != FileSource::Kind::Rpkg) {
         const std::string path = target(name + ".nav.json");
         exportTasks.push_back({"Scene", path,
             [&scene, path] {
@@ -671,9 +672,9 @@ void Project::exportProject() {
     }
 
     SceneMesh& sceneMesh = SceneMesh::getInstance();
-    if (sceneMesh.glbLoaded && sceneMesh.source.kind != FileSource::Kind::Rpkg) {
+    if (sceneMesh.state.loaded && sceneMesh.source.kind != FileSource::Kind::Rpkg) {
         const std::string path = target(name + ".glb");
-        exportTasks.push_back({"GLB", path, [from = sceneMesh.lastGlbFileName, path] { return copyFileTo(from, path); },
+        exportTasks.push_back({"GLB", path, [from = sceneMesh.loadedGlbFile, path] { return copyFileTo(from, path); },
             [&sceneMesh, path] { sceneMesh.source = FileSource::disk(path); }});
     }
     if (sceneMesh.blendFileBuilt) {
@@ -684,7 +685,7 @@ void Project::exportProject() {
     }
 
     Navp& navp = Navp::getInstance();
-    if (navp.navpLoaded && navp.source.kind != FileSource::Kind::Rpkg) {
+    if (navp.state.loaded && navp.source.kind != FileSource::Kind::Rpkg) {
         const std::string path = target(name + ".NAVP");
         exportTasks.push_back({"Navp", path,
             [&navp, path] {
@@ -698,7 +699,7 @@ void Project::exportProject() {
     }
 
     Airg& airg = Airg::getInstance();
-    if (airg.airgLoaded && airg.source.kind != FileSource::Kind::Rpkg) {
+    if (airg.state.loaded && airg.source.kind != FileSource::Kind::Rpkg) {
         const std::string path = target(name + ".AIRG");
         exportTasks.push_back({"Airg", path,
             [&airg, path] {
@@ -756,7 +757,7 @@ void Project::exportProject() {
     }
 
     Gfxf& gfxf = Gfxf::getInstance();
-    if (gfxf.gfxfLoaded && gfxf.source.kind != FileSource::Kind::Rpkg) {
+    if (gfxf.state.loaded && gfxf.source.kind != FileSource::Kind::Rpkg) {
         if (!gfxf.canSave()) {
             Logger::log(NK_WARN, "The loaded map has no GFX data to export (SWF files cannot be saved), skipping it.");
         } else {

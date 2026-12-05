@@ -22,9 +22,7 @@
 #include <wx/stattext.h>
 #include <wx/msgdlg.h>
 
-Scene::Scene() :
-    sceneLoaded(false), showBBox(true), showAxes(true), version(2), loadSceneName("Load NavKit Scene"),
-    saveSceneName("Save NavKit Scene") {
+Scene::Scene() : showBBox(true), showAxes(true), version(2) {
     resetBBoxDefaults();
 }
 
@@ -46,19 +44,6 @@ char* Scene::openLoadSceneFileDialog() {
 char* Scene::openSaveSceneFileDialog() {
     nfdu8filteritem_t filters[1] = {{"Nav.json files", "nav.json"}};
     return FileUtil::openNfdSaveDialog(filters, 1, "output.nav.json");
-}
-
-void Scene::setLastLoadFileName(const char* fileName) {
-    if (std::filesystem::exists(fileName) && !std::filesystem::is_directory(fileName)) {
-        loadSceneName = fileName;
-        lastLoadSceneFile = loadSceneName.data();
-        loadSceneName = loadSceneName.substr(loadSceneName.find_last_of("/\\") + 1);
-    }
-}
-
-void Scene::setLastSaveFileName(char* fileName) {
-    saveSceneName = fileName;
-    saveSceneName = saveSceneName.substr(saveSceneName.find_last_of("/\\") + 1);
 }
 
 void Scene::loadMeshes(
@@ -88,7 +73,7 @@ void Scene::loadPfBoxes(
     }
     pfBoxes.readPathfindingBBoxes();
     if (includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
-        if (SceneMesh::getInstance().glbLoaded) {
+        if (SceneMesh::getInstance().state.loaded) {
             RecastAdapter::getInstance().setSceneBBoxToMesh();
         }
     } else {
@@ -281,7 +266,7 @@ void Scene::loadPrimMatis(
 
 void Scene::loadScene(
     const std::string& fileName, const std::function<void()>& callback, const std::function<void()>& errorCallback) {
-    sceneLoaded = false;
+    state.loaded = false;
     loadErrors.clear();
     Menu::updateMenuState();
 
@@ -514,16 +499,16 @@ void Scene::handleOpenSceneClicked() {
 }
 
 void Scene::loadSceneFromFile(const std::string& fileName, const FileSource& fileSource) {
-    setLastLoadFileName(fileName.c_str());
+    loadedSceneFile = fileName;
     Logger::log(NK_INFO, "Loading nav.json file: '%s'...", fileName.c_str());
     source = fileSource;
-    loading = true;
+    state.loading = true;
     backgroundWorker.emplace(
         &Scene::loadScene, this, fileName,
         [fileName]() {
             Scene& scene = getInstance();
-            scene.sceneLoaded = true;
-            scene.loading = false;
+            scene.state.loaded = true;
+            scene.state.loading = false;
             Menu::updateMenuState();
             Logger::log(NK_INFO, ("Done loading nav.json file: '" + fileName + "'.").c_str());
         },
@@ -533,7 +518,6 @@ void Scene::loadSceneFromFile(const std::string& fileName, const FileSource& fil
 void Scene::handleSaveSceneClicked() {
     if (char* fileName = openSaveSceneFileDialog()) {
         std::string fileNameStr = fileName;
-        setLastSaveFileName(fileName);
         std::string msg = "Saving NavKit Scene file: '";
         msg += fileName;
         msg += "'...";
@@ -571,12 +555,9 @@ void Scene::resetBBoxDefaults() {
 }
 
 void Scene::clear() {
-    sceneLoaded = false;
-    loading = false;
+    state.reset();
     source = {};
-    lastLoadSceneFile.clear();
-    loadSceneName = "Load NavKit Scene";
-    saveSceneName = "Save NavKit Scene";
+    loadedSceneFile.clear();
     version = 2;
     gates.clear();
     rooms.clear();

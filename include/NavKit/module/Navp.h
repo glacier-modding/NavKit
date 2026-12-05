@@ -6,15 +6,18 @@
 #include <optional>
 #include <thread>
 #include <atomic>
+#include <functional>
 #include <wx/dialog.h>
 #include <GL/glew.h>
 
 #include "../../NavWeakness/NavPower.h"
 #include "../model/FileSource.h"
 #include "../model/Json.h"
+#include "../model/ResourceState.h"
 #include "../util/AbsolutionResources.h"
 
 struct Vec3;
+class RecastAdapter;
 
 namespace NavPower {
     class Area;
@@ -74,11 +77,6 @@ public:
         return instance;
     }
 
-    static Navp& getAirgInstance() {
-        static Navp instance;
-        return instance;
-    }
-
     void renderExclusionBoxes() const;
 
     void renderPlannerExcludedBridgeBoxes() const;
@@ -90,8 +88,6 @@ public:
     void renderNavMeshForHitTest() const;
 
     void renderKdTree();
-
-    void finalizeBuild();
 
     static void updateNavpDialogControls(wxDialog* dialog);
 
@@ -139,7 +135,7 @@ public:
     std::optional<NavPower::BBox> selectedLeafBBox;
     int selectedPfSeedPointIndex;
     int selectedExclusionBoxIndex;
-    bool navpLoaded;
+    ResourceState state;
     bool showNavp;
     bool showKdTree;
     bool showNavpIndices;
@@ -150,20 +146,13 @@ public:
     bool doNavpHitTest;
     bool doNavpExclusionBoxHitTest;
     bool doNavpPfSeedPointHitTest;
-    bool loading;
     FileSource source;
-
-    bool stairsCheckboxValue;
 
     std::map<NavPower::Binary::Area*, int> binaryAreaToAreaIndexMap;
 
     std::string loadedNavpText;
 
     static std::string selectedRpkgNavp;
-
-    void setLastLoadFileName(const char* fileName);
-
-    void setLastSaveFileName(const char* fileName);
 
     bool loadNavpFromFile(const std::string& fileName);
 
@@ -189,18 +178,24 @@ public:
 
     static void updateExclusionBoxConvexVolumes();
 
-    void setStairsFlags() const;
+    /// Flags the areas steep enough to be stairs, leaving planner-excluded areas alone.
+    static void setStairsFlags(NavPower::NavMesh& targetNavMesh);
 
-    void joinBridges() const;
+    /// Joins the planner-excluded bridge boxes of the scene to the nav mesh.
+    static void joinBridges(NavPower::NavMesh& targetNavMesh);
 
-    void loadNavMesh(const std::string& fileName, bool isFromJson, bool isFromBuildingNavp, bool isFromBuildingAirg);
+    void loadNavMesh(const std::string& fileName, bool isFromJson);
+
+    /// Loads the nav mesh Recast built with the adapter, with the stairs flagged and, for the Navp (not the AIRG's
+    /// Navp), the planner-excluded bridges joined.
+    void loadBuiltNavMesh(const RecastAdapter& adapter);
+
+    /// Replaces the Recast adapter's Detour nav mesh with one built from the Navp's areas, which the AIRG is generated
+    /// from, unless it is already up to date. Returns false if it could not be built.
+    bool buildDetourNavMesh();
 
     /// Loads an Absolution NMSH by converting it to a Navp JSON first.
     void loadNmsh(const std::string& fileName);
-
-    std::atomic<bool> navpBuildDone{false};
-
-    bool building;
 
     std::optional<std::jthread> backgroundWorker;
 
@@ -212,6 +207,9 @@ public:
     static std::mutex navpHashIoiStringMapMutex;
 
 private:
+    /// Replaces the nav mesh with the one made by makeNavMesh, logging and reporting errors with the description.
+    void replaceNavMesh(const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh);
+
     static bool areaIsStairs(const NavPower::Area& area);
 
     bool selectedAreaHasUsage(NavPower::AreaUsageFlags usage) const;
@@ -222,9 +220,6 @@ private:
 
     static char* openSaveNavpFileDialog();
 
-    std::string loadNavpName;
-    std::string lastLoadNavpFile;
-    std::string saveNavpName;
-    std::string lastSaveNavpFile;
-    std::string outputNavpFilename = "output.navp";
+    /// Whether the Recast adapter's Detour nav mesh was built from the current areas.
+    std::atomic<bool> detourNavMeshCurrent{false};
 };
