@@ -1098,6 +1098,13 @@ namespace NavPower {
             throw std::runtime_error("Data offset after reading Area data does not match Areas size");
         }
         Logger::log(NK_INFO, "Total number of areas: %d", m_areas.size());
+
+        // A leaf's prim offset is the offset of its area from the start of the nav graph, so it counts the header.
+        std::set<uint32_t> s_areaOffsets;
+        for (const Area& area : m_areas) {
+            s_areaOffsets.insert(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(area.m_area) - s_startPointer));
+        }
+
         Logger::log(NK_DEBUG, "Outputting KD Tree data...");
         auto ad = static_cast<unsigned int>(p_data);
         m_kdTreeData = (Binary::KDTreeData*)p_data;
@@ -1140,10 +1147,10 @@ namespace NavPower {
                 d = s_KDLeaf->m_data;
                 Logger::log(nearEnd ? NK_INFO : NK_DEBUG, "Leaf: Data: %u %x, Leaf Prim Offset %u", d, d,
                     s_KDLeaf->GetPrimOffset());
-                if (s_KDLeaf->GetPrimOffset() > m_hdr->m_areaBytes) {
+                if (!s_areaOffsets.contains(s_KDLeaf->GetPrimOffset())) {
                     Logger::log(NK_ERROR,
-                        "Leaf area offset is invalid! Data: %u %x, Leaf Prim Offset %u, Max allowed Prim Offset: %u", d,
-                        d, s_KDLeaf->GetPrimOffset(), m_hdr->m_areaBytes);
+                        "Leaf area offset is invalid! Data: %u %x, Leaf Prim Offset %u is not the start of an area.", d,
+                        d, s_KDLeaf->GetPrimOffset());
                 }
                 p_data += sizeof(Binary::KDLeaf);
                 s_leafCount++;
