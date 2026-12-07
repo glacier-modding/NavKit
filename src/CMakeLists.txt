@@ -48,7 +48,9 @@ set(RENDER_SOURCES
         render/stb_image_impl.cpp
 )
 set(UTIL_SOURCES
+        util/AbsolutionPrim.cpp
         util/AbsolutionResources.cpp
+        util/AbsolutionTexture.cpp
         util/BridgeJoiner.cpp
         util/CommandRunner.cpp
         util/CrowdMapBuilder.cpp

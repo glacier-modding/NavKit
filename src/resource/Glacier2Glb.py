@@ -3,6 +3,7 @@ import enum
 import json
 import math
 import os
+import re
 import struct
 import sys
 import urllib.parse
@@ -1436,6 +1437,49 @@ def load_prim(filepath, lod_mask, temp_coll):
     return submeshes, material_indices
 
 
+def load_glb(filepath, lod_mask, temp_coll):
+    """Imports the meshes of one of Hitman: Absolution's PRIMs. NavKit writes each as a GLB with a node per mesh, named
+    "<prim>_<index>_lod<mask>" for the levels of detail the mesh is drawn at."""
+    existing = set(bpy.data.objects)
+    existing_images = set(bpy.data.images)
+    # The textures stay in their files beside the PRIM GLBs rather than being packed into the .blend, and are found by
+    # their absolute paths.
+    # Blender's importer prints several lines for every GLB; they are shown only with debug logs.
+    if "DEBUG" in glacier2glb_enabled_log_levels:
+        bpy.ops.import_scene.gltf(filepath=filepath, import_pack_images=False)
+    else:
+        with open(os.devnull, "w") as devnull,                 contextlib.redirect_stdout(devnull),                 contextlib.redirect_stderr(devnull):
+            bpy.ops.import_scene.gltf(filepath=filepath, import_pack_images=False)
+    for image in bpy.data.images:
+        if image not in existing_images and image.filepath and not image.packed_file:
+            image.filepath = os.path.normpath(bpy.path.abspath(image.filepath))
+    imported = [obj for obj in bpy.data.objects if obj not in existing]
+    # The meshes are filtered first, while their parents still exist; the other objects are removed after.
+    others = [obj for obj in imported if obj.type != 'MESH']
+    submeshes = []
+    for obj in imported:
+        if obj.type != 'MESH':
+            continue
+        # The copy and instance builds set each submesh's own transform, so whatever the importer put on the objects
+        # (its Y up to Z up conversion, the root node) goes into the mesh.
+        world_matrix = obj.matrix_world.copy()
+        obj.parent = None
+        obj.data.transform(world_matrix)
+        obj.matrix_world = mathutils.Matrix.Identity(4)
+        for collection in list(obj.users_collection):
+            collection.objects.unlink(obj)
+        lod_match = re.search(r"_lod([0-9A-Fa-f]{2})", obj.name)
+        lod = int(lod_match.group(1), 16) if lod_match else 0xFF
+        if not any(lod_mask[bit] == '1' and lod & (1 << bit) for bit in range(8)):
+            bpy.data.objects.remove(obj, do_unlink=True)
+            continue
+        temp_coll.objects.link(obj)
+        submeshes.append(obj)
+    for obj in others:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    return submeshes
+
+
 # ALOC
 class PhysicsCollisionLayerType(enum.IntEnum):
     COLLIDE_WITH_ALL = 0
@@ -2855,9 +2899,15 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     path_to_aloc_or_prim_dir = os.path.join(output_dir, mesh_type.lower())
     log("INFO", "Path to " + mesh_type.lower() + " dir:" + path_to_aloc_or_prim_dir, "glacier2glb")
     file_list = sorted(os.listdir(path_to_aloc_or_prim_dir))
-    # (file name, folder, ALOC or PRIM) of each mesh file to load.
-    mesh_files = [(item, path_to_aloc_or_prim_dir, mesh_type) for item in file_list
-                  if item.lower().endswith('.' + mesh_type.lower())]
+    # Hitman: Absolution's PRIMs are in another format, so NavKit converts them to GLBs, in the prim folder.
+    is_absolution = data.get("game") == "HMA"
+    if is_absolution:
+        log("INFO", "Building the scene of Hitman: Absolution from the GLBs of its PRIMs.", "glacier2glb")
+    mesh_file_extension = "glb" if is_absolution else mesh_type.lower()
+    mesh_file_type = "GLB" if is_absolution else mesh_type
+    # (file name, folder, ALOC, PRIM or GLB) of each mesh file to load.
+    mesh_files = [(item, path_to_aloc_or_prim_dir, mesh_file_type) for item in file_list
+                  if item.lower().endswith('.' + mesh_file_extension)]
     path_to_prim_dir = os.path.join(output_dir, "prim")
     if water_prim_hashes and os.path.isdir(path_to_prim_dir):
         mesh_files += [(item, path_to_prim_dir, "PRIM") for item in sorted(os.listdir(path_to_prim_dir))
@@ -2878,10 +2928,10 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     meshes_in_scenario_count = 0
     processed_mesh_hashes = []
     for aloc_or_prim_filename, _, _ in mesh_files:
-        mesh_hash = aloc_or_prim_filename[:-5]
+        mesh_hash = os.path.splitext(aloc_or_prim_filename)[0]
         if mesh_hash in transforms:
             meshes_in_scenario_count += 1
-            mesh_count += len(transforms[aloc_or_prim_filename[:-5]])
+            mesh_count += len(transforms[mesh_hash])
             processed_mesh_hashes.append(mesh_hash)
 
     mesh_i = 0
@@ -2889,9 +2939,11 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     error_alocs = []
     log("INFO", mesh_type + " count: " + str(meshes_in_scenario_count), "glacier2glb")
     log("INFO", "Mesh count: " + str(mesh_count), "glacier2glb")
-    log_threshold = max(1, round(meshes_in_scenario_count / 10, -2))
+    # Progress is logged about every tenth of the meshes, in round hundreds once that is 100 or more.
+    log_step = meshes_in_scenario_count / 10
+    log_threshold = max(1, int(round(log_step, -2)) if log_step >= 100 else math.ceil(log_step))
     for aloc_or_prim_filename, mesh_file_dir, mesh_file_type in mesh_files:
-        mesh_hash = aloc_or_prim_filename[:-5]
+        mesh_hash = os.path.splitext(aloc_or_prim_filename)[0]
         if mesh_hash not in transforms:
             continue
         current_mesh_in_scene_index += 1
@@ -2920,9 +2972,11 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
                     error_alocs.append(mesh_hash)
                     continue
                 collision_type = aloc.collision_type
+            elif mesh_file_type == "GLB":
+                submeshes = load_glb(aloc_or_prim_path, lod_mask, temp_coll)
             else:
                 submeshes, material_indices = load_prim(aloc_or_prim_path, lod_mask, temp_coll)
-        except (struct.error, OSError) as err:
+        except (struct.error, OSError, RuntimeError) as err:
             error_alocs.append("Problem Loading " + mesh_type + ": " + str(mesh_hash) + " Exception: " + str(err))
             log("ERROR", "=========================== Problem Loading " + mesh_type + ": " + str(
                 mesh_hash) + " Exception: " + str(err) + " ================", "glacier2glb")
@@ -3186,7 +3240,7 @@ def main():
     apply_textures = argv[6] == "true"
     if len(argv) > 7 and argv[7] == "true":
         log("INFO", "Enabling debug logs", "main"),
-        glacier2glb_enabled_log_levels.append("TRACE")
+        glacier2glb_enabled_log_levels.append("DEBUG")
         glacier2glb_enabled_log_levels.append("TRACE")
 
     bpy.ops.object.select_all(action='SELECT')

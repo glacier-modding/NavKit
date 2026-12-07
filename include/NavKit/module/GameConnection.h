@@ -54,6 +54,9 @@ public:
     /// version, and nothing when @p message is not a welcome message.
     [[nodiscard]] static std::optional<std::string> welcomeVersion(const std::string& message);
 
+    // The game NavKitSDKMod's welcome message names, such as "HM3", or "HM3" for a mod from before it named one.
+    [[nodiscard]] static std::optional<std::string> welcomeGame(const std::string& message);
+
 private:
     void sendHelloMessage() const;
 
@@ -62,7 +65,7 @@ private:
 
     /// Tells the user to install the NavKitSDKMod version NavKit pins when the game runs another one. Shown once for
     /// each version the game runs.
-    static void checkNavKitSDKModVersion(const std::string& runningVersion);
+    static void checkNavKitSDKModVersion(const std::string& runningVersion, const std::string& game);
 
 #ifdef _WIN32
     WSADATA wsaData{};

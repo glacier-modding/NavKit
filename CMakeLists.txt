@@ -20,10 +20,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_TESTING "Build the tests" OFF)
-set(NAVKIT_RPKG_LIB_VERSION "v1.11.0")
+set(NAVKIT_RPKG_LIB_VERSION "v1.12.0")
 # The NavKitSDKMod release that this NavKit version works with. The updater tells users to install it when it changes:
 # https://github.com/glacier-modding/NavKitSDKMod/releases
-set(NAVKIT_SDK_MOD_VERSION "v1.1.0")
+set(NAVKIT_SDK_MOD_VERSION "v1.3.0")
 set(FFDEC_VERSION "26.5.0")
 set(FFDEC_URL "https://github.com/jindrapetrik/jpexs-decompiler/releases/download/version26.5.0/ffdec_26.5.0.zip")
 set(FFDEC_SHA256 "8d00c2713a724bb3f7e6c9a64994836ce3a953b5ac264f405d98f92e7c266d33")

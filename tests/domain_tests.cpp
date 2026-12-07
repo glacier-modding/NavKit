@@ -7,7 +7,9 @@
 #include "../include/NavKit/model/Nmsh.h"
 #include "../include/NavKit/util/NavMeshTriangles.h"
 #include "../include/NavWeakness/NavWeakness.h"
+#include "../include/NavKit/util/AbsolutionPrim.h"
 #include "../include/NavKit/util/AbsolutionResources.h"
+#include "../include/NavKit/util/AbsolutionTexture.h"
 #include "../include/NavKit/model/ReasoningGrid.h"
 #include "../include/NavKit/model/VisionData.h"
 #include "../include/NavKit/model/VoxelSpace.h"
@@ -23,6 +25,7 @@
 #include "../include/NavKit/module/Project.h"
 #include "../include/NavKit/module/ProjectSettings.h"
 #include "../include/NavKit/module/Rpkg.h"
+#include <navkit-rpkg-lib.h>
 #include "../include/NavKit/module/Renderer.h"
 #include "../include/NavKit/module/Scene.h"
 #include "../include/NavKit/module/SceneMesh.h"
@@ -45,6 +48,8 @@
 #include <cstring>
 #include <GL/glew.h>
 #include <assimp/Exporter.hpp>
+#include <assimp/Importer.hpp>
+#include <assimp/scene.h>
 #include <assimp/mesh.h>
 #include <assimp/postprocess.h>
 #include <algorithm>
@@ -54,7 +59,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <format>
 #include <iterator>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -1363,6 +1370,49 @@ namespace {
         check(!GameConnection::welcomeVersion("Done sending entities.").has_value(), "text is not a welcome message");
     }
 
+    void testNavKitSDKModWelcomeGame() {
+        check(GameConnection::welcomeGame(R"({"type":"welcome","version":"v1.2.0","game":"KNT"})") == "KNT",
+            "the welcome message's game was not read");
+        check(GameConnection::welcomeGame(R"({"type":"welcome","version":"v1.1.0"})") == Scene::GAME_HM3,
+            "a welcome message from a mod that names no game is from HITMAN 3");
+        check(!GameConnection::welcomeGame(R"({"type":"sceneLoading"})").has_value(),
+            "other messages are not welcome messages");
+        check(Scene::canExtractMeshesFromGameFiles(Scene::GAME_HM3) &&
+                !Scene::canExtractMeshesFromGameFiles(Scene::GAME_KNT) &&
+                Scene::canExtractMeshesFromGameFiles(Scene::GAME_HMA),
+            "NavKit builds GLBs from the game files of HITMAN 3 and Hitman: Absolution only");
+        check(Scene::gameName(Scene::GAME_HMA) == "Hitman: Absolution", "Absolution's name was wrong");
+    }
+
+    void testSceneGame() {
+        Scene& scene = Scene::getInstance();
+        const std::string originalGame = scene.game;
+
+        const auto readGame = [&scene](const std::string& json) {
+            const simdjson::padded_string padded(json);
+            simdjson::ondemand::parser parser;
+            auto document = parser.iterate(padded);
+            scene.loadGame(document);
+            return scene.game;
+        };
+        check(
+            readGame(R"({"version":1,"game":"HMA","meshes":[]})") == Scene::GAME_HMA, "the scene's game was not read");
+        check(readGame(R"({"version":1,"meshes":[]})") == Scene::GAME_HM3, "a scene without a game is from HITMAN 3");
+
+        scene.game = Scene::GAME_KNT;
+        const std::filesystem::path path = std::filesystem::temp_directory_path() /
+            ("navkit-game-scene-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                ".json");
+        scene.saveScene(path.string());
+        {
+            std::ifstream savedFile(path);
+            const std::string serialized((std::istreambuf_iterator<char>(savedFile)), std::istreambuf_iterator<char>());
+            check(serialized.find(R"("game":"KNT")") != std::string::npos, "the saved scene should keep its game");
+        }
+        std::filesystem::remove(path);
+        scene.game = originalGame;
+    }
+
     void testUpdateVersionComparison() {
         check(UpdateChecker::isVersionGreaterThan("2.0.0", "1.99.99"), "major version increase was not detected");
         check(UpdateChecker::isVersionGreaterThan("1.3.0", "1.2.99"), "minor version increase was not detected");
@@ -2422,7 +2472,7 @@ namespace {
         const std::filesystem::path generatedGlb = outputDirectory / "outputNavp.glb";
         check(std::filesystem::exists(generatedGlb), "building a GLB from Navp should create the output file");
         RecastAdapter& adapter = RecastAdapter::getInstance();
-        check(adapter.loadInputGeom(generatedGlb.string()), "Recast should load a GLB exported from Navp");
+        check(adapter.loadInputGeom(generatedGlb.string()), "Recast should load a GLB exported from Navmesh");
         check(adapter.getTriCount() > 0, "Navp GLB export should contain triangles");
         std::filesystem::remove_all(outputDirectory);
         settings.outputFolder = originalOutputFolder;
@@ -2551,6 +2601,564 @@ namespace {
             "triangles should carry their area's stairs flag");
     }
 
+    /// Little-endian bytes for the synthetic Absolution files.
+    class ByteWriter {
+    public:
+        template <typename T> void set(const size_t offset, const T value) {
+            if (data.size() < offset + sizeof(T)) {
+                data.resize(offset + sizeof(T));
+            }
+            std::memcpy(data.data() + offset, &value, sizeof(T));
+        }
+        /// A pointer stored, as in a BIN2 block, as the offset from its own position.
+        void setPointer(const size_t offset, const size_t target) {
+            set<uint32_t>(offset, static_cast<uint32_t>(target - offset));
+        }
+        std::vector<uint8_t> data;
+    };
+
+    /// The texture coordinates buildAbsolutionPrim gives its triangle's vertices.
+    constexpr float absolutionPrimUvs[3][2] = {{0.75f, 0.5f}, {1.0f, 1.5f}, {1.25f, 2.5f}};
+
+    /// A PRIM with a decal object, which is skipped, then a mesh of one triangle at (1, 2, 3), (4, 5, 6), (7, 8, 9),
+    /// with the texture coordinates absolutionPrimUvs and material ID 3, drawn at the most detailed level of detail.
+    std::vector<uint8_t> buildAbsolutionPrim(const bool highResolution, const uint8_t subType) {
+        ByteWriter prim;
+        constexpr size_t header = 16;
+        constexpr size_t table = header + 44;
+        constexpr size_t decal = table + 8;
+        constexpr size_t mesh = decal + 44;
+        // A linked or weighted mesh is an SPrimMeshWeighted, 16 bytes longer.
+        const size_t meshSize = subType == 0 ? 104 : 120;
+        const size_t subMeshTable = mesh + meshSize;
+        const size_t subMesh = subMeshTable + 4;
+        const size_t vertices = subMesh + 68;
+        const size_t positionSize = highResolution ? 12 : 8;
+        // One UV channel, though the sub-mesh says it has none, as some PRIMs do.
+        const size_t stride = subType == 0 ? positionSize + 20 : positionSize;
+        // A weighted mesh has each vertex's bone weights after the positions.
+        const size_t weights = subType == 2 ? 3 * 8 : 0;
+        const size_t indices = vertices + 3 * stride + (subType == 0 ? 0 : weights + 3 * 20);
+
+        prim.set<uint32_t>(0, header);
+        prim.set<uint16_t>(header + 2, 1);
+        prim.set<uint32_t>(header + 4, highResolution ? 512u : 0u);
+        prim.set<uint32_t>(header + 12, 2);
+        prim.set<uint32_t>(header + 16, table);
+        prim.set<uint32_t>(table, decal);
+        prim.set<uint32_t>(table + 4, mesh);
+        prim.set<uint16_t>(decal + 2, 3);
+        prim.set<uint16_t>(mesh + 2, 2);
+        prim.set<uint8_t>(mesh + 4, subType);
+        prim.set<uint8_t>(mesh + 6, 1);
+        prim.set<uint16_t>(mesh + 10, 3);
+        prim.set<uint32_t>(mesh + 44, subMeshTable);
+        // Texture coordinates are scaled by (2, 4) and biased by (0.5, 0.25).
+        const float textureScale[2] = {2.0f, 4.0f};
+        const float textureBias[2] = {0.5f, 0.25f};
+        for (size_t i = 0; i < 2; ++i) {
+            prim.set<float>(mesh + 88 + i * 4, textureScale[i]);
+            prim.set<float>(mesh + 96 + i * 4, textureBias[i]);
+        }
+        // Quantized positions are scaled by 10 and biased by (4, 5, 6).
+        const float scale[4] = {10.0f, 10.0f, 10.0f, 1.0f};
+        const float bias[4] = {4.0f, 5.0f, 6.0f, 0.0f};
+        for (size_t i = 0; i < 4; ++i) {
+            prim.set<float>(mesh + 56 + i * 4, scale[i]);
+            prim.set<float>(mesh + 72 + i * 4, bias[i]);
+        }
+        prim.set<uint32_t>(subMeshTable, subMesh);
+        prim.set<uint16_t>(subMesh + 2, 2);
+        prim.set<uint32_t>(subMesh + 44, 3);
+        prim.set<uint32_t>(subMesh + 48, vertices);
+        prim.set<uint32_t>(subMesh + 52, 3);
+        prim.set<uint32_t>(subMesh + 56, indices);
+        prim.set<uint8_t>(subMesh + 66, 0);
+        const float positions[3][3] = {{1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}, {7.0f, 8.0f, 9.0f}};
+        for (size_t vertex = 0; vertex < 3; ++vertex) {
+            for (size_t axis = 0; axis < 3; ++axis) {
+                const size_t offset = vertices + vertex * stride;
+                if (highResolution) {
+                    prim.set<float>(offset + axis * 4, positions[vertex][axis]);
+                } else {
+                    const float quantized = (positions[vertex][axis] - bias[axis]) / scale[axis] * 32767.0f;
+                    prim.set<int16_t>(offset + axis * 2, static_cast<int16_t>(std::lround(quantized)));
+                }
+            }
+            // A standard vertex's normal, color, tangent and binormal come before its UV; a linked or weighted
+            // vertex's normal, tangent and binormal.
+            const size_t uv = subType == 0 ? vertices + vertex * stride + positionSize + 16
+                                           : vertices + 3 * stride + weights + vertex * 20 + 12;
+            if (subType == 0) {
+                prim.set<uint32_t>(vertices + vertex * stride + positionSize, 0xFFFFFFFF);
+            }
+            for (size_t axis = 0; axis < 2; ++axis) {
+                const float quantized =
+                    (absolutionPrimUvs[vertex][axis] - textureBias[axis]) / textureScale[axis] * 32767.0f;
+                prim.set<int16_t>(uv + axis * 2, static_cast<int16_t>(std::lround(quantized)));
+            }
+        }
+        for (uint16_t index = 0; index < 3; ++index) {
+            prim.set<uint16_t>(indices + index * 2, index);
+        }
+        return prim.data;
+    }
+
+    void checkAbsolutionTriangle(const std::vector<AbsolutionPrim::SubMesh>& meshes, const float epsilon) {
+        check(meshes.size() == 1, "the decal should be skipped and the mesh read");
+        if (meshes.size() != 1) {
+            return;
+        }
+        check(meshes[0].lodMask == 1, "the mesh's level of detail should be read");
+        check(meshes[0].indices == std::vector<uint32_t>{0, 1, 2}, "the mesh's triangle should be read");
+        check(meshes[0].positions.size() == 9, "the mesh should have three vertices");
+        for (size_t i = 0; i < meshes[0].positions.size() && i < 9; ++i) {
+            checkNear(meshes[0].positions[i], static_cast<float>(i + 1), epsilon);
+        }
+        check(meshes[0].materialId == 3, "the mesh's material ID should be read");
+        check(meshes[0].uvs.size() == 6, "every vertex should have texture coordinates");
+        for (size_t i = 0; i < meshes[0].uvs.size() && i < 6; ++i) {
+            checkNear(meshes[0].uvs[i], absolutionPrimUvs[i / 2][i % 2], 0.001f);
+        }
+    }
+
+    void testAbsolutionPrimParsing() {
+        checkAbsolutionTriangle(AbsolutionPrim::parse(buildAbsolutionPrim(true, 0)), 0.0001f);
+        checkAbsolutionTriangle(AbsolutionPrim::parse(buildAbsolutionPrim(false, 0)), 0.001f);
+        checkAbsolutionTriangle(AbsolutionPrim::parse(buildAbsolutionPrim(false, 1)), 0.001f);
+        checkAbsolutionTriangle(AbsolutionPrim::parse(buildAbsolutionPrim(true, 2)), 0.0001f);
+
+        bool threw = false;
+        try {
+            AbsolutionPrim::parse({1, 2, 3});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "a PRIM that ends early should be rejected");
+
+        check(AbsolutionPrim::parsePrimHash("80000292BA2C5E17") == 0x80000292BA2C5E17ull,
+            "a scene's PRIM hash should be read as a runtime resource ID");
+        check(!AbsolutionPrim::parsePrimHash("[assembly:/x].pc_prim").has_value() &&
+                !AbsolutionPrim::parsePrimHash("80000292BA2C5E1").has_value(),
+            "only 16 hex digits are a PRIM hash");
+        check(AbsolutionPrim::subMeshNodeName("80000292BA2C5E17", 2, 0x0E) == "80000292BA2C5E17_2_lod0E",
+            "the node name should carry the level of detail");
+    }
+
+    /// A header library with one library of a sound bank, whose file has 24 bytes more than its header says, and the
+    /// PRIM. The sound bank is listed first, so finding the PRIM counts them.
+    std::filesystem::path uniqueTestFolder(const std::string& name) {
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() /
+            (name + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(folder);
+        return folder;
+    }
+
+    std::vector<uint8_t> readTestFile(const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    }
+
+    /// A resource of a test header library.
+    struct TestResource {
+        /// The type as a multi-character literal, such as 0x5052494D for "PRIM".
+        uint32_t type = 0;
+        uint32_t size = 0;
+        /// 0 for none.
+        uint64_t id = 0;
+        std::vector<uint64_t> references;
+    };
+
+    /// A header library with one library of @p resources, each resource's references listed by runtime ID as the
+    /// game's own header libraries list them.
+    std::vector<uint8_t> buildAbsolutionHeaderLibrary(
+        const std::string& libraryId, const std::vector<TestResource>& resources) {
+        ByteWriter file;
+        file.set<uint32_t>(0, 0x484C4942); // "BILH"
+        constexpr size_t tag = 16;
+        file.set<uint32_t>(tag, 0x324E4942); // "BIN2"
+        constexpr size_t root = tag + 12;
+        constexpr size_t entry = root + 32;
+        constexpr size_t idText = entry + 80;
+        const size_t headers = idText + libraryId.size() + 4 - libraryId.size() % 4;
+        file.setPointer(root + 4, entry);
+        file.setPointer(root + 8, entry + 80);
+        file.set<uint32_t>(entry, static_cast<uint32_t>(libraryId.size()));
+        file.setPointer(entry + 4, idText);
+        file.data.resize(idText + libraryId.size());
+        std::memcpy(file.data.data() + idText, libraryId.data(), libraryId.size());
+        file.setPointer(entry + 44, headers);
+        file.setPointer(entry + 48, headers + resources.size() * 12);
+        size_t blob = headers + resources.size() * 12;
+        std::vector<size_t> mapped;
+        for (size_t i = 0; i < resources.size(); ++i) {
+            const TestResource& resource = resources[i];
+            // The references chunk: the count with its top bit set, the IDs, then a flag byte each.
+            const size_t referencesSize = resource.references.empty() ? 0 : 4 + resource.references.size() * 9;
+            file.setPointer(headers + i * 12, blob);
+            file.setPointer(headers + i * 12 + 4, blob + 24 + referencesSize);
+            file.set<uint32_t>(blob, resource.type);
+            file.set<uint32_t>(blob + 4, static_cast<uint32_t>(referencesSize));
+            file.set<uint32_t>(blob + 12, resource.size);
+            if (referencesSize > 0) {
+                file.set<uint32_t>(blob + 24, static_cast<uint32_t>(resource.references.size()) | 0x80000000u);
+                for (size_t reference = 0; reference < resource.references.size(); ++reference) {
+                    file.set<uint64_t>(blob + 28 + reference * 8, resource.references[reference]);
+                }
+                file.set<uint8_t>(blob + 24 + referencesSize - 1, 0);
+            }
+            blob += (24 + referencesSize + 3) / 4 * 4;
+            if (resource.id != 0) {
+                mapped.push_back(i);
+            }
+        }
+        // ridMappingIndices says which resource each ID is.
+        const size_t indices = blob;
+        const size_t ids = indices + mapped.size() * 4;
+        file.setPointer(entry + 56, indices);
+        file.setPointer(entry + 60, ids);
+        file.setPointer(entry + 68, ids);
+        file.setPointer(entry + 72, ids + mapped.size() * 8);
+        for (size_t i = 0; i < mapped.size(); ++i) {
+            file.set<uint32_t>(indices + i * 4, static_cast<uint32_t>(mapped[i]));
+            file.set<uint64_t>(ids + i * 8, resources[mapped[i]].id);
+        }
+        return file.data;
+    }
+
+    std::vector<uint8_t> buildAbsolutionHeaderLibrary(
+        const std::string& libraryId, const uint32_t primSize, const uint64_t primId) {
+        ByteWriter file;
+        file.set<uint32_t>(0, 0x484C4942); // "BILH"
+        constexpr size_t tag = 16;
+        file.set<uint32_t>(tag, 0x324E4942); // "BIN2"
+        constexpr size_t root = tag + 12;
+        constexpr size_t entry = root + 32;
+        constexpr size_t idText = entry + 80;
+        const size_t headers = idText + libraryId.size() + 4 - libraryId.size() % 4;
+        const size_t blobs = headers + 2 * 12;
+        const size_t indices = blobs + 2 * 24;
+        const size_t ids = indices + 8;
+        file.setPointer(root + 4, entry);
+        file.setPointer(root + 8, entry + 80);
+        file.set<uint32_t>(entry, static_cast<uint32_t>(libraryId.size()));
+        file.setPointer(entry + 4, idText);
+        file.data.resize(idText + libraryId.size());
+        std::memcpy(file.data.data() + idText, libraryId.data(), libraryId.size());
+        file.setPointer(entry + 44, headers);
+        file.setPointer(entry + 48, headers + 2 * 12);
+        const std::array<std::pair<uint32_t, uint32_t>, 2> resources = {{{0x4653424D, 10}, {0x5052494D, primSize}}};
+        for (size_t i = 0; i < resources.size(); ++i) {
+            const size_t blob = blobs + i * 24;
+            file.setPointer(headers + i * 12, blob);
+            file.setPointer(headers + i * 12 + 4, blob + 24);
+            file.set<uint32_t>(blob, resources[i].first);
+            file.set<uint32_t>(blob + 12, resources[i].second);
+        }
+        // Only the PRIM, the second resource, has an ID: ridMappingIndices says which resource it is.
+        file.setPointer(entry + 56, indices);
+        file.setPointer(entry + 60, indices + 4);
+        file.set<uint32_t>(indices, 1);
+        file.setPointer(entry + 68, ids);
+        file.setPointer(entry + 72, ids + 8);
+        file.set<uint64_t>(ids, primId);
+        return file.data;
+    }
+
+    void testAbsolutionPrimExtraction() {
+        const std::filesystem::path install = std::filesystem::temp_directory_path() /
+            ("navkit-absolution-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const std::filesystem::path runtime = install / "runtime";
+        const std::filesystem::path layouts = runtime / "common" / "pc.layoutconfig";
+        std::filesystem::create_directories(layouts);
+        const std::string libraryId = "[[assembly:/Common/PC.layoutconfig].pc_layoutdef](42).pc_resourcelib";
+        constexpr uint64_t primId = 0x8000000112345678ull;
+        const std::vector<uint8_t> prim = buildAbsolutionPrim(true, 0);
+        {
+            const std::vector<uint8_t> headerLibrary =
+                buildAbsolutionHeaderLibrary(libraryId, static_cast<uint32_t>(prim.size()), primId);
+            std::ofstream file(layouts / "scene.pc_headerlib", std::ios::binary);
+            file.write(reinterpret_cast<const char*>(headerLibrary.data()),
+                static_cast<std::streamsize>(headerLibrary.size()));
+        }
+        const std::filesystem::path libraryPath = AbsolutionResources::resourceLibraryPath(runtime, libraryId);
+        check(libraryPath.parent_path() == layouts, "a library's file should be in the folder its ID names");
+        check(libraryPath.filename().string().size() == 32 + std::string(".pc_resourcelib").size() &&
+                libraryPath.extension() == ".pc_resourcelib",
+            "a library's file should be named by the MD5 of its ID");
+        {
+            ByteWriter library;
+            library.set<uint32_t>(0, 0x524C4942); // "BILR"
+            library.set<uint32_t>(12, static_cast<uint32_t>(34 + prim.size()));
+            library.data.resize(24 + 34);
+            library.data.insert(library.data.end(), prim.begin(), prim.end());
+            std::ofstream file(libraryPath, std::ios::binary);
+            file.write(
+                reinterpret_cast<const char*>(library.data.data()), static_cast<std::streamsize>(library.data.size()));
+        }
+
+        {
+            const AbsolutionResources::HeaderLibrary headerLibrary =
+                AbsolutionResources::parseHeaderLibrary(readTestFile(layouts / "scene.pc_headerlib"));
+            check(headerLibrary.libraries.size() == 1 &&
+                    headerLibrary.libraries[0].resourceIds == std::vector<uint64_t>{0, primId},
+                "a resource ID should belong to the resource its mapping index names");
+        }
+        const auto locations = AbsolutionResources::findResources(install, {primId, 0x1234});
+        check(locations.size() == 1 && locations.contains(primId), "only the listed PRIM should be found");
+        if (locations.contains(primId)) {
+            const AbsolutionResources::ResourceLocation& location = locations.at(primId);
+            check(location.type == "PRIM" && location.offset == 24 + 34 && location.size == prim.size(),
+                "the PRIM should be found after the sound bank and its extra 24 bytes");
+            check(AbsolutionResources::readResource(location) == prim, "the PRIM's data should be read back");
+        }
+
+        const std::filesystem::path output = install / "output" / "prim";
+        const AbsolutionPrim::ExtractResult result =
+            AbsolutionPrim::extract(install, {"8000000112345678", "8000000212345678", "not a hash"}, output);
+        check(result.written == 1 && result.missing.size() == 2, "the listed PRIM should be written, the rest missed");
+        Assimp::Importer importer;
+        const aiScene* scene = importer.ReadFile((output / "8000000112345678.glb").string(), 0);
+        check(scene != nullptr && scene->mRootNode != nullptr && scene->mNumMeshes == 1,
+            "the PRIM's GLB should load with its mesh");
+        if (scene != nullptr && scene->mRootNode != nullptr && scene->mNumMeshes == 1) {
+            const aiNode* node = scene->mRootNode->FindNode("8000000112345678_0_lod01");
+            check(node != nullptr, "the mesh's node should be named with its level of detail");
+            const aiMesh* mesh = scene->mMeshes[0];
+            check(mesh->mNumVertices == 3 && mesh->mNumFaces == 1, "the GLB should have the triangle");
+            if (mesh->mNumVertices == 3) {
+                // Z up becomes Y up.
+                checkNear(mesh->mVertices[0].x, 1.0f);
+                checkNear(mesh->mVertices[0].y, 3.0f);
+                checkNear(mesh->mVertices[0].z, -2.0f);
+            }
+        }
+        std::error_code error;
+        std::filesystem::remove_all(install, error);
+    }
+
+    /// A MATI with a texture property for each of @p textures, a name and a texture ID, and the class flags @p flags.
+    std::vector<uint8_t> buildAbsolutionMati(
+        const std::vector<std::pair<std::string, uint32_t>>& textures, const uint32_t flags) {
+        constexpr uint32_t list = 3;
+        constexpr uint32_t text = 1;
+        constexpr uint32_t uint32 = 2;
+        const auto fourcc = [](const char* code) {
+            return static_cast<uint32_t>(code[0]) << 24 | static_cast<uint32_t>(code[1]) << 16 |
+                static_cast<uint32_t>(code[2]) << 8 | static_cast<uint32_t>(code[3]);
+        };
+        ByteWriter mati;
+        constexpr size_t info = 4;
+        constexpr size_t root = 64;
+        const size_t children = root + 16;
+        const size_t grandchildren = children + textures.size() * 16;
+        size_t strings = grandchildren + textures.size() * 32;
+        const auto addString = [&](const std::string& value) {
+            const size_t offset = strings;
+            mati.data.resize(std::max(mati.data.size(), offset + value.size() + 1));
+            std::memcpy(mati.data.data() + offset, value.c_str(), value.size() + 1);
+            strings += value.size() + 1;
+            return static_cast<uint32_t>(offset);
+        };
+        const auto setProperty = [&](const size_t offset, const uint32_t name, const uint32_t data, const uint32_t size,
+                                     const uint32_t type) {
+            mati.set<uint32_t>(offset, name);
+            mati.set<uint32_t>(offset + 4, data);
+            mati.set<uint32_t>(offset + 8, size);
+            mati.set<uint32_t>(offset + 12, type);
+        };
+        mati.set<uint32_t>(0, info);
+        mati.set<uint32_t>(info, addString("Standard"));
+        mati.set<uint32_t>(info + 8, flags);
+        mati.set<uint32_t>(info + 28, root);
+        setProperty(
+            root, fourcc("INST"), static_cast<uint32_t>(children), static_cast<uint32_t>(textures.size()), list);
+        for (size_t i = 0; i < textures.size(); ++i) {
+            const size_t texture = grandchildren + i * 32;
+            setProperty(children + i * 16, fourcc("TEXT"), static_cast<uint32_t>(texture), 2, list);
+            setProperty(texture, fourcc("NAME"), addString(textures[i].first), 1, text);
+            setProperty(texture + 16, fourcc("TXID"), textures[i].second, 1, uint32);
+        }
+        return mati.data;
+    }
+
+    /// A TEXT of a 4 by 4 image in format @p format, with @p data after its header.
+    std::vector<uint8_t> buildAbsolutionText(
+        const uint16_t format, const std::vector<uint8_t>& data, const uint16_t width = 4, const uint16_t height = 4) {
+        ByteWriter text;
+        text.set<uint32_t>(8, 8); // TEXF_GAMMA
+        text.set<uint16_t>(12, width);
+        text.set<uint16_t>(14, height);
+        text.set<uint16_t>(16, format);
+        text.set<uint32_t>(28, 0);
+        text.data.insert(text.data.end(), data.begin(), data.end());
+        return text.data;
+    }
+
+    /// A BC1 block of red and blue: index 0 is the first color, 1 the second, 2 and 3 between them, or, when the
+    /// first color is not the greater, 2 halfway and 3 transparent.
+    std::vector<uint8_t> buildBc1Block(const uint16_t first, const uint16_t second) {
+        ByteWriter block;
+        block.set<uint16_t>(0, first);
+        block.set<uint16_t>(2, second);
+        // Pixel i has index i % 4.
+        block.set<uint32_t>(4, 0xE4E4E4E4u);
+        return block.data;
+    }
+
+    void testAbsolutionMaterialsAndTextures() {
+        const std::vector<uint8_t> mati =
+            buildAbsolutionMati({{"mapTextureNormal_01", 0}, {"mapTexture_02", 3}, {"mapTexture_01", 2},
+                                    {"mapDif_01", 1}, {"mapTexture_03", 0xFFFFFFFF}},
+                16);
+        const std::vector<AbsolutionTexture::DiffuseCandidate> candidates =
+            AbsolutionTexture::diffuseTextureCandidates(mati);
+        check(candidates.size() == 3, "the normal map and the texture without an ID should not be candidates");
+        if (candidates.size() == 3) {
+            check(candidates[0].reference == 1 && candidates[0].named,
+                "a texture named for a diffuse map should come first");
+            check(candidates[1].reference == 2 && !candidates[1].named && candidates[2].reference == 3,
+                "the numbered maps should follow in order");
+        }
+        check(AbsolutionTexture::usesAlpha(mati), "a material with MF_DISCARD should use its texture's alpha");
+        check(!AbsolutionTexture::usesAlpha(buildAbsolutionMati({}, 64)), "a plain material should not use alpha");
+        bool threw = false;
+        try {
+            AbsolutionTexture::diffuseTextureCandidates({1, 2});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "a short MATI should be refused");
+
+        // BC1, opaque: red, blue, then two thirds and one third of the way to blue.
+        const AbsolutionTexture::Image opaque =
+            AbsolutionTexture::decode(buildAbsolutionText(73, buildBc1Block(0xF800, 0x001F)));
+        check(opaque.width == 4 && opaque.height == 4 && opaque.rgba.size() == 64, "the image should be 4 by 4");
+        if (opaque.rgba.size() == 64) {
+            const std::array<std::array<uint8_t, 4>, 4> expected = {
+                {{255, 0, 0, 255}, {0, 0, 255, 255}, {170, 0, 85, 255}, {85, 0, 170, 255}}};
+            for (size_t pixel = 0; pixel < 16; ++pixel) {
+                check(std::equal(expected[pixel % 4].begin(), expected[pixel % 4].end(), &opaque.rgba[pixel * 4]),
+                    "BC1 pixel " + std::to_string(pixel) + " should have its palette color");
+            }
+        }
+        // BC1 with the smaller color first has a transparent fourth color.
+        const AbsolutionTexture::Image transparent =
+            AbsolutionTexture::decode(buildAbsolutionText(73, buildBc1Block(0x001F, 0xF800)));
+        check(transparent.rgba.size() == 64 && transparent.rgba[2 * 4] == 127 && transparent.rgba[3 * 4 + 3] == 0,
+            "BC1's three-color mode should have a halfway color and a transparent one");
+
+        const AbsolutionTexture::Image rgba =
+            AbsolutionTexture::decode(buildAbsolutionText(28, {1, 2, 3, 4, 5, 6, 7, 8}, 2, 1));
+        check(rgba.rgba == std::vector<uint8_t>{1, 2, 3, 4, 5, 6, 7, 8}, "an RGBA texture should be read as it is");
+        threw = false;
+        try {
+            AbsolutionTexture::decode(buildAbsolutionText(73, {1, 2, 3}));
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "a texture with too little data should be refused");
+        threw = false;
+        try {
+            AbsolutionTexture::decode(buildAbsolutionText(2, std::vector<uint8_t>(256)));
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "a texture of a format NavKit does not read should be refused");
+
+        const AbsolutionTexture::TextureHeader header =
+            AbsolutionTexture::readHeader(buildAbsolutionText(73, buildBc1Block(0, 0)));
+        check(header.width == 4 && header.format == 73 && header.isColorMap(), "the header should be a color map");
+
+        const std::filesystem::path folder = uniqueTestFolder("navkit-absolution-texture");
+        AbsolutionTexture::writePng(opaque, folder / "image.png");
+        const std::vector<uint8_t> png = readTestFile(folder / "image.png");
+        check(png.size() > 8 && png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G',
+            "the image should be written as a PNG");
+        std::error_code error;
+        std::filesystem::remove_all(folder, error);
+    }
+
+    /// Extracts a PRIM whose material's diffuse texture is a TEXT, from a test install, with textures.
+    void testAbsolutionPrimTextureExtraction() {
+        const std::filesystem::path install = uniqueTestFolder("navkit-absolution-textures");
+        const std::filesystem::path runtime = install / "runtime";
+        const std::filesystem::path layouts = runtime / "common" / "pc.layoutconfig";
+        std::filesystem::create_directories(layouts);
+        const std::string libraryId = "[[assembly:/Common/PC.layoutconfig].pc_layoutdef](43).pc_resourcelib";
+        constexpr uint64_t primId = 0x8000000112345679ull;
+        constexpr uint64_t matiId = 0x8000000212345679ull;
+        constexpr uint64_t textId = 0x8000000312345679ull;
+        constexpr uint64_t absentId = 0x8000000412345679ull;
+        const std::vector<uint8_t> prim = buildAbsolutionPrim(true, 0);
+        const std::vector<uint8_t> mati = buildAbsolutionMati({{"mapDiffuse_01", 0}}, 0);
+        const std::vector<uint8_t> text = buildAbsolutionText(73, buildBc1Block(0xF800, 0x001F));
+        {
+            // The mesh's material ID is 3: the fourth of the PRIM's references.
+            const std::vector<uint8_t> headerLibrary = buildAbsolutionHeaderLibrary(libraryId,
+                {{0x5052494D, static_cast<uint32_t>(prim.size()), primId, {absentId, absentId, absentId, matiId}},
+                    {0x4D415449, static_cast<uint32_t>(mati.size()), matiId, {textId}},
+                    {0x54455854, static_cast<uint32_t>(text.size()), textId, {}}});
+            std::ofstream file(layouts / "scene.pc_headerlib", std::ios::binary);
+            file.write(reinterpret_cast<const char*>(headerLibrary.data()),
+                static_cast<std::streamsize>(headerLibrary.size()));
+        }
+        {
+            ByteWriter library;
+            library.set<uint32_t>(0, 0x524C4942); // "BILR"
+            library.set<uint32_t>(12, static_cast<uint32_t>(prim.size() + mati.size() + text.size()));
+            library.data.resize(24);
+            for (const std::vector<uint8_t>* resource : {&prim, &mati, &text}) {
+                library.data.insert(library.data.end(), resource->begin(), resource->end());
+            }
+            std::ofstream file(AbsolutionResources::resourceLibraryPath(runtime, libraryId), std::ios::binary);
+            file.write(
+                reinterpret_cast<const char*>(library.data.data()), static_cast<std::streamsize>(library.data.size()));
+        }
+        const auto locations = AbsolutionResources::findResources(install, {primId, matiId});
+        check(locations.contains(primId) &&
+                locations.at(primId).references == std::vector<uint64_t>{absentId, absentId, absentId, matiId},
+            "a resource's references should be read from its header");
+        check(locations.contains(matiId) && locations.at(matiId).references == std::vector<uint64_t>{textId},
+            "the material should reference its texture");
+
+        const std::filesystem::path output = install / "output" / "prim";
+        const AbsolutionPrim::ExtractResult result =
+            AbsolutionPrim::extract(install, {AbsolutionPrim::resourceIdName(primId)}, output, true);
+        check(result.written == 1 && result.texturesWritten == 1 && result.missingTextures.empty(),
+            "the PRIM and its material's texture should be extracted");
+        const std::string textureName = AbsolutionPrim::resourceIdName(textId) + ".png";
+        check(std::filesystem::is_regular_file(output / AbsolutionPrim::TEXTURE_FOLDER_NAME / textureName),
+            "the texture should be written as a PNG in the textures folder");
+        Assimp::Importer importer;
+        const aiScene* scene =
+            importer.ReadFile((output / (AbsolutionPrim::resourceIdName(primId) + ".glb")).string(), 0);
+        check(scene != nullptr && scene->mNumMeshes == 1, "the textured PRIM's GLB should load");
+        if (scene != nullptr && scene->mNumMeshes == 1) {
+            const aiMesh* mesh = scene->mMeshes[0];
+            check(mesh->HasTextureCoords(0), "the mesh should have texture coordinates");
+            if (mesh->HasTextureCoords(0)) {
+                // Assimp's importer leaves glTF's v down from the top as it is written.
+                checkNear(mesh->mTextureCoords[0][0].x, absolutionPrimUvs[0][0], 0.001f);
+                checkNear(mesh->mTextureCoords[0][0].y, 1.0f - absolutionPrimUvs[0][1], 0.001f);
+            }
+            aiString path;
+            check(mesh->mMaterialIndex < scene->mNumMaterials &&
+                    scene->mMaterials[mesh->mMaterialIndex]->GetTexture(aiTextureType_DIFFUSE, 0, &path) ==
+                        AI_SUCCESS &&
+                    std::string(path.C_Str()) == AbsolutionPrim::TEXTURE_FOLDER_NAME + "/" + textureName,
+                "the mesh's material should draw the texture");
+        }
+
+        const AbsolutionPrim::ExtractResult untextured =
+            AbsolutionPrim::extract(install, {AbsolutionPrim::resourceIdName(primId)}, install / "plain", false);
+        check(untextured.written == 1 && untextured.texturesWritten == 0 &&
+                !std::filesystem::exists(install / "plain" / AbsolutionPrim::TEXTURE_FOLDER_NAME),
+            "without textures no textures should be written");
+        std::error_code error;
+        std::filesystem::remove_all(install, error);
+    }
+
     /// Finds every navmesh of the Hitman: Absolution install in NAVKIT_ABSOLUTION_FOLDER and loads each as a Navp.
     void testAbsolutionNavMeshes(const std::filesystem::path& absolutionFolder) {
         const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
@@ -2563,6 +3171,246 @@ namespace {
             check(areaCount == nmsh.polygons.size(), "every Absolution polygon should become an area");
             std::cout << "  " << resource.displayName() << ": " << areaCount << " areas" << std::endl;
         }
+    }
+
+    void testNmshSaveRoundTrip() {
+        const std::vector<uint8_t> data = buildTwoSquareNmsh();
+        check(Nmsh::parse(data).serialize() == data, "a parsed NMSH should serialize to the same bytes");
+        const std::filesystem::path folder = uniqueTestFolder("navkit-nmsh");
+        const std::filesystem::path path = folder / "two_squares.NMSH";
+        Nmsh::parse(data).save(path);
+        check(readTestFile(path) == data, "a saved NMSH should be the resource it was loaded from");
+        check(Nmsh::load(path).serialize() == data, "a saved NMSH should load back as the same mesh");
+
+        Nmsh broken = Nmsh::parse(data);
+        broken.polygons[0].neighbors.pop_back();
+        bool threw = false;
+        try {
+            (void)broken.serialize();
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "a polygon without a neighbor per edge should not be saved");
+        std::filesystem::remove_all(folder);
+    }
+
+    /// Any Navp saves as an NMSH, and one loaded from an NMSH saves back to it, with only its stairs following edits.
+    void testNavMeshSavesAsNmsh() {
+        const std::vector<uint8_t> data = buildTwoSquareNmsh();
+        const Nmsh original = Nmsh::parse(data);
+        NavPower::NavMesh navMesh = original.toNavMesh();
+        check(Nmsh::fromNavMesh(navMesh, &original).serialize() == data,
+            "an unchanged nav mesh loaded from an NMSH should save back to the same bytes");
+
+        std::vector<NavPower::Area>& areas = navMesh.m_aSections[0].m_aNavGraphs[0].m_areas;
+        areas[0].m_area->m_usageFlags = NavPower::AreaUsageFlags::AREA_STEPS;
+        areas[1].m_area->m_usageFlags = NavPower::AreaUsageFlags::AREA_FLAT;
+        const Nmsh edited = Nmsh::fromNavMesh(navMesh, &original);
+        check(edited.polygons[0].annotations == Nmsh::RM_STAIRS, "a polygon made stairs should be RM_STAIRS alone");
+        check(edited.polygons[1].annotations == Nmsh::RM_USER_1, "a polygon made flat should lose only its stairs bit");
+        check(edited.vertices == original.vertices && edited.groups == original.groups,
+            "a stairs edit should keep the NMSH's vertices and groups");
+
+        // Without the NMSH it came from, the nav mesh is converted from its areas.
+        const Nmsh converted = Nmsh::fromNavMesh(navMesh);
+        check(converted.version == Nmsh::supportedVersion, "a converted NMSH should have the supported version");
+        check(converted.polygons.size() == 2, "each area should become a polygon");
+        check(converted.vertices.size() == 6, "the corners the areas share should be merged");
+        check(converted.polygons[0].neighbors == original.polygons[0].neighbors &&
+                converted.polygons[1].neighbors == original.polygons[1].neighbors,
+            "the polygons should be wound as the NMSH's were, with the same neighbors");
+        for (size_t polygonIndex = 0; polygonIndex < 2; ++polygonIndex) {
+            const Nmsh::Polygon& polygon = converted.polygons[polygonIndex];
+            for (size_t slot = 0; slot < 4; ++slot) {
+                check(converted.vertices[polygon.vertices[slot]] ==
+                        original.vertices[original.polygons[polygonIndex].vertices[slot]],
+                    "the polygons should have the NMSH's corners in its order");
+            }
+            check(polygon.group == polygonIndex, "each polygon should have its own group");
+        }
+        check(
+            converted.polygons[0].annotations == Nmsh::RM_STAIRS && converted.polygons[1].annotations == Nmsh::RM_NONE,
+            "Steps areas should be stairs and the others RM_NONE");
+        check(converted.groups.size() == 3, "there should be a group per polygon and the bounds");
+        checkNear(converted.groups[0][2], 1.0f);
+        checkNear(converted.groups[0][3], -3.0f);
+        check(converted.groups[2] == std::array<float, 4>{0.f, 0.f, 2.f, 1.f},
+            "the last group row should be the bounds from above");
+        const std::vector<uint8_t> convertedData = converted.serialize();
+        check(Nmsh::parse(convertedData).serialize() == convertedData, "a converted NMSH should parse back");
+        NavPower::NavMesh reloaded = Nmsh::parse(convertedData).toNavMesh();
+        check(Navp::getTotalAreaCount(&reloaded) == 2, "a converted NMSH should load back with its areas");
+
+        check(Navp::gameOfNavp(navMesh) == Scene::GAME_HM3, "a Navp with a HITMAN header should be for HM3");
+        NavPower::NavGraph& graph = navMesh.m_aSections[0].m_aNavGraphs[0];
+        delete graph.m_hdr;
+        graph.m_hdr = new NavPower::Binary::NavGraphHeaderKnt();
+        check(Navp::gameOfNavp(navMesh) == Scene::GAME_KNT, "a Navp with a First Light header should be for KNT");
+    }
+
+    /// Every NMSH of the install saves back to the bytes it was loaded from.
+    void testAbsolutionNavMeshRoundTrip(const std::filesystem::path& absolutionFolder) {
+        const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
+            AbsolutionResources::findNavMeshes(absolutionFolder);
+        check(!navMeshes.empty(), "an Absolution install should have navmeshes");
+        size_t identical = 0;
+        for (const AbsolutionResources::NavMeshResource& resource : navMeshes) {
+            const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
+            const Nmsh nmsh = Nmsh::parse(data);
+            const bool same = nmsh.serialize() == data;
+            check(same, resource.displayName() + " should save back to the bytes it was loaded from");
+            identical += same ? 1 : 0;
+            // Through the Navp NavKit shows it as: unchanged, it saves back to the NMSH; converted afresh, it keeps
+            // its polygons.
+            const NavPower::NavMesh navMesh = nmsh.toNavMesh();
+            check(Nmsh::fromNavMesh(navMesh, &nmsh).serialize() == data,
+                resource.displayName() + " should save back unchanged from its Navmesh");
+            const Nmsh converted = Nmsh::parse(Nmsh::fromNavMesh(navMesh).serialize());
+            check(converted.polygons.size() == nmsh.polygons.size(),
+                resource.displayName() + " converted from its Navp should keep its polygons");
+        }
+        std::cout << "  " << identical << " of " << navMeshes.size() << " NMSHs saved back unchanged" << std::endl;
+    }
+
+    /// The collision meshes NavKit builds an Absolution scene from: PRIMs, which become GLBs that Blender imports.
+    void testAbsolutionPrimsExtractToGlbs(const std::filesystem::path& absolutionFolder) {
+        constexpr size_t primLimit = 40;
+        std::set<std::string> primHashes;
+        const std::filesystem::path runtime = AbsolutionResources::runtimeFolder(absolutionFolder);
+        check(!runtime.empty(), "the Absolution folder should have a runtime folder");
+        std::error_code error;
+        for (auto entry = std::filesystem::recursive_directory_iterator(runtime, error);
+            !error && entry != std::filesystem::recursive_directory_iterator() && primHashes.size() < primLimit;
+            entry.increment(error)) {
+            if (entry->path().extension() != ".pc_headerlib") {
+                continue;
+            }
+            AbsolutionResources::HeaderLibrary headerLibrary;
+            try {
+                headerLibrary = AbsolutionResources::parseHeaderLibrary(readTestFile(entry->path()));
+            } catch (const std::runtime_error&) {
+                continue;
+            }
+            for (const AbsolutionResources::Library& library : headerLibrary.libraries) {
+                for (size_t i = 0; i < library.resources.size() && primHashes.size() < primLimit; ++i) {
+                    if (library.resources[i].type == "PRIM" && library.resourceIds[i] != 0) {
+                        primHashes.insert(std::format("{:016X}", library.resourceIds[i]));
+                    }
+                }
+            }
+        }
+        check(!primHashes.empty(), "an Absolution install should have PRIMs");
+        const std::filesystem::path output = uniqueTestFolder("navkit-absolution-prims");
+        const AbsolutionPrim::ExtractResult result =
+            AbsolutionPrim::extract(absolutionFolder, primHashes, output, true);
+        check(result.texturesWritten > 0, "the PRIMs' materials should have diffuse textures");
+        for (const std::string& missing : result.missing) {
+            std::cout << "  not extracted: " << missing << std::endl;
+        }
+        check(result.missing.empty(), "every PRIM a header library lists should be extracted");
+        check(result.written == primHashes.size(), "a GLB should be written for every PRIM");
+        size_t meshes = 0;
+        for (const std::string& primHash : primHashes) {
+            Assimp::Importer importer;
+            const aiScene* scene = importer.ReadFile((output / (primHash + ".glb")).string(), 0);
+            check(scene != nullptr && scene->mRootNode != nullptr, primHash + ".glb should be a readable GLB");
+            if (scene != nullptr) {
+                meshes += scene->mNumMeshes;
+                for (unsigned int i = 0; i < scene->mNumMeshes; ++i) {
+                    check(scene->mMeshes[i]->mNumVertices > 0 && scene->mMeshes[i]->mNumFaces > 0,
+                        primHash + " should have triangles in every mesh");
+                }
+            }
+        }
+        std::cout << "  " << result.written << " PRIMs extracted to GLBs with " << meshes << " meshes and "
+                  << result.texturesWritten << " textures (" << result.missingTextures.size() << " not extracted)"
+                  << std::endl;
+        std::filesystem::remove_all(output);
+    }
+
+    /// Scans a 007 First Light install's resource packages as NavKit does while a First Light scene is loaded, extracts
+    /// its collision meshes (ALOC), and loads and saves its navmeshes (NAVP).
+    void testFirstLightGameFiles(const std::filesystem::path& firstLightFolder) {
+        check(Rpkg::isFirstLightFolder(firstLightFolder),
+            "NAVKIT_FIRST_LIGHT_FOLDER should hold Retail/007FirstLight.exe");
+        NavKitSettings& settings = NavKitSettings::getInstance();
+        const std::string originalFirstLightFolder = settings.firstLightFolder;
+        const std::string originalOutputFolder = settings.outputFolder;
+        const std::string originalGameVersion = Rpkg::gameVersion;
+        PartitionManager* const originalPartitionManager = Rpkg::partitionManager;
+        const bool originalComplete = Rpkg::extractionDataInitComplete;
+        const std::filesystem::path output = uniqueTestFolder("navkit-first-light");
+        settings.firstLightFolder = firstLightFolder.string();
+        settings.outputFolder = output.string();
+        Rpkg::gameVersion = Rpkg::GAME_KNT;
+        Rpkg::partitionManager = nullptr;
+        Rpkg::initExtractionData();
+        check(Rpkg::canExtract() && Rpkg::partitionManager != nullptr,
+            "First Light's resource packages should be scanned (this needs a navkit-rpkg-lib that reads KNT)");
+
+        if (Rpkg::canExtract() && Rpkg::partitionManager != nullptr) {
+            const std::set<std::string> alocs = Rpkg::resourceHashesInRpkgs("ALOC");
+            check(!alocs.empty(), "First Light should have collision meshes (ALOC)");
+            std::vector<std::string> someAlocs;
+            for (const std::string& hash : alocs) {
+                if (someAlocs.size() == 20) {
+                    break;
+                }
+                someAlocs.push_back(hash);
+            }
+            check(Rpkg::extractResourcesFromRpkgs(someAlocs, "ALOC", output / "aloc") == 0,
+                "First Light's ALOCs should be extracted");
+            for (const std::string& hash : someAlocs) {
+                const std::filesystem::path path = output / "aloc" / (hash + ".ALOC");
+                check(std::filesystem::is_regular_file(path) && std::filesystem::file_size(path) > 0,
+                    hash + ".ALOC should be extracted with its data");
+            }
+            std::cout << "  " << someAlocs.size() << " of " << alocs.size() << " ALOCs extracted" << std::endl;
+
+            const std::set<std::string> navps = Rpkg::resourceHashesInRpkgs("NAVP");
+            std::vector<std::string> someNavps;
+            for (const std::string& hash : navps) {
+                if (someNavps.size() == 3) {
+                    break;
+                }
+                someNavps.push_back(hash);
+            }
+            if (someNavps.empty()) {
+                std::cout << "  [skip] First Light has no NAVP resources to load and save" << std::endl;
+            } else {
+                check(Rpkg::extractResourcesFromRpkgs(someNavps, "NAVP", output / "navp") == 0,
+                    "First Light's NAVPs should be extracted");
+            }
+            for (const std::string& hash : someNavps) {
+                const std::filesystem::path path = output / "navp" / (hash + ".NAVP");
+                const std::filesystem::path saved = output / "navp" / (hash + "_saved.NAVP");
+                NavPower::NavMesh loaded = NavWeakness::LoadNavMeshFromBinary(path.string().c_str());
+                NavWeakness::OutputNavMesh_NAVP_Write(&loaded, saved.string().c_str());
+                const NavPower::NavMesh reloaded = NavWeakness::LoadNavMeshFromBinary(saved.string().c_str());
+                const int areas = Navp::getTotalAreaCount(&loaded);
+                check(areas > 0, hash + ".NAVP should have areas");
+                check(Navp::getTotalAreaCount(&reloaded) == areas, hash + ".NAVP should save and load back its areas");
+                std::cout << "  " << hash << ".NAVP: " << areas << " areas, saved "
+                          << (readTestFile(path) == readTestFile(saved) ? "byte for byte" : "with different bytes")
+                          << std::endl;
+                check(
+                    Navp::gameOfNavp(loaded) == Scene::GAME_KNT, hash + ".NAVP should be recognized as First Light's");
+                const Nmsh nmsh = Nmsh::parse(Nmsh::fromNavMesh(loaded).serialize());
+                check(nmsh.polygons.size() == static_cast<size_t>(areas), hash + ".NAVP should save as an NMSH");
+                NavPower::NavMesh fromNmsh = nmsh.toNavMesh();
+                check(Navp::getTotalAreaCount(&fromNmsh) == areas, hash + ".NAVP's NMSH should load back its areas");
+            }
+        }
+
+        if (Rpkg::partitionManager != nullptr) {
+            free_partition_manager(Rpkg::partitionManager);
+        }
+        Rpkg::partitionManager = originalPartitionManager;
+        Rpkg::extractionDataInitComplete = originalComplete;
+        Rpkg::gameVersion = originalGameVersion;
+        settings.firstLightFolder = originalFirstLightFolder;
+        settings.outputFolder = originalOutputFolder;
+        std::filesystem::remove_all(output);
     }
 
     void testModuleDefaultsAndRpkgGating() {
@@ -2589,6 +3437,45 @@ namespace {
         check(!Rpkg::canExtract(), "Rpkg extraction should reject unknown game versions");
         Rpkg::extractionDataInitComplete = originalReady;
         Rpkg::unknownGameVersion = originalUnknownVersion;
+
+        const std::filesystem::path gameFolder =
+            std::filesystem::temp_directory_path() / ("navkit-game-detection-" + std::to_string(std::rand()));
+        std::filesystem::create_directories(gameFolder / "Retail");
+        std::ofstream(gameFolder / "Retail" / "HITMAN3.exe").put('x');
+        check(!Rpkg::isFirstLightFolder(gameFolder), "A HITMAN 3 install is not a First Light folder");
+        std::ofstream(gameFolder / "Retail" / "007FirstLight.exe").put('x');
+        check(Rpkg::isFirstLightFolder(gameFolder), "A folder with Retail\\007FirstLight.exe is a First Light folder");
+        const std::string originalGameVersion = Rpkg::gameVersion;
+        NavKitSettings& gameSettings = NavKitSettings::getInstance();
+        const std::string originalHitmanFolder = gameSettings.hitmanFolder;
+        const std::string originalFirstLightFolder = gameSettings.firstLightFolder;
+        gameSettings.hitmanFolder = "hitman";
+        gameSettings.firstLightFolder = gameFolder.string();
+        Rpkg::gameVersion = Rpkg::GAME_HM3;
+        check(Rpkg::gameFolder() == std::filesystem::path("hitman"), "HITMAN 3 packages come from the Hitman folder");
+        Rpkg::gameVersion = Rpkg::GAME_KNT;
+        check(Rpkg::gameFolder() == gameFolder, "First Light packages come from the First Light folder");
+        Rpkg::useGame(Scene::GAME_HMA);
+        check(Rpkg::gameVersion == Rpkg::GAME_KNT, "An Absolution scene should not change the packages scanned");
+        // A folder that is not a Windows HITMAN install, such as the macOS one, has no HITMAN3.exe to hash.
+        const std::filesystem::path otherInstall = gameFolder / "other";
+        std::filesystem::create_directories(otherInstall / "Retail");
+        gameSettings.hitmanFolder = otherInstall.string();
+        Rpkg::gameVersion = Rpkg::GAME_HM3;
+        const bool versionUnknownBefore = Rpkg::unknownGameVersion;
+        bool versionCheckThrew = false;
+        try {
+            Rpkg::checkHitmanVersion();
+        } catch (...) {
+            versionCheckThrew = true;
+        }
+        check(!versionCheckThrew, "The version check should not throw for a folder without HITMAN3.exe");
+        check(Rpkg::unknownGameVersion, "A folder without HITMAN3.exe should not be read as HITMAN 3");
+        Rpkg::unknownGameVersion = versionUnknownBefore;
+        gameSettings.hitmanFolder = originalHitmanFolder;
+        gameSettings.firstLightFolder = originalFirstLightFolder;
+        Rpkg::gameVersion = originalGameVersion;
+        std::filesystem::remove_all(gameFolder);
 
         SceneMesh& sceneMesh = SceneMesh::getInstance();
         std::array<bool, 8> lods{};
@@ -2635,7 +3522,7 @@ namespace {
         navp.state.loaded = false;
         check(airg.canLoad(), "Airg load should be available when idle");
         check(!airg.canSave(), "Airg save should be unavailable without loaded data");
-        check(!airg.canBuildAirg(), "Airg build should require a loaded Navp");
+        check(!airg.canBuildAirg(), "Airg build should require a loaded Navmesh");
         navp.state.loaded = true;
         sceneMesh.state.loaded = false;
         check(!airg.canBuildAirg(), "Airg build should require loaded collision geometry");
@@ -2741,17 +3628,17 @@ namespace {
             "New Scene Mesh should clear selectedObject in RecastAdapter");
         check(!RecastAdapter::getInstance().markerPositionSet, "New Scene Mesh should clear markerPositionSet");
 
-        // 3. Test Navp::clear and Menu New Navp
+        // 3. Test Navp::clear and Menu New Navmesh
         navp.state.loaded = true;
         navp.selectedNavpAreaIndex = 5;
         navp.loadedNavpText = "test.navp";
         navp.kdTreeNodes.push_back({});
 
         Menu::handleMenuClicked(IDM_FILE_NEW_NAVP);
-        check(!navp.state.loaded, "New Navp should clear the loaded state");
-        check(navp.selectedNavpAreaIndex == -1, "New Navp should reset selectedNavpAreaIndex");
-        check(navp.loadedNavpText.empty(), "New Navp should clear loadedNavpText");
-        check(navp.kdTreeNodes.empty(), "New Navp should clear kdTreeNodes");
+        check(!navp.state.loaded, "New Navmesh should clear the loaded state");
+        check(navp.selectedNavpAreaIndex == -1, "New Navmesh should reset selectedNavpAreaIndex");
+        check(navp.loadedNavpText.empty(), "New Navmesh should clear loadedNavpText");
+        check(navp.kdTreeNodes.empty(), "New Navmesh should clear kdTreeNodes");
 
         // 4. Test Airg::clear and Menu New Airg
         airg.state.loaded = true;
@@ -2780,7 +3667,7 @@ namespace {
         Menu::handleMenuClicked(IDM_FILE_NEW_PROJECT);
         check(!scene.state.loaded, "New Project should clear Scene");
         check(!sceneMesh.state.loaded, "New Project should clear SceneMesh");
-        check(!navp.state.loaded, "New Project should clear Navp");
+        check(!navp.state.loaded, "New Project should clear Navmesh");
         check(!airg.state.loaded, "New Project should clear Airg");
         check(scene.gates.empty(), "New Project should clear scene gates");
         check(navp.selectedNavpAreaIndex == -1, "New Project should reset navp selection");
@@ -3657,6 +4544,8 @@ void runDomainTests() {
     run("Bridge join finds edges longer than the box", testBridgeJoinFindsEdgesLongerThanTheBox);
     run("Bridge join ignores edges touching the box side", testBridgeJoinIgnoresEdgesTouchingTheBoxSide);
     run("NavKitSDKMod welcome version", testNavKitSDKModWelcomeVersion);
+    run("NavKitSDKMod welcome game", testNavKitSDKModWelcomeGame);
+    run("Scene game", testSceneGame);
     run("Update version comparison", testUpdateVersionComparison);
     run("Scene mesh lookup", testSceneMeshLookup);
     run("Grid bounds from AIRG", testGridBoundsFromAirg);
@@ -3688,13 +4577,29 @@ void runDomainTests() {
     run("Waypoint connections respect walls and the path budget", testWaypointConnectionsRespectWalls);
     run("Navp binary fixture loading", testNavpBinaryLoading);
     run("NMSH parsing", testNmshParsing);
-    run("NMSH loads as a Navp", testNmshLoadsAsNavp);
+    run("NMSH loads as a Navmesh", testNmshLoadsAsNavp);
+    run("NMSH save round trip", testNmshSaveRoundTrip);
+    run("Navp saves as an NMSH", testNavMeshSavesAsNmsh);
+    run("Absolution PRIM parsing", testAbsolutionPrimParsing);
+    run("Absolution PRIM extraction to GLB", testAbsolutionPrimExtraction);
+    run("Absolution materials and textures", testAbsolutionMaterialsAndTextures);
+    run("Absolution PRIM extraction with textures", testAbsolutionPrimTextureExtraction);
     run("Navp triangle file for the map", testNavMeshTrianglesFile);
     if (const char* absolutionFolder = std::getenv("NAVKIT_ABSOLUTION_FOLDER")) {
         run("Absolution navmeshes load as Navps",
             [absolutionFolder] { testAbsolutionNavMeshes(std::filesystem::u8path(absolutionFolder)); });
+        run("Absolution navmeshes save back unchanged",
+            [absolutionFolder] { testAbsolutionNavMeshRoundTrip(std::filesystem::u8path(absolutionFolder)); });
+        run("Absolution PRIMs extract to GLBs",
+            [absolutionFolder] { testAbsolutionPrimsExtractToGlbs(std::filesystem::u8path(absolutionFolder)); });
     } else {
-        std::cout << "[skip] Absolution navmeshes load as Navps (needs NAVKIT_ABSOLUTION_FOLDER)" << std::endl;
+        std::cout << "[skip] Absolution install tests (need NAVKIT_ABSOLUTION_FOLDER)" << std::endl;
+    }
+    if (const char* firstLightFolder = std::getenv("NAVKIT_FIRST_LIGHT_FOLDER")) {
+        run("First Light collision meshes extract and navmeshes load and save",
+            [firstLightFolder] { testFirstLightGameFiles(std::filesystem::u8path(firstLightFolder)); });
+    } else {
+        std::cout << "[skip] First Light install tests (need NAVKIT_FIRST_LIGHT_FOLDER)" << std::endl;
     }
     run("Marker handles arbitrary mesh names", testMarkerObjectNames);
     run("GLB objects are named by node", testGlbObjectsAreNamedByNode);

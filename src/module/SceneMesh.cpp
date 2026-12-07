@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/SceneMesh.h"
+#include "../../include/NavKit/util/AbsolutionPrim.h"
 
 #include <SDL.h>
 #include <GL/glew.h>
@@ -339,7 +340,9 @@ void SceneMesh::buildSceneMeshFromScene() {
     command += "\" \"";
     command += (std::filesystem::u8path(navKitSettings.outputFolder) / ("output." + buildOutputFileType)).string();
     command += "\"";
-    if (meshTypeForBuild == ALOC) {
+    // Absolution has no ALOCs. Its PRIM GLBs carry their own textures, so Glacier2Glb does not apply any.
+    const bool isAbsolution = scene.game == Scene::GAME_HMA;
+    if (meshTypeForBuild == ALOC && !isAbsolution) {
         command += " ALOC ";
     } else {
         command += " PRIM ";
@@ -357,7 +360,7 @@ void SceneMesh::buildSceneMeshFromScene() {
         command += " false";
     }
 
-    if (applyTextures && meshTypeForBuild == PRIM) {
+    if (applyTextures && meshTypeForBuild == PRIM && !isAbsolution) {
         command += " true";
     } else {
         command += " false";
@@ -386,7 +389,22 @@ void SceneMesh::buildSceneMeshFromScene() {
         [this] { errorBuilding = true; });
 }
 
+std::string SceneMesh::meshesNotExtractableMessage(const std::string& gameId) {
+    return "The scene is from " + Scene::gameName(gameId) +
+        ". NavKit can only build the scene's GLB from the game files of HITMAN 3 and Hitman: Absolution, so it cannot "
+        "build one for this scene. Load a GLB of the scene built another way instead.";
+}
+
 void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
+    if (const Scene& scene = Scene::getInstance(); !Scene::canExtractMeshesFromGameFiles(scene.game)) {
+        Logger::log(NK_ERROR, "%s", meshesNotExtractableMessage(scene.game).c_str());
+        errorExtracting = true;
+        return;
+    }
+    if (Scene::getInstance().game == Scene::GAME_HMA) {
+        extractAbsolutionPrims();
+        return;
+    }
     extractingResources = true;
     Menu::updateMenuState();
     const std::string meshFileType = meshTypeForBuild == ALOC ? "ALOC" : "PRIM";
@@ -480,6 +498,60 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
         }
     }
     Logger::log(NK_INFO, "Finished extracting %ss from Rpkg files.", meshFileType.c_str());
+    doneExtractingAlocsOrPrims = true;
+    Menu::updateMenuState();
+}
+
+void SceneMesh::extractAbsolutionPrims() {
+    extractingResources = true;
+    Menu::updateMenuState();
+    const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
+    const std::filesystem::path primFolder = std::filesystem::u8path(navKitSettings.outputFolder) / "prim";
+    if (meshTypeForBuild == ALOC) {
+        Logger::log(NK_INFO, "Hitman: Absolution has no ALOC collision meshes, so the scene mesh is built from PRIMs.");
+    }
+    if (skipExtractingAlocsOrPrims) {
+        Logger::log(NK_INFO, "Skipping extraction of PRIMs from the Hitman: Absolution install.");
+        doneExtractingAlocsOrPrims = true;
+        Menu::updateMenuState();
+        return;
+    }
+    std::set<std::string> primHashes;
+    for (const auto& mesh : Scene::getInstance().meshes) {
+        if (!mesh.primHash.empty()) {
+            primHashes.insert(mesh.primHash);
+        }
+    }
+    Logger::log(NK_INFO, "Extracting %zu PRIMs from the Hitman: Absolution install.", primHashes.size());
+    try {
+        // Earlier GLBs may be of another scene's PRIMs with the same file names, so they are replaced.
+        std::error_code removeError;
+        for (const auto& file : std::filesystem::directory_iterator(primFolder, removeError)) {
+            if (file.path().extension() == ".glb") {
+                std::filesystem::remove(file.path(), removeError);
+            }
+        }
+        // The textures go into the PRIM GLBs, which Glacier2Glb's export carries into the scene mesh.
+        const bool withTextures = meshTypeForBuild == PRIM && applyTextures;
+        const AbsolutionPrim::ExtractResult result = AbsolutionPrim::extract(
+            std::filesystem::u8path(navKitSettings.absolutionFolder), primHashes, primFolder, withTextures);
+        for (const std::string& missing : result.missing) {
+            Logger::log(NK_WARN, "Could not extract PRIM %s. It will be missing from the scene mesh.", missing.c_str());
+        }
+        for (const std::string& missing : result.missingTextures) {
+            Logger::log(NK_DEBUG, "Could not extract the %s.", missing.c_str());
+        }
+        Logger::log(NK_INFO, "Finished extracting %zu of %zu PRIMs from the Hitman: Absolution install.",
+            result.written, primHashes.size());
+        if (withTextures) {
+            Logger::log(NK_INFO, "Extracted %zu textures; %zu materials or textures could not be extracted.",
+                result.texturesWritten, result.missingTextures.size());
+        }
+    } catch (const std::exception& error) {
+        Logger::log(NK_ERROR, "Error extracting PRIMs from the Hitman: Absolution install: %s", error.what());
+        errorExtracting = true;
+        return;
+    }
     doneExtractingAlocsOrPrims = true;
     Menu::updateMenuState();
 }
@@ -721,9 +793,13 @@ bool SceneMesh::canBuildGlbFromNavp() {
 bool SceneMesh::canBuildGlbFromScene() const {
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const Scene& scene = Scene::getInstance();
-    return navKitSettings.hasHitmanFolder() && navKitSettings.hasOutputFolder() && !extractingResources &&
+    // Absolution's PRIMs come from its install, HITMAN 3's from its RPKG files.
+    const bool hasGameFiles = scene.game == Scene::GAME_HMA
+        ? navKitSettings.hasAbsolutionFolder()
+        : navKitSettings.hasHitmanFolder() && Rpkg::extractionDataInitComplete;
+    return hasGameFiles && navKitSettings.hasOutputFolder() && !extractingResources &&
         navKitSettings.hasBlenderPath() && scene.state.loaded && !blenderSceneMeshBuildStarted &&
-        !blenderSceneMeshGenerationDone && Rpkg::extractionDataInitComplete;
+        !blenderSceneMeshGenerationDone && Scene::canExtractMeshesFromGameFiles(scene.game);
 }
 
 bool SceneMesh::canSaveBlend() const {

@@ -14,6 +14,7 @@
 #include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/Renderer.h"
+#include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/module/WxApplication.h"
 #include <wx/button.h>
@@ -94,6 +95,34 @@ void Scene::loadVersion(simdjson::simdjson_result<simdjson::ondemand::document>&
         Logger::log(NK_INFO, "Version field not found in scene, defaulting to version zero.");
         version = 0;
     }
+}
+
+void Scene::loadGame(simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument) {
+    std::string_view gameId;
+    if (jsonDocument["game"].get_string().get(gameId) == simdjson::SUCCESS && !gameId.empty()) {
+        game = std::string(gameId);
+    } else {
+        game = GAME_HM3;
+    }
+    Logger::log(NK_INFO, "Scene game: %s", gameName(game).c_str());
+    Rpkg::useGame(game);
+}
+
+std::string Scene::gameName(const std::string& gameId) {
+    if (gameId == GAME_HM3) {
+        return "HITMAN 3";
+    }
+    if (gameId == GAME_KNT) {
+        return "007 First Light";
+    }
+    if (gameId == GAME_HMA) {
+        return "Hitman: Absolution";
+    }
+    return gameId.empty() ? "an unknown game" : gameId;
+}
+
+bool Scene::canExtractMeshesFromGameFiles(const std::string& gameId) {
+    return gameId == GAME_HM3 || gameId == GAME_HMA;
 }
 
 void Scene::loadPfSeedPoints(
@@ -275,6 +304,7 @@ void Scene::loadScene(
     auto jsonDocument = parser.iterate(json);
 
     loadVersion(jsonDocument);
+    loadGame(jsonDocument);
     loadMeshes(errorCallback, jsonDocument);
     loadPfBoxes(errorCallback, jsonDocument);
     loadPfSeedPoints(errorCallback, jsonDocument);
@@ -324,6 +354,7 @@ bool Scene::saveScene(const std::string& fileName) const {
     ss << std::setprecision(std::numeric_limits<float>::max_digits10);
 
     ss << R"({"version":)" << version << ",";
+    ss << R"("game":")" << game << R"(",)";
     ss << R"("meshes":[)";
     auto separator = "";
     for (const auto& mesh : meshes) {
@@ -559,6 +590,7 @@ void Scene::clear() {
     source = {};
     loadedSceneFile.clear();
     version = 2;
+    game = GAME_HM3;
     gates.clear();
     rooms.clear();
     aiAreaWorlds.clear();

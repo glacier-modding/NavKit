@@ -1,6 +1,8 @@
 #include "../../include/NavKit/util/AbsolutionResources.h"
+#include "../../include/QuickDigest/quickdigest5.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -87,6 +89,12 @@ namespace AbsolutionResources {
             return std::search(data.begin(), data.end(), text.begin(), text.end()) != data.end();
         }
 
+        /// The size of a resource's data in its library file. A sound bank's file carries a 24-byte header that its
+        /// resource header does not count.
+        uint64_t storedSize(const ResourceHeader& resource) {
+            return resource.type == "FSBM" || resource.type == "FSBS" ? resource.dataSize + 24ull : resource.dataSize;
+        }
+
         bool isResourceLibrary(const std::filesystem::path& path, const uint64_t dataSize) {
             std::ifstream file(path, std::ios::binary);
             char header[16];
@@ -94,16 +102,16 @@ namespace AbsolutionResources {
                 std::string_view(header, resourceLibraryMagic.size()) != resourceLibraryMagic) {
                 return false;
             }
-            uint32_t storedSize;
-            std::memcpy(&storedSize, header + 12, sizeof(storedSize));
-            return storedSize == dataSize;
+            uint32_t libraryDataSize;
+            std::memcpy(&libraryDataSize, header + 12, sizeof(libraryDataSize));
+            return libraryDataSize == dataSize;
         }
     } // namespace
 
     uint64_t Library::dataSize() const {
         uint64_t size = 0;
         for (const ResourceHeader& resource : resources) {
-            size += resource.dataSize;
+            size += storedSize(resource);
         }
         return size;
     }
@@ -142,11 +150,36 @@ namespace AbsolutionResources {
                 resource.referencesSize = view.u32(blobBegin + 4);
                 resource.statesSize = view.u32(blobBegin + 8);
                 resource.dataSize = view.u32(blobBegin + 12);
+                // SResourceHeaderHeader is 24 bytes; the references chunk follows it. A negative count means the
+                // references are listed as runtime resource IDs, as the game's own header libraries do.
+                constexpr size_t referencesChunk = 24;
+                if (resource.referencesSize >= 4 && blobEnd - blobBegin >= referencesChunk + resource.referencesSize) {
+                    const uint32_t count = view.u32(blobBegin + referencesChunk);
+                    const size_t idCount = count & 0x7FFFFFFF;
+                    if ((count & 0x80000000) != 0 && 4 + idCount * 8 <= resource.referencesSize) {
+                        resource.references.reserve(idCount);
+                        for (size_t reference = 0; reference < idCount; ++reference) {
+                            resource.references.push_back(view.u64(blobBegin + referencesChunk + 4 + reference * 8));
+                        }
+                    }
+                }
                 library.resources.push_back(std::move(resource));
             }
+            // SHeaderLibraryChunk::ridMappingIDs, and in ridMappingIndices the index of the resource each belongs to: a
+            // library need not give every resource an ID, nor list them in order.
+            const auto [indicesBegin, indicesEnd] = view.array(entry + 56);
             const auto [idsBegin, idsEnd] = view.array(entry + 68);
-            for (size_t id = idsBegin; id + 8 <= idsEnd; id += 8) {
-                library.resourceIds.push_back(view.u64(id));
+            const size_t indexCount = (indicesEnd - indicesBegin) / 4;
+            const size_t idCount = (idsEnd - idsBegin) / 8;
+            library.resourceIds.assign(library.resources.size(), 0);
+            for (size_t mapping = 0; mapping < idCount; ++mapping) {
+                // Without indices, the IDs are taken to be in the order of the resources.
+                const size_t index = indexCount == 0 ? mapping
+                    : mapping < indexCount           ? view.u32(indicesBegin + mapping * 4)
+                                                     : library.resources.size();
+                if (index < library.resources.size()) {
+                    library.resourceIds[index] = view.u64(idsBegin + mapping * 8);
+                }
             }
             headerLibrary.libraries.push_back(std::move(library));
         }
@@ -265,7 +298,7 @@ namespace AbsolutionResources {
                                 {level, resourceId, headerLibraryPath, resourceLibraryPath, offset, resource.dataSize});
                         }
                     }
-                    offset += resource.dataSize;
+                    offset += storedSize(resource);
                 }
             }
         }
@@ -283,6 +316,141 @@ namespace AbsolutionResources {
         file.seekg(static_cast<std::streamoff>(resource.offset));
         if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
             throw std::runtime_error("Could not read the NMSH from " + resource.resourceLibraryPath.string());
+        }
+        return data;
+    }
+
+    std::filesystem::path resourceLibraryPath(const std::filesystem::path& runtime, const std::string& libraryId) {
+        std::string id = libraryId;
+        std::ranges::transform(
+            id, id.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const size_t extensionDot = id.find_last_of('.');
+        const size_t colon = id.find(':');
+        if (extensionDot == std::string::npos || colon == std::string::npos) {
+            return {};
+        }
+        // "[[assembly:/common/pc.layoutconfig].pc_layoutdef](6763).pc_resourcelib": the folder is the path after the
+        // first colon, up to a query or the closing bracket.
+        const size_t query = id.find('?');
+        const size_t folderEnd = query != std::string::npos && colon < query ? query : id.find(']');
+        if (folderEnd == std::string::npos || folderEnd <= colon) {
+            return {};
+        }
+        std::string folder = id.substr(colon + 1, folderEnd - colon - 1);
+        while (!folder.empty() && folder.front() == '/') {
+            folder.erase(folder.begin());
+        }
+        const std::vector<uint8_t> digest = QuickDigest5::digestString(id.substr(0, extensionDot + 1));
+        std::string name;
+        for (const uint8_t byte : digest) {
+            char hex[3];
+            std::snprintf(hex, sizeof(hex), "%02X", byte);
+            name += hex;
+        }
+        return runtime / std::filesystem::u8path(folder) / (name + "." + id.substr(extensionDot + 1));
+    }
+
+    std::map<uint64_t, ResourceLocation> findResources(
+        const std::filesystem::path& absolutionFolder, const std::set<uint64_t>& resourceIds) {
+        const std::filesystem::path runtime = runtimeFolder(absolutionFolder);
+        if (runtime.empty()) {
+            throw std::runtime_error("Not a Hitman: Absolution folder, found no runtime/common/pc.layoutconfig in " +
+                absolutionFolder.string());
+        }
+        std::map<uint64_t, ResourceLocation> found;
+        if (resourceIds.empty()) {
+            return found;
+        }
+        // Every header library, the DLC's included, and every resource library by size, for the libraries whose file
+        // is not where their ID says.
+        std::vector<std::filesystem::path> headerLibraries;
+        std::multimap<uint64_t, std::filesystem::path> resourceLibrariesBySize;
+        std::error_code error;
+        for (auto file = std::filesystem::recursive_directory_iterator(
+                 runtime, std::filesystem::directory_options::skip_permission_denied, error);
+            !error && file != std::filesystem::recursive_directory_iterator(); file.increment(error)) {
+            std::error_code fileError;
+            if (!file->is_regular_file(fileError)) {
+                continue;
+            }
+            const std::string extension = file->path().extension().string();
+            if (extension == ".pc_headerlib") {
+                headerLibraries.push_back(file->path());
+            } else if (extension == ".pc_resourcelib") {
+                const uint64_t size = file->file_size(fileError);
+                if (!fileError) {
+                    resourceLibrariesBySize.emplace(size, file->path());
+                }
+            }
+        }
+        std::ranges::sort(headerLibraries);
+
+        for (const std::filesystem::path& headerLibraryPath : headerLibraries) {
+            HeaderLibrary headerLibrary;
+            try {
+                headerLibrary = parseHeaderLibrary(readFile(headerLibraryPath));
+            } catch (const std::runtime_error&) {
+                continue;
+            }
+            for (const Library& library : headerLibrary.libraries) {
+                std::vector<size_t> wanted;
+                for (size_t index = 0; index < library.resources.size() && index < library.resourceIds.size();
+                    ++index) {
+                    const uint64_t id = library.resourceIds[index];
+                    if (id != 0 && resourceIds.contains(id) && !found.contains(id)) {
+                        wanted.push_back(index);
+                    }
+                }
+                if (wanted.empty()) {
+                    continue;
+                }
+                const uint64_t dataSize = library.dataSize();
+                std::filesystem::path libraryPath = resourceLibraryPath(runtime, library.id);
+                if (libraryPath.empty() || !std::filesystem::is_regular_file(libraryPath, error) ||
+                    !isResourceLibrary(libraryPath, dataSize)) {
+                    libraryPath.clear();
+                    const auto [first, last] =
+                        resourceLibrariesBySize.equal_range(dataSize + resourceLibraryHeaderSize);
+                    for (auto candidate = first; candidate != last; ++candidate) {
+                        if (isResourceLibrary(candidate->second, dataSize)) {
+                            libraryPath = candidate->second;
+                            break;
+                        }
+                    }
+                }
+                if (libraryPath.empty()) {
+                    continue;
+                }
+                std::vector<uint64_t> offsets(library.resources.size());
+                uint64_t offset = resourceLibraryHeaderSize;
+                for (size_t index = 0; index < library.resources.size(); ++index) {
+                    offsets[index] = offset;
+                    offset += storedSize(library.resources[index]);
+                }
+                for (const size_t index : wanted) {
+                    const ResourceHeader& resource = library.resources[index];
+                    const uint64_t id = library.resourceIds[index];
+                    found[id] = {
+                        id, resource.type, libraryPath, offsets[index], resource.dataSize, resource.references};
+                }
+                if (found.size() == resourceIds.size()) {
+                    return found;
+                }
+            }
+        }
+        return found;
+    }
+
+    std::vector<uint8_t> readResource(const ResourceLocation& resource) {
+        std::ifstream file(resource.resourceLibraryPath, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("Could not open " + resource.resourceLibraryPath.string());
+        }
+        std::vector<uint8_t> data(resource.size);
+        file.seekg(static_cast<std::streamoff>(resource.offset));
+        if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
+            throw std::runtime_error(
+                "Could not read the " + resource.type + " from " + resource.resourceLibraryPath.string());
         }
         return data;
     }

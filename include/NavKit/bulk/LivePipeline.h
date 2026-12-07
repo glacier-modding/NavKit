@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -49,12 +50,13 @@ namespace NavKit::LivePipeline {
 
     void requireNonEmptyFile(const std::filesystem::path& path, std::string_view description);
 
-    /// The Hitman, Blender and output paths from the repository's NavKit.ini, overridden by a NavKit.ini beside the
-    /// executable when there is one.
+    /// The Hitman, Hitman: Absolution, Blender and output paths from the repository's NavKit.ini, overridden by a
+    /// NavKit.ini beside the executable when there is one.
     struct ConfiguredPaths {
         std::string hitman;
         std::string blender;
         std::string output;
+        std::string absolution;
     };
 
     ConfiguredPaths readConfiguredPaths(
@@ -88,7 +90,9 @@ namespace NavKit::LivePipeline {
     /// mission is running and that it is the scene HITMAN loaded.
     class MissionLaunchTracker {
     public:
-        explicit MissionLaunchTracker(std::string scenePath);
+        /// Scenes starting with @p menuScenePrefix, such as Hitman: Absolution's main menu, which loads before the
+        /// mission, are passed over.
+        explicit MissionLaunchTracker(std::string scenePath, std::string menuScenePrefix = {});
 
         /// Takes a message from NavKitSDKMod: a sceneLoading event, or the reply to getHitmanEntity.
         void onNavKitSDKModMessage(const std::string& message);
@@ -100,14 +104,19 @@ namespace NavKit::LivePipeline {
     private:
         std::string scenePath;
         std::string wanted;
+        std::string menuScenePrefix;
         bool loadConfirmed = false;
         bool playerExists = false;
         std::string otherScene;
     };
 
     /// On the open NavKitSDKMod connection, waits until a mission is running, checking every second, and requires the
-    /// scene HITMAN loaded to be @p scenePath. Logs every 5 seconds while it waits.
-    void waitForMissionToLoad(const std::string& scenePath, Deadline deadline);
+    /// scene HITMAN loaded to be @p scenePath. Logs every 5 seconds while it waits. Scenes starting with
+    /// @p menuScenePrefix are passed over, as MissionLaunchTracker does.
+    void waitForMissionToLoad(const std::string& scenePath, Deadline deadline, const std::string& menuScenePrefix = {});
+
+    /// The scenes of Hitman: Absolution's main menu, which loads before a mission auto_load_scene starts.
+    inline constexpr std::string_view ABSOLUTION_MENU_SCENE_PREFIX = "assembly:/scenes/menu/";
 
     /// Requests a normal shutdown of every HITMAN3.exe from @p hitmanDirectory and waits for each to exit.
     void closeHitmanGame(const std::filesystem::path& hitmanDirectory);
@@ -162,4 +171,57 @@ namespace NavKit::LivePipeline {
 
     /// Builds, saves and validates outputDirectory/output.airg from the loaded NAVP.
     std::filesystem::path buildAirg(const std::filesystem::path& outputDirectory);
+
+    /// Hitman: Absolution's Steam app ID.
+    inline constexpr std::string_view ABSOLUTION_STEAM_APP_ID = "203140";
+
+    /// Sets up a Hitman: Absolution install so the next launch starts the story mission @p scenePath with NavKitSDKMod
+    /// loaded, until restore() or destruction, which put back sdk.ini, mods.ini and mods/NavKitSDKMod.ini as they
+    /// were. NavKitSDKMod's [general] auto_load_scene starts the mission once the main menu is up; the game cannot boot
+    /// straight into a mission. Also enables the SDK's SkipIntro mod and turns off its update check, whose dialog would
+    /// stop the launch.
+    class ScopedAbsolutionStartScene {
+    public:
+        ScopedAbsolutionStartScene(const std::filesystem::path& absolutionDirectory, const std::string& scenePath);
+        ~ScopedAbsolutionStartScene();
+        ScopedAbsolutionStartScene(const ScopedAbsolutionStartScene&) = delete;
+        ScopedAbsolutionStartScene& operator=(const ScopedAbsolutionStartScene&) = delete;
+
+        void restore();
+
+    private:
+        /// Each file and its contents before, or nullopt when it did not exist.
+        std::vector<std::pair<std::filesystem::path, std::optional<std::string>>> originals;
+        bool restored = false;
+    };
+
+    /// Launches Hitman: Absolution through Steam, presses Play in its launcher, and connects to NavKitSDKMod, trying
+    /// every second.
+    void launchAbsolutionAndWaitForNavKitSDKMod(const std::filesystem::path& absolutionDirectory, Deadline deadline);
+
+    /// Requests a normal shutdown of every HMA.exe from @p absolutionDirectory, and ends any still running 10 seconds
+    /// later: in a mission the game asks to confirm quitting instead of closing.
+    void closeAbsolution(const std::filesystem::path& absolutionDirectory);
+
+    bool isAbsolutionRunning(const std::filesystem::path& absolutionDirectory);
+
+    /// Extracts the scene's PRIMs from the Absolution install into outputDirectory/prim, with their diffuse textures
+    /// when @p withTextures, runs Glacier2Glb.py on them (output in outputDirectory/blender.log) to write
+    /// outputDirectory/output.glb from the levels of detail in @p lodMask, such as "10000000" for the most detailed
+    /// only, and loads it into Recast. buildAbsolutionBlendFile uses the same levels of detail. Returns the PRIMs that
+    /// could not be extracted.
+    std::vector<std::string> extractAbsolutionPrimsAndBuildGlb(const std::filesystem::path& absolutionDirectory,
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory,
+        bool withTextures = false, const std::string& lodMask = "11111111");
+
+    /// Loads the scene extracted earlier into outputDirectory/output.nav.json.
+    void loadExtractedScene(const std::filesystem::path& outputDirectory);
+
+    /// Writes outputDirectory/output.blend from the Absolution scene and PRIM GLBs already there.
+    std::filesystem::path buildAbsolutionBlendFile(
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory);
+
+    /// Builds a navmesh from the loaded GLB as buildNavp does, then saves it as outputDirectory/output.NMSH and checks
+    /// it reads back with the same polygons.
+    std::filesystem::path buildNmsh(const std::filesystem::path& outputDirectory);
 } // namespace NavKit::LivePipeline

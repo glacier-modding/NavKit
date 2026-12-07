@@ -6,7 +6,7 @@ _A tool to generate Navp and Airg files for Hitman: World of Assassination Scene
 
 The [NavKit Guide](https://glaciermodding.org/docs/modding/hitman/guides/customcampaigns/using_navkit) is available on the [Glacier Modding Wiki](https://glaciermodding.org/) and provides more detailed step-by-step instructions on how to use NavKit.
 
-You can run NavKit by opening `NavKit.exe`. To use the **Scene Extraction** feature, you will need ZHMModSDK and the [NavKitSDKMod](https://github.com/glacier-modding/NavKitSDKMod) mod installed. For the **Build Obj** and **Build Blend file** feature, you will also need to have Blender installed.
+You can run NavKit by opening `NavKit.exe`. To use the **Scene Extraction** feature, you will need ZHMModSDK and the [NavKitSDKMod](https://github.com/glacier-modding/NavKitSDKMod) mod installed. NavKitSDKMod also has builds for 007 First Light (ZKntSDK) and Hitman: Absolution (HitmanAbsolutionSDK), which extract their scenes the same way; NavKit builds the GLB of an Absolution scene from the PRIMs in the Absolution install set in NavKit Settings; it cannot build one from First Light's game files yet, so for First Light you need a GLB of the scene made another way. NavKit's reading of Absolution's PRIMs is adapted from [HitmanAbsolutionEditor](https://github.com/pavledev/HitmanAbsolutionEditor) by pavledev, which is licensed under the GNU General Public License v3.0. For the **Build Obj** and **Build Blend file** feature, you will also need to have Blender installed.
 
 You will also need to install the latest Visual C++ Redistributable from https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-140. Make sure you get the X64 version.
 
@@ -27,7 +27,7 @@ Functions available are loading and saving Navp and Navp.json, loading Airg and 
    1. Blender Executable (e.g. C:\Program Files\Blender Foundation\Blender 4.3\blender.exe)
 1. On the "Extract menu" of NavKit, click the "Extract scene from game and build all" button. It may take up to around 10 minutes depending on the complexity of the mission being extracted, and whether the alocs have already been extracted from the rpkg files.
 1. When the GLB finishes generating, you can save it as a GLB file so you can load it later if you'd like by clicking "File > Save GLB" on the menu bar.
-1. When the NAVP finishes generating, click on "File > Save Navp" on the menu bar
+1. When the NAVP finishes generating, click on "File > Save Navmesh" on the menu bar
 1. When the AIRG finishes generating, click on "File > Save Airg" on the menu bar
 
 # Adding navp and airg to a new scene
@@ -128,7 +128,7 @@ NavKit performs the following series of steps to be able to generate Navp files.
 1. Extract all the necessary Aloc or Prim files from the rpkg files to the `aloc` or `prim` folder of the specified output folder using navkit-rpkg-lib (A rust library included in the installer).
 1. Open the Blender CLI and run the `Glacier2Glb.py` script to generate a GLB by importing the ALOC or PRIM files, copying and transforming them as specified by the game, then save it to `output.glb` and/or `output.blend` in the specified output folder. The GLB references its texture files, written beside it, by absolute path instead of embedding them, so textures are shared rather than duplicated.
 1. Load `output.glb` from the specified output folder or another GLB file.
-1. At this point, the build Navp section of the menu will be available. You can customize the parameters with "Settings > Recast Settings" on the menu bar, then press "Build > Build Navp" on the menu bar to call Recast to generate the Navmesh. Then you can save the Navmesh as a Navp or Navp.json file by pressing the Save Navp button.
+1. At this point, the build Navp section of the menu will be available. You can customize the parameters with "Settings > Recast Settings" on the menu bar, then press "Build > Build Navmesh" on the menu bar to call Recast to generate the Navmesh. Then you can save the Navmesh as a Navp or Navp.json file by pressing the Save Navp button.
 1. At this point, the build Airg section of the menu will be available, and you can customize the parameters, then press build to generate the Airg.
 
 # Disclaimer

@@ -2,9 +2,12 @@
 
 #include "../../include/NavWeakness/NavPower.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -126,6 +129,72 @@ Nmsh Nmsh::parse(const uint8_t* data, const size_t size) {
     return mesh;
 }
 
+std::vector<uint8_t> Nmsh::serialize() const {
+    size_t edgeCount = 0;
+    for (const Polygon& polygon : polygons) {
+        if (polygon.vertices.size() < 3 || polygon.neighbors.size() != polygon.vertices.size()) {
+            throw std::runtime_error("An NMSH polygon needs three or more vertices and a neighbor per edge");
+        }
+        edgeCount += polygon.vertices.size();
+    }
+    if (polygons.size() >= noNeighbor || vertices.size() > 0xFFFF || edgeCount > 0xFFFF) {
+        throw std::runtime_error("The mesh has " + std::to_string(polygons.size()) + " polygons, " +
+            std::to_string(vertices.size()) + " vertices and " + std::to_string(edgeCount) +
+            " edges; an NMSH can index 65535 of each");
+    }
+    std::vector<uint8_t> data;
+    const auto write = [&data]<typename T>(const T value) {
+        const size_t offset = data.size();
+        data.resize(offset + sizeof(T));
+        std::memcpy(data.data() + offset, &value, sizeof(T));
+    };
+    write(magic);
+    write(version);
+    write(static_cast<uint32_t>(polygons.size()));
+    write(static_cast<uint32_t>(edgeCount));
+    write(static_cast<uint32_t>(vertices.size()));
+    write(static_cast<uint32_t>(groups.empty() ? 0 : groups.size() - 1));
+    uint16_t edgeOffset = 0;
+    write(edgeOffset);
+    for (const Polygon& polygon : polygons) {
+        edgeOffset = static_cast<uint16_t>(edgeOffset + polygon.vertices.size());
+        write(edgeOffset);
+    }
+    for (const Polygon& polygon : polygons) {
+        for (const uint16_t vertex : polygon.vertices) {
+            write(vertex);
+        }
+        for (const uint16_t neighbor : polygon.neighbors) {
+            write(neighbor);
+        }
+    }
+    for (const auto& vertex : vertices) {
+        for (const float coordinate : vertex) {
+            write(coordinate);
+        }
+    }
+    for (const Polygon& polygon : polygons) {
+        write(polygon.annotations);
+    }
+    for (const Polygon& polygon : polygons) {
+        write(polygon.group);
+    }
+    for (const auto& group : groups) {
+        for (const float value : group) {
+            write(value);
+        }
+    }
+    return data;
+}
+
+void Nmsh::save(const std::filesystem::path& path) const {
+    const std::vector<uint8_t> data = serialize();
+    std::ofstream file(path, std::ios::binary);
+    if (!file || !file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
+        throw std::runtime_error("Could not write NMSH file: " + path.string());
+    }
+}
+
 Nmsh Nmsh::load(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -133,6 +202,149 @@ Nmsh Nmsh::load(const std::filesystem::path& path) {
     }
     const std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     return parse(data);
+}
+
+namespace {
+    /// Every area of the nav mesh, in section and graph order: the order toNavMesh makes them in.
+    std::vector<const NavPower::Area*> allAreas(const NavPower::NavMesh& navMesh) {
+        std::vector<const NavPower::Area*> areas;
+        for (const NavPower::Section& section : navMesh.m_aSections) {
+            for (const NavPower::NavGraph& graph : section.m_aNavGraphs) {
+                for (const NavPower::Area& area : graph.m_areas) {
+                    areas.push_back(&area);
+                }
+            }
+        }
+        return areas;
+    }
+
+    /// The polygon's annotations with the stairs bit set as @p stairs says. A polygon is RM_NONE when it has no other
+    /// bit, as the game's are.
+    uint16_t withStairs(uint16_t annotations, const bool stairs) {
+        if (stairs) {
+            annotations = static_cast<uint16_t>((annotations & ~Nmsh::RM_NONE) | Nmsh::RM_STAIRS);
+        } else {
+            annotations = static_cast<uint16_t>(annotations & ~Nmsh::RM_STAIRS);
+        }
+        return annotations == 0 ? static_cast<uint16_t>(Nmsh::RM_NONE) : annotations;
+    }
+
+    bool isStairs(const NavPower::Area& area) {
+        return area.m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS;
+    }
+} // namespace
+
+Nmsh Nmsh::fromNavMesh(const NavPower::NavMesh& navMesh, const Nmsh* original) {
+    const std::vector<const NavPower::Area*> areas = allAreas(navMesh);
+    std::map<const NavPower::Binary::Area*, uint16_t> areaIndices;
+    for (size_t areaIndex = 0; areaIndex < areas.size(); ++areaIndex) {
+        if (areas[areaIndex]->m_edges.size() < 3) {
+            throw std::runtime_error("Navp area " + std::to_string(areaIndex) + " has fewer than three edges");
+        }
+        areaIndices[areas[areaIndex]->m_area] = static_cast<uint16_t>(areaIndex);
+    }
+    if (areas.size() >= noNeighbor) {
+        throw std::runtime_error("The Navp has " + std::to_string(areas.size()) + " areas, more than an NMSH can hold");
+    }
+
+    // The NMSH winding of an area: NMSH vertex m is NavPower edge (n - m) % n's start, and NMSH edge m (vertex m to
+    // m + 1) is NavPower edge (n - m - 1) % n reversed, so it has that edge's neighbor. This undoes toNavMesh.
+    const auto corner = [](const NavPower::Area& area, const size_t slot) {
+        const size_t sides = area.m_edges.size();
+        return area.m_edges[(sides - slot) % sides]->m_pos;
+    };
+    const auto neighbor = [&areaIndices](const NavPower::Area& area, const size_t slot) {
+        const size_t sides = area.m_edges.size();
+        const NavPower::Binary::Area* adjacent = area.m_edges[(sides - slot - 1) % sides]->m_pAdjArea;
+        const auto found = adjacent ? areaIndices.find(adjacent) : areaIndices.end();
+        return found == areaIndices.end() ? noNeighbor : found->second;
+    };
+
+    if (original && original->polygons.size() == areas.size()) {
+        bool same = true;
+        for (size_t polygonIndex = 0; same && polygonIndex < areas.size(); ++polygonIndex) {
+            const Polygon& polygon = original->polygons[polygonIndex];
+            const NavPower::Area& area = *areas[polygonIndex];
+            same = polygon.vertices.size() == area.m_edges.size();
+            for (size_t slot = 0; same && slot < polygon.vertices.size(); ++slot) {
+                const Vec3 position = corner(area, slot);
+                const auto& [x, y, z] = original->vertices[polygon.vertices[slot]];
+                same = position.X == x && position.Y == y && position.Z == z &&
+                    polygon.neighbors[slot] == neighbor(area, slot);
+            }
+        }
+        if (same) {
+            Nmsh mesh = *original;
+            for (size_t polygonIndex = 0; polygonIndex < areas.size(); ++polygonIndex) {
+                Polygon& polygon = mesh.polygons[polygonIndex];
+                const bool stairs = isStairs(*areas[polygonIndex]);
+                if (((polygon.annotations & RM_STAIRS) != 0) != stairs) {
+                    polygon.annotations = withStairs(polygon.annotations, stairs);
+                }
+            }
+            return mesh;
+        }
+    }
+
+    Nmsh mesh;
+    mesh.version = supportedVersion;
+    std::map<std::array<float, 3>, uint16_t> vertexIndices;
+    mesh.polygons.resize(areas.size());
+    for (size_t polygonIndex = 0; polygonIndex < areas.size(); ++polygonIndex) {
+        const NavPower::Area& area = *areas[polygonIndex];
+        Polygon& polygon = mesh.polygons[polygonIndex];
+        const size_t sides = area.m_edges.size();
+        for (size_t slot = 0; slot < sides; ++slot) {
+            const Vec3 position = corner(area, slot);
+            const std::array<float, 3> key{position.X, position.Y, position.Z};
+            auto [found, added] = vertexIndices.try_emplace(key, static_cast<uint16_t>(mesh.vertices.size()));
+            if (added) {
+                if (mesh.vertices.size() >= 0xFFFF) {
+                    throw std::runtime_error("The Navp has more vertices than an NMSH can index");
+                }
+                mesh.vertices.push_back(key);
+            }
+            polygon.vertices.push_back(found->second);
+            polygon.neighbors.push_back(neighbor(area, slot));
+        }
+        polygon.annotations = withStairs(RM_NONE, isStairs(area));
+
+        // The plane through the polygon, with Newell's normal, which is robust to slightly non-planar polygons.
+        std::array<double, 3> normal{};
+        std::array<double, 3> centroid{};
+        for (size_t slot = 0; slot < sides; ++slot) {
+            const auto& current = mesh.vertices[polygon.vertices[slot]];
+            const auto& next = mesh.vertices[polygon.vertices[(slot + 1) % sides]];
+            normal[0] += (static_cast<double>(current[1]) - next[1]) * (static_cast<double>(current[2]) + next[2]);
+            normal[1] += (static_cast<double>(current[2]) - next[2]) * (static_cast<double>(current[0]) + next[0]);
+            normal[2] += (static_cast<double>(current[0]) - next[0]) * (static_cast<double>(current[1]) + next[1]);
+            for (size_t axis = 0; axis < 3; ++axis) {
+                centroid[axis] += current[axis] / static_cast<double>(sides);
+            }
+        }
+        const double length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        if (length > 0) {
+            for (double& axis : normal) {
+                axis /= length;
+            }
+        } else {
+            normal = {0, 0, 1};
+        }
+        const double d = -(normal[0] * centroid[0] + normal[1] * centroid[1] + normal[2] * centroid[2]);
+        polygon.group = static_cast<uint16_t>(polygonIndex);
+        mesh.groups.push_back({static_cast<float>(normal[0]), static_cast<float>(normal[1]),
+            static_cast<float>(normal[2]), static_cast<float>(d)});
+    }
+
+    std::array<float, 4> bounds{};
+    if (!mesh.vertices.empty()) {
+        bounds = {mesh.vertices[0][0], mesh.vertices[0][1], mesh.vertices[0][0], mesh.vertices[0][1]};
+        for (const auto& [x, y, z] : mesh.vertices) {
+            bounds = {std::min(bounds[0], x), std::min(bounds[1], y), std::max(bounds[2], x), std::max(bounds[3], y)};
+        }
+    }
+    mesh.groups.push_back(bounds);
+    return mesh;
 }
 
 NavPower::NavMesh Nmsh::toNavMesh() const {

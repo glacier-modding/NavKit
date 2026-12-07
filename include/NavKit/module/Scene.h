@@ -39,6 +39,8 @@ public:
 
     void loadVersion(simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
 
+    void loadGame(simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
+
     void loadMeshes(const std::function<void()>& errorCallback,
         simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
 
@@ -107,7 +109,19 @@ public:
     bool showBBox;
     bool showAxes;
     int version;
+    // The game the scene was extracted from: HM3 (HITMAN 3), KNT (007 First Light) or HMA (Hitman: Absolution).
+    // Scenes from before NavKitSDKMod reported it are from HITMAN 3.
+    std::string game = GAME_HM3;
     static wxDialog* hSceneDialog;
+
+    static inline const std::string GAME_HM3 = "HM3";
+    static inline const std::string GAME_KNT = "KNT";
+    static inline const std::string GAME_HMA = "HMA";
+
+    // The name of a game ID, such as "HITMAN 3" for "HM3".
+    static std::string gameName(const std::string& gameId);
+    // Whether NavKit can extract the meshes of the game's scenes from its game files, which it only can for HITMAN 3.
+    static bool canExtractMeshesFromGameFiles(const std::string& gameId);
 
     const Json::Mesh* findMeshByHashAndIdAndPos(const std::string& hash, const std::string& id, const float* pos) const;
 

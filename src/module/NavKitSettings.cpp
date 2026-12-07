@@ -55,6 +55,7 @@ void NavKitSettings::resetDefaults(DialogSettings& settings) {
     settings.outputFolder = defaultOutputFolder();
     settings.blenderPath.clear();
     settings.absolutionFolder.clear();
+    settings.firstLightFolder.clear();
     settings.showDebugLogs = false;
     settings.darkMode = true;
     settings.maxThreads = Threading::defaultMaxThreads();
@@ -71,6 +72,8 @@ void NavKitSettings::setDialogInputs(wxDialog* dialog, const DialogSettings& tem
         ->ChangeValue(wxString::FromUTF8(tempSettings.blenderPath));
     static_cast<wxTextCtrl*>(dialog->FindWindow(IDC_EDIT_ABSOLUTION_PATH))
         ->ChangeValue(wxString::FromUTF8(tempSettings.absolutionFolder));
+    static_cast<wxTextCtrl*>(dialog->FindWindow(IDC_EDIT_FIRST_LIGHT_PATH))
+        ->ChangeValue(wxString::FromUTF8(tempSettings.firstLightFolder));
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_SHOW_DEBUG_LOGS))->SetValue(tempSettings.showDebugLogs);
 #ifdef __WXMSW__
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_DARK_MODE))->SetValue(tempSettings.darkMode);
@@ -87,10 +90,10 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         return;
     }
     auto* dialog = new wxDialog(
-        parent != nullptr ? parent : getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(680, 420));
+        parent != nullptr ? parent : getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(680, 460));
     hSettingsDialog = dialog;
     auto settings = std::make_shared<DialogSettings>(DialogSettings{backgroundColor, hitmanFolder, outputFolder,
-        blenderPath, absolutionFolder, showDebugLogs, Threading::getMaxThreads(), darkMode});
+        blenderPath, absolutionFolder, firstLightFolder, showDebugLogs, Threading::getMaxThreads(), darkMode});
     auto* layout = new wxFlexGridSizer(0, 3, 10, 8);
 #ifdef __WXMSW__
     layout->Add(new wxStaticText(dialog, wxID_ANY, "Appearance:"), 0, wxALIGN_CENTER_VERTICAL);
@@ -102,11 +105,12 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
     layout->Add(new wxStaticText(dialog, wxID_ANY, "Background Color:"), 0, wxALIGN_CENTER_VERTICAL);
     layout->Add(new wxSlider(dialog, IDC_SLIDER_BG_COLOR, 0, 0, 100), 1, wxEXPAND);
     layout->AddSpacer(1);
-    const std::array<std::tuple<int, int, const char*>, 4> paths = {{
-        {IDC_EDIT_HITMAN_PATH, IDC_BUTTON_BROWSE_HITMAN, "Hitman Directory:"},
+    const std::array<std::tuple<int, int, const char*>, 5> paths = {{
+        {IDC_EDIT_HITMAN_PATH, IDC_BUTTON_BROWSE_HITMAN, "Hitman Directory (optional):"},
         {IDC_EDIT_OUTPUT_PATH, IDC_BUTTON_BROWSE_OUTPUT, "Output Directory:"},
         {IDC_EDIT_BLENDER_PATH, IDC_BUTTON_BROWSE_BLENDER, "Blender Executable:"},
         {IDC_EDIT_ABSOLUTION_PATH, IDC_BUTTON_BROWSE_ABSOLUTION, "Absolution Directory (optional):"},
+        {IDC_EDIT_FIRST_LIGHT_PATH, IDC_BUTTON_BROWSE_FIRST_LIGHT, "First Light Directory (optional):"},
     }};
     for (const auto& [textId, buttonId, label] : paths) {
         layout->Add(new wxStaticText(dialog, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
@@ -159,6 +163,10 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
             if (auto folder = FileUtil::openNfdFolderDialog(settings->absolutionFolder)) {
                 settings->absolutionFolder = *folder;
             }
+        } else if (event.GetId() == IDC_BUTTON_BROWSE_FIRST_LIGHT) {
+            if (auto folder = FileUtil::openNfdFolderDialog(settings->firstLightFolder)) {
+                settings->firstLightFolder = *folder;
+            }
         } else if (event.GetId() == IDC_BUTTON_RESET_DEFAULTS) {
             resetDefaults(*settings);
         }
@@ -182,6 +190,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         setOutputFolder(settings->outputFolder);
         setBlenderFile(settings->blenderPath);
         setAbsolutionFolder(settings->absolutionFolder);
+        setFirstLightFolder(settings->firstLightFolder);
         showDebugLogs = settings->showDebugLogs;
         darkMode = settings->darkMode;
         PersistedSettings& persisted = PersistedSettings::getInstance();
@@ -190,6 +199,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         persisted.setValue("NavKit", "output", settings->outputFolder);
         persisted.setValue("NavKit", "blender", settings->blenderPath);
         persisted.setValue("NavKit", "absolution", settings->absolutionFolder);
+        persisted.setValue("NavKit", "firstLight", settings->firstLightFolder);
         persisted.setValue("NavKit", "showDebugLogs", settings->showDebugLogs ? "true" : "false");
         persisted.setValue("NavKit", "maxThreads", std::to_string(settings->maxThreads));
         persisted.setValue("NavKit", "darkMode", darkMode ? "true" : "false");
@@ -230,11 +240,18 @@ void NavKitSettings::loadSettings(const bool scanRpkgFiles) {
     setOutputFolder(outputFolder);
     setBlenderFile(blenderPath);
     setAbsolutionFolder(persistedSettings.getValue("NavKit", "absolution", ""));
+    setFirstLightFolder(persistedSettings.getValue("NavKit", "firstLight", ""), scanRpkgFiles);
     showDebugLogs = strcmp(persistedSettings.getValue("NavKit", "showDebugLogs", "false"), "true") == 0;
     darkMode = strcmp(persistedSettings.getValue("NavKit", "darkMode", "true"), "true") == 0;
 }
 
 void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool scanRpkgFiles) {
+    // Optional, as NavKit also works with the other games, so an unset or missing folder does not open the settings
+    // dialog as the required folders do.
+    if (folderName.empty()) {
+        hitmanFolder.clear();
+        return;
+    }
     if (std::filesystem::exists(folderName) && std::filesystem::is_directory(folderName)) {
         bool shouldReinitExtractionData = false;
         if (folderName != hitmanFolder) {
@@ -242,13 +259,11 @@ void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool s
         }
         hitmanFolder = folderName;
         Logger::log(NK_INFO, ("Setting Hitman folder to: " + hitmanFolder).c_str());
-        if (shouldReinitExtractionData && scanRpkgFiles) {
-            Rpkg::extractionDataInitInProgress = true;
-            Rpkg::backgroundWorker.emplace(&Rpkg::initExtractionData);
+        if (shouldReinitExtractionData && scanRpkgFiles && Rpkg::gameVersion == Rpkg::GAME_HM3) {
+            Rpkg::rescan();
         }
     } else {
         Logger::log(NK_WARN, ("Could not find Hitman folder: " + folderName).c_str());
-        shouldOpenSettingsDialog = true;
     }
 }
 
@@ -284,5 +299,24 @@ void NavKitSettings::setAbsolutionFolder(const std::string& folderName) {
     } else {
         absolutionFolder.clear();
         Logger::log(NK_WARN, ("Not a Hitman: Absolution folder: " + folderName).c_str());
+    }
+}
+
+void NavKitSettings::setFirstLightFolder(const std::string& folderName, const bool scanRpkgFiles) {
+    // Optional, so an unset or missing folder does not open the settings dialog as the required folders do.
+    std::string folder;
+    if (!folderName.empty()) {
+        if (Rpkg::isFirstLightFolder(std::filesystem::u8path(folderName))) {
+            folder = folderName;
+            Logger::log(NK_INFO, ("Setting First Light folder to: " + folder).c_str());
+        } else {
+            Logger::log(
+                NK_WARN, ("Not a 007 First Light folder (it has no Retail\\007FirstLight.exe): " + folderName).c_str());
+        }
+    }
+    const bool changed = folder != firstLightFolder;
+    firstLightFolder = folder;
+    if (changed && scanRpkgFiles && Rpkg::gameVersion == Rpkg::GAME_KNT) {
+        Rpkg::rescan();
     }
 }

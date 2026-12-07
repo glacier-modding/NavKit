@@ -19,6 +19,23 @@ public:
 
     static void checkHitmanVersion();
 
+    /// Whether @p folder is a 007 First Light install: its Retail folder has 007FirstLight.exe.
+    static bool isFirstLightFolder(const std::filesystem::path& folder);
+
+    /// The install whose packages are scanned: the First Light Directory setting while gameVersion is GAME_KNT,
+    /// otherwise the Hitman Directory.
+    static std::filesystem::path gameFolder();
+
+    /// Scans the packages of the game a loaded scene is from, GAME_HM3 or GAME_KNT, when they are not the ones
+    /// scanned. Any other game, such as Hitman: Absolution, which has no RPKG files, changes nothing.
+    static void useGame(const std::string& game);
+
+    /// Scans the packages of gameFolder() again, in the background.
+    static void rescan();
+
+    static inline const std::string GAME_HM3 = "HM3";
+    static inline const std::string GAME_KNT = "KNT";
+
     static bool canExtract();
 
     /// Extracts resources to the output folder's folder for @p type. Returns 0 on success.

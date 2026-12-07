@@ -24,7 +24,8 @@ namespace NavPower {
 ///   float     vertices[V][3]: game world X, Y, Z with Z up
 ///   uint16    polygon annotations[P]: RegionMask bits
 ///   uint16    polygon groups[P]: index into the group data
-///   float     group data[G + 1][4]
+///   float     group data[G + 1][4]: group g is the plane (normal X, Y, Z, d) its polygons lie in, normal . p + d = 0,
+///             numbered by first use; the last row is the mesh's bounds seen from above (min X, min Y, max X, max Y)
 ///
 /// Polygons wind counter-clockwise seen from above. Neighbor i is the polygon across the edge from vertex i to vertex
 /// i + 1, or noNeighbor for an edge on the border of the mesh.
@@ -73,8 +74,26 @@ public:
 
     static Nmsh load(const std::filesystem::path& path);
 
+    /// The mesh as an NMSH resource, in the layout parse reads: parsing it gives back the same mesh, and the
+    /// serialized form of a parsed resource is the resource. Throws std::runtime_error when a polygon has fewer than
+    /// three vertices or not one neighbor per edge, or the mesh is too large for the 16-bit indices.
+    [[nodiscard]] std::vector<uint8_t> serialize() const;
+
+    /// Writes serialize() to @p path. Throws std::runtime_error when the file cannot be written.
+    void save(const std::filesystem::path& path) const;
+
     /// Whether data starts with the NMSH magic, so a file can be told from a NavPower Navp without its extension.
     static bool hasMagic(const uint8_t* data, size_t size);
+
+    /// A NavPower Navp as an NMSH: one polygon per area, wound counter-clockwise, with the areas' shared vertices
+    /// merged. Each polygon gets its own group, the plane it lies in. Steps areas are RM_STAIRS polygons, the others
+    /// RM_NONE.
+    ///
+    /// When @p original is the NMSH the nav mesh was made from (toNavMesh) and its polygons still have the same corners
+    /// and neighbors, its vertices, groups and annotations are kept and only the stairs bits follow the areas, so an
+    /// unchanged mesh saves back to the same NMSH. Throws std::runtime_error when the nav mesh has an area with fewer
+    /// than three edges, or is too large for an NMSH.
+    [[nodiscard]] static Nmsh fromNavMesh(const NavPower::NavMesh& navMesh, const Nmsh* original = nullptr);
 
     /// The mesh as a NavPower Navp: one area per polygon, wound clockwise as NavPower areas are, with stairs polygons
     /// made Steps areas. It is finalized and ready to use or write.

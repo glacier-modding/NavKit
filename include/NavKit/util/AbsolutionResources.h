@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,13 +21,17 @@ namespace AbsolutionResources {
         uint32_t referencesSize = 0;
         uint32_t statesSize = 0;
         uint32_t dataSize = 0;
+        /// The runtime resource IDs of the resources this one references, in order: a PRIM's materials, a material's
+        /// textures. Empty when it references none, or names them by resource ID strings, which are not read.
+        std::vector<uint64_t> references;
     };
 
     struct Library {
         /// Such as "[[assembly:/Common/PC.layoutconfig].pc_layoutdef](6763).pc_resourcelib".
         std::string id;
         std::vector<ResourceHeader> resources;
-        /// The runtime resource ID of each resource, where the header library lists them.
+        /// The runtime resource ID of each resource, by the resource's index, or 0 for one the library gives none. Read
+        /// from SHeaderLibraryChunk's ridMappingIDs, placed by its ridMappingIndices.
         std::vector<uint64_t> resourceIds;
 
         [[nodiscard]] uint64_t dataSize() const;
@@ -65,4 +71,30 @@ namespace AbsolutionResources {
     std::vector<NavMeshResource> findNavMeshes(const std::filesystem::path& absolutionFolder);
 
     std::vector<uint8_t> readResource(const NavMeshResource& resource);
+
+    /// Where a resource's data is in an install.
+    struct ResourceLocation {
+        uint64_t resourceId = 0;
+        /// Such as "PRIM".
+        std::string type;
+        std::filesystem::path resourceLibraryPath;
+        uint64_t offset = 0;
+        uint32_t size = 0;
+        /// As ResourceHeader::references.
+        std::vector<uint64_t> references;
+    };
+
+    /// The file a library's resources are in: its folder comes from the path in the library's ID, and its name is the
+    /// upper-case hex MD5 of the lower-case ID up to its extension, such as
+    /// "<runtime>/common/pc.layoutconfig/0123...EF.pc_resourcelib".
+    std::filesystem::path resourceLibraryPath(const std::filesystem::path& runtime, const std::string& libraryId);
+
+    /// The resources with these runtime resource IDs, found in every header library of the install, by ID. An ID is
+    /// left out when no header library lists it, or its library's file is missing. As the game keeps them, the ID of
+    /// a resource in a library has the library flag and the resource's index in its high half and the library in its
+    /// low half, such as 80000292BA2C5E17. Throws std::runtime_error when the folder is not an Absolution install.
+    std::map<uint64_t, ResourceLocation> findResources(
+        const std::filesystem::path& absolutionFolder, const std::set<uint64_t>& resourceIds);
+
+    std::vector<uint8_t> readResource(const ResourceLocation& resource);
 } // namespace AbsolutionResources

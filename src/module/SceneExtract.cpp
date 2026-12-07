@@ -139,7 +139,13 @@ void SceneExtract::finalizeExtractScene() {
                     Logger::log(NK_ERROR, "%s", error.what());
                 }
                 if ((alsoBuildGlb || alsoBuildAll) && !obj.startedSceneMeshGeneration) {
-                    obj.extractResourcesAndStartSceneMeshBuild();
+                    if (Scene::canExtractMeshesFromGameFiles(sceneScoped.game)) {
+                        obj.extractResourcesAndStartSceneMeshBuild();
+                    } else {
+                        Logger::log(NK_WARN, "%s", SceneMesh::meshesNotExtractableMessage(sceneScoped.game).c_str());
+                        alsoBuildGlb = false;
+                        alsoBuildAll = false;
+                    }
                 }
                 Logger::log(NK_INFO, ("Done loading nav.json file: '" + fileNameString + "'.").c_str());
                 Menu::updateMenuState();

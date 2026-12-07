@@ -12,6 +12,8 @@
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneMesh.h"
+#include "../../include/NavKit/model/Nmsh.h"
+#include "../../include/NavKit/util/AbsolutionPrim.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GridGenerator.h"
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
@@ -21,6 +23,7 @@
 #include <cctype>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -248,7 +251,8 @@ namespace NavKit::LivePipeline {
         }
 
 #ifndef _WIN32
-        wxExecuteEnv inheritedLaunchEnvironment(const std::filesystem::path& steamExecutable) {
+        wxExecuteEnv inheritedLaunchEnvironment(
+            const std::filesystem::path& steamExecutable, const std::string_view steamAppId) {
             wxExecuteEnv environment;
             environment.cwd = wxString(steamExecutable.parent_path().wstring());
 #ifdef _WIN32
@@ -264,14 +268,16 @@ namespace NavKit::LivePipeline {
             }
             FreeEnvironmentStringsW(environmentBlock);
 #endif
-            environment.env["SteamGameId"] = "1659040";
-            environment.env["SteamAppId"] = "1659040";
-            environment.env["SteamOverlayGameId"] = "1659040";
+            const wxString appId(std::string(steamAppId));
+            environment.env["SteamGameId"] = appId;
+            environment.env["SteamAppId"] = appId;
+            environment.env["SteamOverlayGameId"] = appId;
             return environment;
         }
 #else
-        /// The current environment with Steam's game variables for HITMAN 3 set, as a CreateProcess block.
-        std::wstring steamLaunchEnvironment() {
+        /// The current environment with Steam's game variables for the game @p steamAppId set, as a CreateProcess
+        /// block.
+        std::wstring steamLaunchEnvironment(const std::string_view steamAppId) {
             std::map<std::wstring, std::wstring> variables;
             LPWCH environmentBlock = GetEnvironmentStringsW();
             require(environmentBlock != nullptr, "Could not read the current process environment.");
@@ -285,7 +291,7 @@ namespace NavKit::LivePipeline {
             }
             FreeEnvironmentStringsW(environmentBlock);
             for (const wchar_t* name : {L"SteamGameId", L"SteamAppId", L"SteamOverlayGameId"}) {
-                variables[name] = L"1659040";
+                variables[name] = std::wstring(steamAppId.begin(), steamAppId.end());
             }
             std::wstring block;
             for (const auto& [name, value] : variables) {
@@ -359,6 +365,278 @@ namespace NavKit::LivePipeline {
             std::ranges::transform(text, text.begin(),
                 [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
             return text;
+        }
+
+        /// Starts the game @p steamAppId through Steam, then connects to NavKitSDKMod, trying every second. When
+        /// @p startStep is given, it is called every second until it returns true, before this returns: a step the
+        /// game needs to start, which can still be waiting after NavKitSDKMod is up.
+        void launchThroughSteamAndWaitForNavKitSDKMod(const std::filesystem::path& steamExecutable,
+            const std::string_view steamAppId, const std::string& gameName, const Deadline deadline,
+            const std::function<bool()>& startStep = {}) {
+            throwIfCancelled();
+            const std::string launchFailed =
+                "Could not start " + gameName + " through Steam.exe -applaunch " + std::string(steamAppId) + ".";
+#ifdef _WIN32
+            std::wstring environment = steamLaunchEnvironment(steamAppId);
+            std::wstring commandLine = L"\"" + steamExecutable.wstring() + L"\" -applaunch " +
+                std::wstring(steamAppId.begin(), steamAppId.end());
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION process{};
+            require(CreateProcessW(steamExecutable.wstring().c_str(), commandLine.data(), nullptr, nullptr, FALSE,
+                        CREATE_UNICODE_ENVIRONMENT, environment.data(), steamExecutable.parent_path().wstring().c_str(),
+                        &startup, &process) != FALSE,
+                launchFailed);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+#else
+            const wxExecuteEnv environment = inheritedLaunchEnvironment(steamExecutable, steamAppId);
+            const wxString command =
+                "\"" + wxString(steamExecutable.wstring()) + "\" -applaunch " + wxString(std::string(steamAppId));
+            const long processId = wxExecute(command, wxEXEC_ASYNC, nullptr, &environment);
+            require(processId > 0, launchFailed);
+#endif
+            LogStream(LogLevel::Detail) << "Requested " << gameName
+                                        << " launch through Steam; trying the NavKitSDKMod connection every "
+                                           "second...\n"
+                                        << std::flush;
+
+            GameConnection& gameConnection = GameConnection::getInstance();
+            WaitReporter reporter(gameName);
+            bool connected = false;
+            bool started = !startStep;
+            while (std::chrono::steady_clock::now() < deadline) {
+                throwIfCancelled();
+                const auto attemptStart = std::chrono::steady_clock::now();
+                started = started || startStep();
+                if (!connected && gameConnection.connectToGame(false) == 0) {
+                    connected = true;
+                    LogStream(LogLevel::Detail)
+                        << "Connected to NavKitSDKMod (" << GameConnection::NAVKIT_SDK_MOD_URL << ").\n";
+                }
+                if (connected && started) {
+                    return;
+                }
+                std::this_thread::sleep_until(std::min(attemptStart + std::chrono::seconds(1), deadline));
+                reporter.report();
+            }
+
+            throw std::runtime_error(connected
+                    ? gameName + " did not get past its launcher before the timeout."
+                    : "Could not connect to NavKitSDKMod in " + gameName + " before the timeout.");
+        }
+
+        /// Requests a normal shutdown of every process running @p executable and waits for each to exit. With
+        /// @p endAfter, a process still running that long after the request is ended instead.
+        void closeGame(const std::filesystem::path& executable, const std::string& gameName,
+            const std::optional<std::chrono::seconds> endAfter = std::nullopt) {
+#ifdef _WIN32
+            const std::vector<DWORD> processIds = findHitmanProcesses(executable);
+            for (const DWORD processId : processIds) {
+                HANDLE process =
+                    OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | (endAfter ? PROCESS_TERMINATE : 0),
+                        FALSE, processId);
+                require(
+                    process != nullptr, "Could not open the " + gameName + " process to request a normal shutdown.");
+
+                CloseWindowContext context{processId};
+                EnumWindows(requestWindowClose, reinterpret_cast<LPARAM>(&context));
+                if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0) {
+                    CloseHandle(process);
+                    continue;
+                }
+                require(context.closeRequested, "Could not find a visible " + gameName + " window to close.");
+                LogStream(LogLevel::Detail) << "Requested " << gameName << " to close; waiting for it to exit...\n"
+                                            << std::flush;
+                DWORD waitResult =
+                    WaitForSingleObject(process, endAfter ? static_cast<DWORD>(endAfter->count() * 1000) : 30000);
+                if (waitResult != WAIT_OBJECT_0 && endAfter) {
+                    LogStream(LogLevel::Detail) << gameName << " is still running; ending it.\n" << std::flush;
+                    TerminateProcess(process, 0);
+                    waitResult = WaitForSingleObject(process, 30000);
+                }
+                CloseHandle(process);
+                require(waitResult == WAIT_OBJECT_0,
+                    gameName + " did not close within 30 seconds after the close request.");
+            }
+#else
+            (void)executable;
+            throw std::runtime_error("Closing " + gameName + " is only supported on Windows.");
+#endif
+        }
+
+#ifdef _WIN32
+        struct AbsolutionWindowSearch {
+            std::vector<DWORD> processIds;
+            HWND window = nullptr;
+        };
+
+        BOOL CALLBACK findAbsolutionWindow(const HWND window, const LPARAM parameter) {
+            auto& search = *reinterpret_cast<AbsolutionWindowSearch*>(parameter);
+            DWORD processId = 0;
+            GetWindowThreadProcessId(window, &processId);
+            wchar_t className[64]{};
+            if (std::ranges::find(search.processIds, processId) != search.processIds.end() && IsWindowVisible(window) &&
+                GetClassNameW(window, className, 64) > 0 && std::wstring_view(className) == L"Hitman: Absolution") {
+                search.window = window;
+                return FALSE;
+            }
+            return TRUE;
+        }
+
+        /// Presses Play in Hitman: Absolution's launcher, the first window HMA.exe shows, which is not the game's
+        /// window: once the launcher is on screen, sends it Enter, which picks the highlighted Play, and again every 5
+        /// seconds while that window stays open. Leaves every later window alone. Returns true once the launcher has
+        /// closed.
+        class AbsolutionLauncherPresser {
+        public:
+            explicit AbsolutionLauncherPresser(std::filesystem::path executable) : executable(std::move(executable)) {}
+
+            bool operator()() {
+                if (done) {
+                    return true;
+                }
+                AbsolutionWindowSearch search{findHitmanProcesses(executable)};
+                if (search.processIds.empty()) {
+                    return false;
+                }
+                EnumWindows(findAbsolutionWindow, reinterpret_cast<LPARAM>(&search));
+                const auto now = std::chrono::steady_clock::now();
+                if (launcher == nullptr) {
+                    if (search.window != nullptr) {
+                        // The launcher only takes input once it has drawn.
+                        launcher = search.window;
+                        nextPress = now + std::chrono::seconds(2);
+                    }
+                    return false;
+                }
+                if (!IsWindow(launcher) || !IsWindowVisible(launcher)) {
+                    LogStream(LogLevel::Detail) << "The Hitman: Absolution launcher closed; the game is starting.\n";
+                    done = true;
+                    return true;
+                }
+                if (now >= nextPress) {
+                    LogStream(LogLevel::Detail) << "Pressing Play in the Hitman: Absolution launcher.\n";
+                    PostMessageW(launcher, WM_KEYDOWN, VK_RETURN, 0x001C0001);
+                    PostMessageW(launcher, WM_KEYUP, VK_RETURN, static_cast<LPARAM>(0xC01C0001));
+                    nextPress = now + std::chrono::seconds(5);
+                }
+                return false;
+            }
+
+        private:
+            std::filesystem::path executable;
+            HWND launcher = nullptr;
+            std::chrono::steady_clock::time_point nextPress;
+            bool done = false;
+        };
+#endif
+
+        std::optional<std::string> readWholeFile(const std::filesystem::path& path) {
+            if (!std::filesystem::is_regular_file(path)) {
+                return std::nullopt;
+            }
+            std::ifstream input(path, std::ios::binary);
+            require(input.is_open(), "Could not read " + path.string() + ".");
+            return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        }
+
+        void writeWholeFile(const std::filesystem::path& path, const std::string& contents) {
+            std::ofstream output(path, std::ios::binary | std::ios::trunc);
+            require(output.is_open(), "Could not write " + path.string() + ".");
+            output << contents;
+            output.flush();
+            require(output.good(), "Could not write " + path.string() + ".");
+        }
+
+        /// @p contents, an INI file, with each key of @p values set in @p section: replaced where the section has the
+        /// key, otherwise added at the end of the section, which is added when the file has none. Keys and section
+        /// names match case-insensitively; other lines are kept as they are.
+        std::string withIniValues(const std::string& contents, const std::string& section,
+            const std::vector<std::pair<std::string, std::string>>& values) {
+            std::vector<std::string> lines;
+            std::istringstream input(contents);
+            for (std::string line; std::getline(input, line);) {
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                lines.push_back(std::move(line));
+            }
+            const std::string wantedSection = lowerCase(section);
+            std::vector<bool> written(values.size(), false);
+            std::vector<std::string> output;
+            bool inSection = false;
+            bool sectionFound = false;
+            const auto writeRemaining = [&] {
+                for (size_t index = 0; index < values.size(); ++index) {
+                    if (!written[index]) {
+                        output.push_back(values[index].first + "=" + values[index].second);
+                        written[index] = true;
+                    }
+                }
+            };
+            for (const std::string& line : lines) {
+                std::string content = trim(line);
+                if (content.starts_with("\xef\xbb\xbf")) {
+                    content = trim(content.substr(3));
+                }
+                if (content.size() >= 2 && content.front() == '[' && content.back() == ']') {
+                    if (inSection) {
+                        writeRemaining();
+                    }
+                    inSection = lowerCase(trim(content.substr(1, content.size() - 2))) == wantedSection;
+                    sectionFound = sectionFound || inSection;
+                    output.push_back(line);
+                    continue;
+                }
+                if (inSection) {
+                    const size_t equals = content.find('=');
+                    const std::string key =
+                        equals == std::string::npos ? "" : lowerCase(trim(content.substr(0, equals)));
+                    bool replaced = false;
+                    for (size_t index = 0; index < values.size() && !key.empty(); ++index) {
+                        if (key == lowerCase(values[index].first)) {
+                            if (!written[index]) {
+                                output.push_back(values[index].first + "=" + values[index].second);
+                                written[index] = true;
+                            }
+                            replaced = true;
+                        }
+                    }
+                    if (replaced) {
+                        continue;
+                    }
+                }
+                output.push_back(line);
+            }
+            if (inSection) {
+                writeRemaining();
+            }
+            if (!sectionFound) {
+                if (!output.empty() && !output.back().empty()) {
+                    output.emplace_back();
+                }
+                output.push_back("[" + section + "]");
+                writeRemaining();
+            }
+            std::string result;
+            for (const std::string& line : output) {
+                result += line + "\r\n";
+            }
+            return result;
+        }
+
+        /// Whether @p contents, an INI file, has a section named @p section, ignoring case.
+        bool hasIniSection(const std::string& contents, const std::string& section) {
+            std::istringstream input(contents);
+            for (std::string line; std::getline(input, line);) {
+                const std::string content = trim(line);
+                if (content.size() >= 2 && content.front() == '[' && content.back() == ']' &&
+                    lowerCase(trim(content.substr(1, content.size() - 2))) == lowerCase(section)) {
+                    return true;
+                }
+            }
+            return false;
         }
     } // namespace
 
@@ -468,7 +746,7 @@ namespace NavKit::LivePipeline {
             "Could not load the default NavKit.ini at " + defaultIniPath.string() + ".");
 
         ConfiguredPaths paths{defaultIni.GetValue("NavKit", "hitman", ""), defaultIni.GetValue("NavKit", "blender", ""),
-            defaultIni.GetValue("NavKit", "output", "")};
+            defaultIni.GetValue("NavKit", "output", ""), defaultIni.GetValue("NavKit", "absolution", "")};
 
         const std::filesystem::path localIniPath = executablePath.parent_path() / "NavKit.ini";
         if (std::filesystem::exists(localIniPath)) {
@@ -479,6 +757,7 @@ namespace NavKit::LivePipeline {
             paths.hitman = localIni.GetValue("NavKit", "hitman", paths.hitman.c_str());
             paths.blender = localIni.GetValue("NavKit", "blender", paths.blender.c_str());
             paths.output = localIni.GetValue("NavKit", "output", paths.output.c_str());
+            paths.absolution = localIni.GetValue("NavKit", "absolution", paths.absolution.c_str());
         }
         return paths;
     }
@@ -524,6 +803,7 @@ namespace NavKit::LivePipeline {
             Rpkg::extractionDataInitComplete = false;
         }
         LogStream(LogLevel::Detail) << "Scanning the Hitman installation's RPKG files...\n" << std::flush;
+        Rpkg::gameVersion = Rpkg::GAME_HM3;
         Rpkg::initExtractionData();
         require(Rpkg::canExtract() && Rpkg::partitionManager != nullptr,
             "RPKG initialization failed; ensure this is a supported Hitman installation.");
@@ -536,54 +816,21 @@ namespace NavKit::LivePipeline {
         if (gameVersion != "steam") {
             throw std::runtime_error("Unsupported game version '" + std::string(gameVersion) + "'.");
         }
-        const std::filesystem::path steamExecutable = findSteamExecutable(hitmanDirectory);
-        throwIfCancelled();
-#ifdef _WIN32
-        std::wstring environment = steamLaunchEnvironment();
-        std::wstring commandLine = L"\"" + steamExecutable.wstring() + L"\" -applaunch 1659040";
-        STARTUPINFOW startup{};
-        startup.cb = sizeof(startup);
-        PROCESS_INFORMATION process{};
-        require(CreateProcessW(steamExecutable.wstring().c_str(), commandLine.data(), nullptr, nullptr, FALSE,
-                    CREATE_UNICODE_ENVIRONMENT, environment.data(), steamExecutable.parent_path().wstring().c_str(),
-                    &startup, &process) != FALSE,
-            "Could not start HITMAN 3 through Steam.exe -applaunch 1659040.");
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-#else
-        const wxExecuteEnv environment = inheritedLaunchEnvironment(steamExecutable);
-        const wxString command = "\"" + wxString(steamExecutable.wstring()) + "\" -applaunch 1659040";
-        const long processId = wxExecute(command, wxEXEC_ASYNC, nullptr, &environment);
-        require(processId > 0, "Could not start HITMAN 3 through Steam.exe -applaunch 1659040.");
-#endif
-        LogStream(LogLevel::Detail)
-            << "Requested HITMAN 3 launch through Steam; trying the NavKitSDKMod connection every second...\n"
-            << std::flush;
-
-        GameConnection& gameConnection = GameConnection::getInstance();
-        WaitReporter reporter("HITMAN");
-        while (std::chrono::steady_clock::now() < deadline) {
-            throwIfCancelled();
-            const auto attemptStart = std::chrono::steady_clock::now();
-            if (gameConnection.connectToGame(false) == 0) {
-                LogStream(LogLevel::Detail)
-                    << "Connected to NavKitSDKMod (" << GameConnection::NAVKIT_SDK_MOD_URL << ").\n";
-                return;
-            }
-            std::this_thread::sleep_until(std::min(attemptStart + std::chrono::seconds(1), deadline));
-            reporter.report();
-        }
-
-        throw std::runtime_error("Could not connect to NavKitSDKMod in HITMAN before the timeout.");
+        launchThroughSteamAndWaitForNavKitSDKMod(findSteamExecutable(hitmanDirectory), "1659040", "HITMAN 3", deadline);
     }
 
-    MissionLaunchTracker::MissionLaunchTracker(std::string scenePath) :
-        scenePath(std::move(scenePath)), wanted(lowerCase(this->scenePath)) {}
+    MissionLaunchTracker::MissionLaunchTracker(std::string scenePath, std::string menuScenePrefix) :
+        scenePath(std::move(scenePath)), wanted(lowerCase(this->scenePath)),
+        menuScenePrefix(lowerCase(std::move(menuScenePrefix))) {}
 
     void MissionLaunchTracker::onNavKitSDKModMessage(const std::string& message) {
         const auto [type, scene] = navKitSDKModEvent(message);
         if (type == "sceneLoading") {
             const std::string loading = lowerCase(scene);
+            if (!menuScenePrefix.empty() && loading.starts_with(menuScenePrefix)) {
+                LogStream(LogLevel::Detail) << "The game is loading its menu, " << scene << ".\n";
+                return;
+            }
             // ZHMModSDK swaps the game's first front-end load (Boot or MainMenu) for auto_load_scene after
             // NavKitSDKMod has reported it, so that load is the mission. Any other scene the game loads is reported as
             // itself.
@@ -596,7 +843,7 @@ namespace NavKit::LivePipeline {
             } else {
                 otherScene = scene;
             }
-        } else if (type == "hitmanEntity") {
+        } else if (type == "hitmanEntity" && (menuScenePrefix.empty() || loadConfirmed)) {
             // The local player only exists once a mission is running.
             playerExists = true;
         }
@@ -614,11 +861,12 @@ namespace NavKit::LivePipeline {
         return true;
     }
 
-    void waitForMissionToLoad(const std::string& scenePath, const Deadline deadline) {
+    void waitForMissionToLoad(
+        const std::string& scenePath, const Deadline deadline, const std::string& menuScenePrefix) {
         GameConnection& gameConnection = GameConnection::getInstance();
         const std::string connectionLost = "The NavKitSDKMod connection closed while waiting for " + scenePath +
             " to launch; HITMAN may have crashed.";
-        MissionLaunchTracker tracker(scenePath);
+        MissionLaunchTracker tracker(scenePath, menuScenePrefix);
         WaitReporter reporter(scenePath);
         while (std::chrono::steady_clock::now() < deadline) {
             throwIfCancelled();
@@ -649,29 +897,7 @@ namespace NavKit::LivePipeline {
     }
 
     void closeHitmanGame(const std::filesystem::path& hitmanDirectory) {
-#ifdef _WIN32
-        const std::filesystem::path hitmanExecutable = hitmanDirectory / "Retail" / "HITMAN3.exe";
-        const std::vector<DWORD> processIds = findHitmanProcesses(hitmanExecutable);
-        for (const DWORD processId : processIds) {
-            HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
-            require(process != nullptr, "Could not open the HITMAN process to request a normal shutdown.");
-
-            CloseWindowContext context{processId};
-            EnumWindows(requestWindowClose, reinterpret_cast<LPARAM>(&context));
-            if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0) {
-                CloseHandle(process);
-                continue;
-            }
-            require(context.closeRequested, "Could not find a visible HITMAN window to close.");
-            LogStream(LogLevel::Detail) << "Requested HITMAN to close; waiting for it to exit...\n" << std::flush;
-            const DWORD waitResult = WaitForSingleObject(process, 30000);
-            CloseHandle(process);
-            require(waitResult == WAIT_OBJECT_0, "HITMAN did not close within 30 seconds after the close request.");
-        }
-#else
-        (void)hitmanDirectory;
-        throw std::runtime_error("Closing the HITMAN game is only supported on Windows.");
-#endif
+        closeGame(hitmanDirectory / "Retail" / "HITMAN3.exe", "HITMAN");
     }
 
 #ifdef _WIN32
@@ -974,6 +1200,17 @@ namespace NavKit::LivePipeline {
                 {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputFile},
                 {"ALOC", "11111111", "copy", "true", "false"}, outputDirectory / "blender.log");
         }
+
+        /// Runs Glacier2Glb.py on the Hitman: Absolution scene in @p outputDirectory, which has no ALOCs, so its
+        /// geometry is the PRIM GLBs in outputDirectory/prim, with every level of detail and without textures.
+        void runAbsolutionGlacier2Glb(const std::filesystem::path& blenderExecutable,
+            const std::filesystem::path& outputDirectory, const std::filesystem::path& outputFile) {
+            const std::filesystem::path blenderLog =
+                outputDirectory / (outputFile.extension() == ".blend" ? "blender_blend.log" : "blender.log");
+            runBlenderScript(blenderExecutable, outputDirectory, "Glacier2Glb.py",
+                {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputFile},
+                {"PRIM", SceneMesh::getInstance().buildPrimLodsString(), "copy", "false", "false"}, blenderLog);
+        }
     } // namespace
 
     std::filesystem::path renderMapLayers(
@@ -1098,5 +1335,182 @@ namespace NavKit::LivePipeline {
         require(loadedGrid.m_nNodeCount == loadedGrid.m_WaypointList.size(),
             "Serialized AIRG node count did not match its waypoint count.");
         return airgFile;
+    }
+
+    ScopedAbsolutionStartScene::ScopedAbsolutionStartScene(
+        const std::filesystem::path& absolutionDirectory, const std::string& scenePath) {
+        require(std::filesystem::is_regular_file(absolutionDirectory / "HMA.exe"),
+            "The supplied Hitman: Absolution directory has no HMA.exe.");
+        require(std::filesystem::is_regular_file(absolutionDirectory / "HitmanAbsolutionSDK.dll"),
+            "HitmanAbsolutionSDK is not installed in the Hitman: Absolution directory.");
+        require(std::filesystem::is_regular_file(absolutionDirectory / "mods" / "NavKitSDKMod.dll"),
+            "NavKitSDKMod is not installed in the Hitman: Absolution directory's mods folder.");
+        const std::filesystem::path sdkIni = absolutionDirectory / "sdk.ini";
+        const std::filesystem::path modsIni = absolutionDirectory / "mods.ini";
+        const std::filesystem::path navKitSdkModIni = absolutionDirectory / "mods" / "NavKitSDKMod.ini";
+        for (const std::filesystem::path& file : {sdkIni, modsIni, navKitSdkModIni}) {
+            originals.emplace_back(file, readWholeFile(file));
+        }
+
+        writeWholeFile(navKitSdkModIni,
+            withIniValues(readWholeFile(navKitSdkModIni).value_or(""), "general", {{"auto_load_scene", scenePath}}));
+        writeWholeFile(
+            sdkIni, withIniValues(readWholeFile(sdkIni).value_or(""), "general", {{"disable_update_check", "true"}}));
+        std::string mods = readWholeFile(modsIni).value_or("");
+        for (const std::string mod : {"NavKitSDKMod", "SkipIntro"}) {
+            if (!hasIniSection(mods, mod)) {
+                mods = withIniValues(mods, mod, {});
+            }
+        }
+        writeWholeFile(modsIni, mods);
+        LogStream(LogLevel::Detail) << "Set Hitman: Absolution to start " << scenePath << ".\n";
+    }
+
+    ScopedAbsolutionStartScene::~ScopedAbsolutionStartScene() {
+        if (!restored) {
+            try {
+                restore();
+            } catch (const std::exception& error) {
+                LogStream(LogLevel::Error)
+                    << "Could not restore the Hitman: Absolution settings: " << error.what() << '\n';
+            }
+        }
+    }
+
+    void ScopedAbsolutionStartScene::restore() {
+        for (const auto& [file, contents] : originals) {
+            if (contents) {
+                writeWholeFile(file, *contents);
+            } else {
+                std::filesystem::remove(file);
+            }
+        }
+        restored = true;
+    }
+
+    void launchAbsolutionAndWaitForNavKitSDKMod(
+        const std::filesystem::path& absolutionDirectory, const Deadline deadline) {
+        require(std::filesystem::is_regular_file(absolutionDirectory / "HMA.exe"),
+            "The supplied Hitman: Absolution directory has no HMA.exe.");
+#ifdef _WIN32
+        AbsolutionLauncherPresser pressPlay(absolutionDirectory / "HMA.exe");
+        const std::function<bool()> startStep = std::ref(pressPlay);
+#else
+        const std::function<bool()> startStep;
+#endif
+        launchThroughSteamAndWaitForNavKitSDKMod(findSteamExecutable(absolutionDirectory), ABSOLUTION_STEAM_APP_ID,
+            "Hitman: Absolution", deadline, startStep);
+    }
+
+    void closeAbsolution(const std::filesystem::path& absolutionDirectory) {
+        // In a mission the game asks to confirm quitting instead of closing, so it is ended. Its scene has been
+        // extracted by then.
+        closeGame(absolutionDirectory / "HMA.exe", "Hitman: Absolution", std::chrono::seconds(10));
+    }
+
+    bool isAbsolutionRunning(const std::filesystem::path& absolutionDirectory) {
+#ifdef _WIN32
+        return !findHitmanProcesses(absolutionDirectory / "HMA.exe").empty();
+#else
+        (void)absolutionDirectory;
+        return false;
+#endif
+    }
+
+    std::vector<std::string> extractAbsolutionPrimsAndBuildGlb(const std::filesystem::path& absolutionDirectory,
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory,
+        const bool withTextures, const std::string& lodMask) {
+        Scene& scene = Scene::getInstance();
+        require(scene.game == Scene::GAME_HMA, "The extracted scene is not a Hitman: Absolution scene.");
+        require(lodMask.size() == 8 && lodMask.find_first_not_of("01") == std::string::npos &&
+                lodMask.find('1') != std::string::npos,
+            "The level of detail mask needs 8 digits of 0 or 1, at least one of them 1.");
+        std::set<std::string> primHashes;
+        for (const auto& mesh : scene.meshes) {
+            if (!mesh.primHash.empty()) {
+                primHashes.insert(mesh.primHash);
+            }
+        }
+        require(!primHashes.empty(), "The extracted scene has no PRIMs.");
+        LogStream(LogLevel::Detail) << "Extracting " << primHashes.size()
+                                    << " PRIMs from the Hitman: Absolution install...\n"
+                                    << std::flush;
+        NavKitSettings::getInstance().absolutionFolder = absolutionDirectory.string();
+        const AbsolutionPrim::ExtractResult extracted =
+            AbsolutionPrim::extract(absolutionDirectory, primHashes, outputDirectory / "prim", withTextures);
+        require(extracted.written > 0, "No PRIMs could be extracted from the Hitman: Absolution install.");
+        LogStream(LogLevel::Info) << "Extracted " << extracted.written << " of " << primHashes.size() << " PRIMs.\n";
+        if (withTextures) {
+            require(
+                extracted.texturesWritten > 0, "No textures could be extracted from the Hitman: Absolution install.");
+            LogStream(LogLevel::Info) << "Extracted " << extracted.texturesWritten << " textures; "
+                                      << extracted.missingTextures.size()
+                                      << " materials or textures could not be extracted.\n";
+            for (const std::string& missing : extracted.missingTextures) {
+                LogStream(LogLevel::Detail) << "Could not extract the " << missing << ".\n";
+            }
+        }
+
+        SceneMesh& sceneMesh = SceneMesh::getInstance();
+        sceneMesh.meshTypeForBuild = PRIM;
+        sceneMesh.sceneMeshBuildType = COPY;
+        sceneMesh.applyTextures = withTextures;
+        for (size_t lod = 0; lod < 8; ++lod) {
+            sceneMesh.primLods[lod] = lodMask[lod] == '1';
+        }
+        const std::filesystem::path generatedGlb = outputDirectory / "output.glb";
+        runAbsolutionGlacier2Glb(blenderExecutable, outputDirectory, generatedGlb);
+        requireNonEmptyFile(generatedGlb, "Blender-generated GLB");
+
+        RecastAdapter& adapter = RecastAdapter::getInstance();
+        adapter.resetSettings();
+        require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
+        adapter.handleMeshChanged();
+        sceneMesh.state.loaded = true;
+        if (scene.includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
+            adapter.setSceneBBoxToMesh();
+        }
+        return extracted.missing;
+    }
+
+    void loadExtractedScene(const std::filesystem::path& outputDirectory) {
+        const std::filesystem::path sceneFile = outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME;
+        requireNonEmptyFile(sceneFile, "Extracted scene");
+        NavKitSettings::getInstance().outputFolder = outputDirectory.string();
+        Scene& scene = Scene::getInstance();
+        scene.loadedSceneFile = sceneFile.string();
+        scene.loadScene(
+            scene.loadedSceneFile, [] {},
+            [] { throw std::runtime_error("Could not parse the extracted scene JSON."); });
+        scene.state.loaded = true;
+        require(!scene.meshes.empty(), "The extracted scene has no meshes.");
+    }
+
+    std::filesystem::path buildAbsolutionBlendFile(
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
+        const std::filesystem::path blendFile = outputDirectory / "output.blend";
+        runAbsolutionGlacier2Glb(blenderExecutable, outputDirectory, blendFile);
+        requireNonEmptyFile(blendFile, "Blender-generated .blend");
+        return blendFile;
+    }
+
+    std::filesystem::path buildNmsh(const std::filesystem::path& outputDirectory) {
+        buildNavp(outputDirectory);
+        const Navp& navp = Navp::getInstance();
+        const RecastNavKitTileMesh& tileMesh = *RecastAdapter::getInstance().tileMesh;
+        LogStream(LogLevel::Info) << "Built " << Navp::getTotalAreaCount(navp.navMesh) << " areas with a cell size of "
+                                  << tileMesh.cellSize << " and up to " << tileMesh.vertsPerPoly
+                                  << " vertices per polygon.\n";
+        const Nmsh nmsh = Nmsh::fromNavMesh(*navp.navMesh);
+        const std::filesystem::path nmshFile = outputDirectory / "output.NMSH";
+        nmsh.save(nmshFile);
+        requireNonEmptyFile(nmshFile, "Serialized NMSH");
+
+        const Nmsh loaded = Nmsh::load(nmshFile);
+        require(!loaded.polygons.empty(), "Serialized NMSH contained no polygons.");
+        require(loaded.polygons.size() == Navp::getTotalAreaCount(navp.navMesh),
+            "Serialized NMSH polygon count did not match the navmesh's area count.");
+        require(loaded.serialize() == nmsh.serialize(), "Serialized NMSH did not read back to the same mesh.");
+        return nmshFile;
     }
 } // namespace NavKit::LivePipeline

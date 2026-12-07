@@ -145,4 +145,10 @@ public:
     bool shouldExtractTextures() const;
 
     void extractResourcesAndStartSceneMeshBuild();
+
+    // Writes a GLB of each of the Absolution scene's PRIMs to the output folder's prim folder.
+    void extractAbsolutionPrims();
+
+    // Why NavKit cannot build a GLB for a scene from the game.
+    static std::string meshesNotExtractableMessage(const std::string& gameId);
 };

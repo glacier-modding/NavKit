@@ -37,7 +37,7 @@
 <p>Clears the loaded GLB scene mesh.</p>
 <p>Removes the scene mesh from the viewport and from the inputs to a Navp build.</p>
 
-<h3><a name="new-navp">New Navp</a></h3>
+<h3><a name="new-navmesh">New Navmesh</a></h3>
 <p>Clears the loaded NavPower navigation mesh.</p>
 <p>Clears the loaded NavPower navigation mesh.</p>
 
@@ -67,7 +67,7 @@
 
 <h3><a name="open-navp">Open Navp</a></h3>
 <p>Loads a NavPower navigation mesh, or a Hitman: Absolution navmesh (NMSH).</p>
-<p>Provides an existing navigation mesh to inspect or edit. An NMSH is read straight into a Navp, so it can be saved as a Navp; its stairs are shown as Steps areas.</p>
+<p>Provides an existing navigation mesh to inspect or edit. An NMSH is read straight into a Navp, so it can be saved as a Navp or an Nmsh; its stairs are shown as Steps areas. The status text says which format and game the navigation mesh was loaded for.</p>
 
 <h3><a name="open-navp-from-rpkg">Open Navp from Rpkg</a></h3>
 <p>Opens a picker to extract and load a Navp from game resource packages.</p>
@@ -149,6 +149,11 @@
 <p>Saves the loaded Navp navigation mesh.</p>
 <p>Preserves Navp edits or creates a file for use in game.</p>
 <p><b>Requirement:</b> Load a Navp.</p>
+
+<h3><a name="save-nmsh">Save Nmsh</a></h3>
+<p>Saves the loaded navigation mesh as a Hitman: Absolution navmesh (NMSH).</p>
+<p>Any navigation mesh can be saved as an NMSH: one loaded from a Navp, one built, or one loaded from an NMSH. Each area becomes a polygon and Steps areas become stairs polygons. A navigation mesh loaded from an NMSH keeps the NMSH's groups and annotations, so saving it unchanged writes the same file; changing its Steps areas changes only their stairs flags.</p>
+<p><b>Requirement:</b> Load a Navp or an NMSH.</p>
 
 <h3><a name="save-airg">Save Airg</a></h3>
 <p>Saves the loaded Airg data.</p>

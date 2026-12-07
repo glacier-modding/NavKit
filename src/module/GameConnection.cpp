@@ -340,21 +340,45 @@ std::optional<std::string> GameConnection::welcomeVersion(const std::string& mes
     return std::string(version);
 }
 
+std::optional<std::string> GameConnection::welcomeGame(const std::string& message) {
+    simdjson::ondemand::parser parser;
+    const simdjson::padded_string json(message);
+    simdjson::ondemand::document document;
+    if (parser.iterate(json).get(document) != simdjson::SUCCESS) {
+        return std::nullopt;
+    }
+    if (std::string_view type; document["type"].get_string().get(type) != simdjson::SUCCESS || type != "welcome") {
+        return std::nullopt;
+    }
+    std::string_view game;
+    if (document["game"].get_string().get(game) != simdjson::SUCCESS || game.empty()) {
+        return Scene::GAME_HM3;
+    }
+    return std::string(game);
+}
+
 void GameConnection::dispatchMessages(const std::function<void(const std::string&)>& onMessage) const {
     ws->dispatch([&onMessage](const std::string& message) {
         if (message.starts_with(R"({"type":"welcome")")) {
             if (const std::optional<std::string> version = welcomeVersion(message)) {
-                checkNavKitSDKModVersion(*version);
+                checkNavKitSDKModVersion(*version, welcomeGame(message).value_or(Scene::GAME_HM3));
             }
         }
         onMessage(message);
     });
 }
 
-void GameConnection::checkNavKitSDKModVersion(const std::string& runningVersion) {
+void GameConnection::checkNavKitSDKModVersion(const std::string& runningVersion, const std::string& game) {
     const std::string pinnedVersion = NavKitSDKMod_VERSION;
     if (!NavKit::Updater::needsNavKitSDKModUpdate(runningVersion, pinnedVersion)) {
-        Logger::log(NK_INFO, "Connected to NavKitSDKMod %s.", runningVersion.c_str());
+        Logger::log(
+            NK_INFO, "Connected to NavKitSDKMod %s in %s.", runningVersion.c_str(), Scene::gameName(game).c_str());
+        if (!Scene::canExtractMeshesFromGameFiles(game)) {
+            Logger::log(NK_INFO,
+                "NavKit can extract the scene from %s, but it can only build a GLB of the scene for HITMAN 3 and "
+                "Hitman: Absolution.",
+                Scene::gameName(game).c_str());
+        }
         return;
     }
     static std::mutex warnedMutex;
@@ -378,7 +402,7 @@ void GameConnection::checkNavKitSDKModVersion(const std::string& runningVersion)
     wxTheApp->CallAfter([running, pinnedVersion, releaseUrl] {
         const std::string message = "The game is running " + running + ", but NavKit needs NavKitSDKMod " +
             pinnedVersion + ". Extracting scenes from the game may not work until you download NavKitSDKMod.dll " +
-            "from its release page, copy it to the ZHMModSDK mods folder of the game and restart the game." +
+            "from its release page, copy it to the mods folder of the game's mod SDK and restart the game." +
             "\n\nOpen the NavKitSDKMod " + pinnedVersion + " release page?";
         if (wxMessageBox(wxString::FromUTF8(message), "NavKitSDKMod update needed", wxYES_NO | wxICON_WARNING,
                 getMainFrame()) == wxYES) {

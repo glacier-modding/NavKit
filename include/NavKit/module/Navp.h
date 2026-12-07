@@ -13,6 +13,7 @@
 #include "../../NavWeakness/NavPower.h"
 #include "../model/FileSource.h"
 #include "../model/Json.h"
+#include "../model/Nmsh.h"
 #include "../model/ResourceState.h"
 #include "../util/AbsolutionResources.h"
 
@@ -149,8 +150,28 @@ public:
 
     std::string loadedNavpText;
 
-    /// Whether the nav mesh shown was loaded from a Hitman: Absolution NMSH rather than a Navp.
-    bool loadedFromNmsh = false;
+    /// The file formats a nav mesh is read from and saved as. NavKit keeps every nav mesh as a NavPower Navp, whatever
+    /// its game, and converts it when it is saved as an NMSH.
+    enum class NavMeshFormat { Navp, Nmsh };
+
+    /// The format the nav mesh shown was loaded from: Navp for one loaded from a Navp or Navp.json, or built.
+    NavMeshFormat sourceFormat = NavMeshFormat::Navp;
+
+    /// The game the nav mesh shown is for, a Scene game ID: HMA for an NMSH, KNT for a First Light Navp, the scene's
+    /// game for a built one, otherwise HM3.
+    std::string sourceGame = "HM3";
+
+    /// The NMSH the nav mesh shown was loaded from, so saving it as an NMSH keeps the groups and annotations NavKit
+    /// cannot rebuild from the Navp (see Nmsh::fromNavMesh).
+    std::optional<Nmsh> sourceNmsh;
+
+    /// "Navp" or "Nmsh", for the source format.
+    [[nodiscard]] std::string sourceFormatName() const {
+        return sourceFormat == NavMeshFormat::Nmsh ? "Nmsh" : "Navp";
+    }
+
+    /// The game of a Navp from its nav graph header: KNT for First Light's, otherwise HM3.
+    static std::string gameOfNavp(const NavPower::NavMesh& navMesh);
 
     static std::string selectedRpkgNavp;
 
@@ -161,6 +182,11 @@ public:
     bool saveNavMesh(const std::string& fileName, const std::string& extension);
 
     void handleSaveNavpClicked();
+
+    /// Saves the nav mesh as a Hitman: Absolution NMSH (see Nmsh::fromNavMesh). Returns whether it was saved.
+    bool saveNmsh(const std::string& fileName);
+
+    void handleSaveNmshClicked();
 
     bool stairsAreaSelected() const;
 
@@ -205,9 +231,9 @@ public:
 
 private:
     /// Replaces the nav mesh with the one made by makeNavMesh, logging and reporting errors with the description.
-    /// isNmsh says whether the new nav mesh comes from an NMSH.
-    void replaceNavMesh(
-        const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh, bool isNmsh = false);
+    /// game is the game it is for, and nmsh, when given, the NMSH makeNavMesh read it from: it becomes sourceNmsh.
+    void replaceNavMesh(const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh,
+        const std::function<std::string(const NavPower::NavMesh&)>& game, std::optional<Nmsh>* nmsh = nullptr);
 
     static bool areaIsStairs(const NavPower::Area& area);
 
@@ -218,6 +244,8 @@ private:
     static char* openLoadNavpFileDialog();
 
     static char* openSaveNavpFileDialog();
+
+    static char* openSaveNmshFileDialog();
 
     /// Whether the Recast adapter's Detour nav mesh was built from the current areas.
     std::atomic<bool> detourNavMeshCurrent{false};

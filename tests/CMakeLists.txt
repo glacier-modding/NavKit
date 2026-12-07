@@ -89,6 +89,17 @@ if (NAVKIT_BUILD_INTEGRATION_TESTS)
     target_compile_definitions(NavKitIntegrationTests PRIVATE
             NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     )
+
+    # The same end-to-end run for Hitman: Absolution: the scene, GLB, .blend and NMSH.
+    add_executable(NavKitAbsolutionIntegrationTests
+            absolution_pipeline_tests.cpp
+    )
+    target_link_libraries(NavKitAbsolutionIntegrationTests PRIVATE
+            NavKitBulk
+    )
+    target_compile_definitions(NavKitAbsolutionIntegrationTests PRIVATE
+            NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    )
 endif ()
 if (NAVKIT_BUILD_DEMO_MOD_GENERATOR)
     set(NAVKIT_DEMO_MOD_DIR "" CACHE PATH
@@ -127,7 +138,7 @@ if (WIN32)
     )
 endif ()
 if (NAVKIT_BUILD_INTEGRATION_TESTS)
-    list(APPEND TEST_TARGETS NavKitIntegrationTests)
+    list(APPEND TEST_TARGETS NavKitIntegrationTests NavKitAbsolutionIntegrationTests)
 endif ()
 if (NAVKIT_BUILD_DEMO_MOD_GENERATOR)
     list(APPEND TEST_TARGETS NavKitDemoModGenerator)

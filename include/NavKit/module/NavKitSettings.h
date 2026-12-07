@@ -8,6 +8,7 @@ struct DialogSettings {
     std::string outputFolder;
     std::string blenderPath;
     std::string absolutionFolder;
+    std::string firstLightFolder;
     bool showDebugLogs;
     unsigned int maxThreads;
     bool darkMode;
@@ -27,11 +28,15 @@ public:
     }
 
     float backgroundColor;
+    /// The HITMAN World of Assassination install, optional, for reading its resource packages (RPKG).
     std::string hitmanFolder;
     std::string outputFolder;
     std::string blenderPath;
-    /// The Hitman: Absolution install, optional, for opening its navmeshes (NMSH).
+    /// The Hitman: Absolution install, optional, for opening its navmeshes (NMSH) and building the GLBs of its scenes.
     std::string absolutionFolder;
+    /// The 007 First Light install, optional, such as "...\steamapps\common\007 First Light": the folder holding
+    /// Retail\007FirstLight.exe. NavKit reads its resource packages while a First Light scene is loaded.
+    std::string firstLightFolder;
     bool showDebugLogs;
     bool darkMode;
     bool shouldOpenSettingsDialog;
@@ -46,6 +51,12 @@ public:
     [[nodiscard]] bool hasBlenderPath() const {
         return !blenderPath.empty();
     }
+    [[nodiscard]] bool hasAbsolutionFolder() const {
+        return !absolutionFolder.empty();
+    }
+    [[nodiscard]] bool hasFirstLightFolder() const {
+        return !firstLightFolder.empty();
+    }
     static wxDialog* hSettingsDialog;
 
     /// @p scanRpkgFiles: whether a new folder starts the background RPKG scan NavKit's own features use.
@@ -56,6 +67,9 @@ public:
     void setBlenderFile(const std::string& fileName);
 
     void setAbsolutionFolder(const std::string& folderName);
+
+    /// @p scanRpkgFiles: whether a new folder rescans the resource packages when First Light's are the ones in use.
+    void setFirstLightFolder(const std::string& folderName, bool scanRpkgFiles = true);
 
     /// Opens the dialog over @p parent, or over NavKit's main window when none is given.
     void showNavKitSettingsDialog(wxWindow* parent = nullptr);

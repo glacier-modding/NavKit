@@ -30,16 +30,22 @@ std::optional<std::jthread> Rpkg::backgroundWorker{};
 
 void Rpkg::initExtractionData() {
     extractionDataInitInProgress = true;
-    const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
-    const std::filesystem::path hitmanPath = std::filesystem::u8path(navKitSettings.hitmanFolder);
-    if (!exists(hitmanPath)) {
-        Logger::log(NK_ERROR, "Invalid hitman path.");
+    extractionDataInitComplete = false;
+    const std::filesystem::path hitmanPath = gameFolder();
+    if (hitmanPath.empty() || !exists(hitmanPath)) {
+        Logger::log(NK_ERROR, gameVersion == GAME_KNT ? "Invalid First Light path." : "Invalid hitman path.");
         extractionDataInitInProgress = false;
         return;
     }
     const std::string retailFolder = (hitmanPath / "Retail").string();
     Logger::log(NK_INFO, "Checking Hitman Platform.");
-    checkHitmanVersion();
+    // This runs on the background worker, where an exception would end NavKit.
+    try {
+        checkHitmanVersion();
+    } catch (const std::exception& e) {
+        Logger::log(NK_ERROR, "Could not check the game version: %s", e.what());
+        unknownGameVersion = true;
+    }
     if (unknownGameVersion) {
         extractionDataInitInProgress = false;
         return;
@@ -283,14 +289,14 @@ void Rpkg::initExtractionData() {
     }
     CPPTRACE_CATCH(const std::exception& e) {
         ErrorHandler::openErrorDialog(
-            "Could not update NavKit settings. Ensure the Hitman Directory setting points to a valid Hitman World of "
-            "Assassination installation directory.\n\nError message: " +
+            "Could not read the game's resource packages. Ensure the Hitman Directory or First Light Directory setting "
+            "points to a valid installation directory.\n\nError message: " +
             std::string(e.what()) + "\n\nStack Trace:\n" + cpptrace::from_current_exception().to_string());
     }
     catch (...) {
         ErrorHandler::openErrorDialog(
-            "Could not update NavKit settings. Ensure the Hitman Directory setting points to a valid Hitman World of "
-            "Assassination installation directory.\n\nStack Trace: \n" +
+            "Could not read the game's resource packages. Ensure the Hitman Directory or First Light Directory setting "
+            "points to a valid installation directory.\n\nStack Trace: \n" +
             cpptrace::from_current_exception().to_string());
     }
     extractionDataInitInProgress = false;
@@ -299,7 +305,51 @@ void Rpkg::initExtractionData() {
 
  *
  */
+bool Rpkg::isFirstLightFolder(const std::filesystem::path& folder) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(folder / "Retail" / "007FirstLight.exe", error);
+}
+
+std::filesystem::path Rpkg::gameFolder() {
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    return std::filesystem::u8path(gameVersion == GAME_KNT ? settings.firstLightFolder : settings.hitmanFolder);
+}
+
+void Rpkg::useGame(const std::string& game) {
+    if ((game != GAME_HM3 && game != GAME_KNT) || game == gameVersion) {
+        return;
+    }
+    if (game == GAME_KNT && !NavKitSettings::getInstance().hasFirstLightFolder()) {
+        Logger::log(NK_WARN, "Set the First Light Directory in NavKit Settings to read 007 First Light's resources.");
+        return;
+    }
+    // Wait for a scan in progress, which reads gameVersion, before changing it.
+    backgroundWorker.reset();
+    gameVersion = game;
+    Logger::log(
+        NK_INFO, "Switching to the resource packages of %s.", game == GAME_KNT ? "007 First Light" : "HITMAN 3");
+    rescan();
+}
+
+void Rpkg::rescan() {
+    extractionDataInitComplete = false;
+    extractionDataInitInProgress = true;
+    backgroundWorker.emplace(&Rpkg::initExtractionData);
+}
+
 void Rpkg::checkHitmanVersion() {
+    unknownGameVersion = false;
+    if (gameVersion == GAME_KNT) {
+        // NavKit has no list of First Light's builds, so any is accepted.
+        if (!isFirstLightFolder(gameFolder())) {
+            Logger::log(
+                NK_ERROR, "007FirstLight.exe couldn't be located in the First Light Directory's Retail folder.");
+            unknownGameVersion = true;
+        } else {
+            Logger::log(NK_INFO, "Detected game: 007 First Light.");
+        }
+        return;
+    }
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const std::string hitmanFolder = navKitSettings.hitmanFolder;
     static constexpr const char* GAME_VERSION = "3.290.1 hotfix 1";
@@ -315,15 +365,24 @@ void Rpkg::checkHitmanVersion() {
     const std::filesystem::path runtimePackagePath = retailPath / "Runtime" / "chunk0.rpkg";
     const std::filesystem::path microsoftGameConfigPath = hitmanPath / "MicrosoftGame.Config";
 
-    if (!(std::filesystem::exists(runtimePackagePath) || std::filesystem::exists(exePath))) {
-        Logger::log(NK_ERROR, "HITMAN3.exe couldn't be located.");
+    std::error_code error;
+    const bool hasRuntimePackage = std::filesystem::is_regular_file(runtimePackagePath, error);
+    // A Microsoft Store install has Retail\Runtime and MicrosoftGame.Config, a Steam or Epic one Retail\HITMAN3.exe.
+    // Any other folder, such as a macOS install, has neither file to identify it by, so is not read.
+    if (!hasRuntimePackage && !std::filesystem::is_regular_file(exePath, error)) {
+        Logger::log(NK_ERROR,
+            "HITMAN3.exe couldn't be located in the Hitman Directory's Retail folder. NavKit reads the resource "
+            "packages of the Windows version of HITMAN World of Assassination (Steam, Epic or Microsoft Store).");
+        unknownGameVersion = true;
+        return;
     }
-
-    if (std::filesystem::exists(runtimePackagePath) && !std::filesystem::exists(microsoftGameConfigPath)) {
+    if (hasRuntimePackage && !std::filesystem::is_regular_file(microsoftGameConfigPath, error)) {
         Logger::log(NK_ERROR, "The game config couldn't be located.");
+        unknownGameVersion = true;
+        return;
     }
     std::string platform;
-    if (std::filesystem::exists(runtimePackagePath)) {
+    if (hasRuntimePackage) {
         const std::string hash = QuickDigest5::fileToHash(microsoftGameConfigPath.string());
         platform = gameHashes.contains(hash) ? gameHashes[hash] : "undefined";
     } else {
@@ -376,8 +435,7 @@ int Rpkg::extractResourcesFromRpkgs(const std::vector<std::string>& hashes, cons
 int Rpkg::extractResourcesFromRpkgs(
     const std::vector<std::string>& hashes, const std::string& rpkgType, const std::filesystem::path& folder) {
     CPPTRACE_TRY {
-        const std::filesystem::path hitmanPath = std::filesystem::u8path(NavKitSettings::getInstance().hitmanFolder);
-        const std::string runtimeFolder = (hitmanPath / "Runtime").string();
+        const std::string runtimeFolder = (gameFolder() / "Runtime").string();
         const std::string resourceFolder = folder.string();
         std::vector<const char*> hashPtrs(hashes.size());
         for (size_t i = 0; i < hashes.size(); ++i) {

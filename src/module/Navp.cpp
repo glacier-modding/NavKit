@@ -382,6 +382,22 @@ char* Navp::openSaveNavpFileDialog() {
     return FileUtil::openNfdSaveDialog(filters, 2, "output.NAVP");
 }
 
+char* Navp::openSaveNmshFileDialog() {
+    nfdu8filteritem_t filters[1] = {{"Hitman: Absolution navmesh files", "NMSH"}};
+    return FileUtil::openNfdSaveDialog(filters, 1, "output.NMSH");
+}
+
+std::string Navp::gameOfNavp(const NavPower::NavMesh& navMesh) {
+    for (const NavPower::Section& section : navMesh.m_aSections) {
+        for (const NavPower::NavGraph& graph : section.m_aNavGraphs) {
+            if (dynamic_cast<const NavPower::Binary::NavGraphHeaderKnt*>(graph.m_hdr)) {
+                return Scene::GAME_KNT;
+            }
+        }
+    }
+    return Scene::GAME_HM3;
+}
+
 void Navp::updateExclusionBoxConvexVolumes() {
     if (SceneMesh::getInstance().state.loaded) {
         if (const RecastAdapter& recastAdapter = RecastAdapter::getInstance(); recastAdapter.inputGeom) {
@@ -805,19 +821,25 @@ void Navp::joinBridges(NavPower::NavMesh& targetNavMesh) {
 }
 
 void Navp::loadNavMesh(const std::string& fileName, const bool isFromJson) {
-    replaceNavMesh("Navp file '" + fileName + "'", [&fileName, isFromJson] {
-        return isFromJson ? NavWeakness::LoadNavMeshFromJson(fileName.c_str())
-                          : NavWeakness::LoadNavMeshFromBinary(fileName.c_str());
-    });
+    replaceNavMesh(
+        "Navp file '" + fileName + "'",
+        [&fileName, isFromJson] {
+            return isFromJson ? NavWeakness::LoadNavMeshFromJson(fileName.c_str())
+                              : NavWeakness::LoadNavMeshFromBinary(fileName.c_str());
+        },
+        &Navp::gameOfNavp);
 }
 
 void Navp::loadBuiltNavMesh(const RecastAdapter& adapter) {
-    replaceNavMesh("built Navp", [&adapter] {
-        NavPower::NavMesh builtNavMesh = adapter.buildNavMesh(false);
-        joinBridges(builtNavMesh);
-        builtNavMesh.finalize();
-        return builtNavMesh;
-    });
+    replaceNavMesh(
+        "built Navmesh",
+        [&adapter] {
+            NavPower::NavMesh builtNavMesh = adapter.buildNavMesh(false);
+            joinBridges(builtNavMesh);
+            builtNavMesh.finalize();
+            return builtNavMesh;
+        },
+        [](const NavPower::NavMesh&) { return Scene::getInstance().game; });
 }
 
 bool Navp::buildDetourNavMesh() {
@@ -838,8 +860,8 @@ bool Navp::buildDetourNavMesh() {
     return true;
 }
 
-void Navp::replaceNavMesh(
-    const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh, const bool isNmsh) {
+void Navp::replaceNavMesh(const std::string& description, const std::function<NavPower::NavMesh()>& makeNavMesh,
+    const std::function<std::string(const NavPower::NavMesh&)>& game, std::optional<Nmsh>* nmsh) {
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::string msg = "Loading " + description + " at ";
     msg += std::ctime(&start_time);
@@ -849,8 +871,11 @@ void Navp::replaceNavMesh(
     Menu::updateMenuState();
     CPPTRACE_TRY {
         NavPower::NavMesh newNavMesh = makeNavMesh();
+        std::string newGame = game(newNavMesh);
         std::swap(*navMesh, newNavMesh);
-        loadedFromNmsh = isNmsh;
+        sourceGame = std::move(newGame);
+        sourceFormat = nmsh ? NavMeshFormat::Nmsh : NavMeshFormat::Navp;
+        sourceNmsh = nmsh ? std::move(*nmsh) : std::nullopt;
         detourNavMeshCurrent = false;
         // Built now so that generating the AIRG need not wait for it.
         buildDetourNavMesh();
@@ -928,7 +953,7 @@ void Navp::buildNavp() {
             state.building = false;
             loadBuiltNavMesh(recastAdapter);
         } else {
-            Logger::log(NK_ERROR, "Error building Navp");
+            Logger::log(NK_ERROR, "Error building Navmesh");
             state.building = false;
             Menu::updateMenuState();
         }
@@ -966,15 +991,16 @@ bool Navp::loadNavpFromFile(const std::string& fileName) {
 }
 
 void Navp::loadNmsh(const std::string& fileName) {
+    std::optional<Nmsh> nmsh;
     replaceNavMesh(
         "Nmsh file '" + fileName + "'",
-        [&fileName] {
-            const Nmsh nmsh = Nmsh::load(std::filesystem::u8path(fileName));
+        [&fileName, &nmsh] {
+            nmsh = Nmsh::load(std::filesystem::u8path(fileName));
             Logger::log(
-                NK_INFO, "Read Nmsh with %zu polygons and %zu vertices.", nmsh.polygons.size(), nmsh.vertices.size());
-            return nmsh.toNavMesh();
+                NK_INFO, "Read Nmsh with %zu polygons and %zu vertices.", nmsh->polygons.size(), nmsh->vertices.size());
+            return nmsh->toNavMesh();
         },
-        true);
+        [](const NavPower::NavMesh&) { return Scene::GAME_HMA; }, &nmsh);
 }
 
 void Navp::handleOpenNavpClicked() {
@@ -1028,6 +1054,36 @@ void Navp::handleSaveNavpClicked() {
                     Project::fileSaved([this, fileName] { source = FileSource::disk(fileName); });
                 }
             });
+    }
+}
+
+bool Navp::saveNmsh(const std::string& fileName) {
+    state.saving = true;
+    bool saved = false;
+    const auto start = std::chrono::high_resolution_clock::now();
+    Logger::log(NK_INFO, "Saving Nmsh to file: '%s'...", fileName.c_str());
+    try {
+        const Nmsh nmsh = Nmsh::fromNavMesh(*navMesh, sourceNmsh ? &*sourceNmsh : nullptr);
+        nmsh.save(std::filesystem::u8path(fileName));
+        const auto duration =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start);
+        Logger::log(NK_INFO, "Finished saving Nmsh with %zu polygons and %zu vertices in %lld ms.",
+            nmsh.polygons.size(), nmsh.vertices.size(), duration.count());
+        saved = true;
+    } catch (const std::exception& e) {
+        Logger::log(NK_ERROR, "Error saving Nmsh file '%s': %s", fileName.c_str(), e.what());
+    }
+    state.saving = false;
+    return saved;
+}
+
+void Navp::handleSaveNmshClicked() {
+    if (const char* chosenFile = openSaveNmshFileDialog()) {
+        backgroundWorker.emplace([this, fileName = std::string(chosenFile)] {
+            if (saveNmsh(fileName)) {
+                Project::fileSaved([this, fileName] { source = FileSource::disk(fileName); });
+            }
+        });
     }
 }
 
@@ -1369,6 +1425,9 @@ void Navp::clear() {
     cachedKdNodes.clear();
     loadedNavpText.clear();
     selectedRpkgNavp.clear();
+    sourceFormat = NavMeshFormat::Navp;
+    sourceGame = Scene::GAME_HM3;
+    sourceNmsh.reset();
     navMeshTriCount = 0;
     navMeshLineCount = 0;
     hitTestTriCount = 0;

@@ -39,7 +39,7 @@ wxMenuBar* Menu::createMenuBar() {
     file->AppendSeparator();
     file->Append(IDM_FILE_NEW_SCENE, "New &Scene");
     file->Append(IDM_FILE_NEW_SCENE_MESH, "New Scene &Mesh");
-    file->Append(IDM_FILE_NEW_NAVP, "New &Navp");
+    file->Append(IDM_FILE_NEW_NAVP, "New &Navmesh");
     file->Append(IDM_FILE_NEW_AIRG, "New &Airg");
     file->Append(IDM_FILE_NEW_CRMD, "New &Crmd");
     file->Append(IDM_FILE_NEW_GFXF, "New Gfxf");
@@ -47,9 +47,9 @@ wxMenuBar* Menu::createMenuBar() {
     file->AppendSeparator();
     file->Append(IDM_FILE_OPEN_SCENE, "Open &Scene");
     file->Append(IDM_FILE_OPEN_GLB, "Open &GLB");
-    file->Append(IDM_FILE_OPEN_NAVP, "Open &Navp");
-    file->Append(IDM_FILE_OPEN_NAVP_FROM_RPKG, "Open Navp from &Rpkg");
-    file->Append(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, "Open Navp from A&bsolution");
+    file->Append(IDM_FILE_OPEN_NAVP, "Open &Navmesh");
+    file->Append(IDM_FILE_OPEN_NAVP_FROM_RPKG, "Open Navmesh from &Rpkg");
+    file->Append(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, "Open Navmesh from A&bsolution");
     file->Append(IDM_FILE_OPEN_AIRG, "Open &Airg");
     file->Append(IDM_FILE_OPEN_AIRG_FROM_RPKG, "Open Airg from &Rpkg");
     file->Append(IDM_FILE_OPEN_CRMD, "Open &Crmd");
@@ -66,6 +66,7 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_SAVE_GLB, "Save &GLB");
     file->Append(IDM_FILE_SAVE_BLEND, "Save &Blend");
     file->Append(IDM_FILE_SAVE_NAVP, "Save &Navp");
+    file->Append(IDM_FILE_SAVE_NMSH, "Save Nmsh");
     file->Append(IDM_FILE_SAVE_AIRG, "Save &Airg");
     file->Append(IDM_FILE_SAVE_CRMD, "Save &Crmd");
     file->Append(IDM_FILE_SAVE_GFXF, "Save Gfxf");
@@ -99,8 +100,8 @@ wxMenuBar* Menu::createMenuBar() {
     view->AppendCheckItem(IDM_VIEW_SCENE_SHOW_BBOX, "Show &Bounding Box")->Check();
     view->AppendCheckItem(IDM_VIEW_SCENE_SHOW_AXES, "Show &Axes")->Check();
     view->AppendSeparator();
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_NAVP, "Show &Navp")->Check();
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_INDICES, "Show Navp &Indices");
+    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_NAVP, "Show &Navmesh")->Check();
+    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_INDICES, "Show Navmesh &Indices");
     view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_KD_TREE, "Show &KD Tree");
     view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_EXCLUDE_BOXES, "Show &Exclusion Boxes")->Check();
     view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_BRIDGE_BOXES, "Show &Planner Excluded Bridge Boxes")->Check();
@@ -139,17 +140,17 @@ wxMenuBar* Menu::createMenuBar() {
 
     auto* build = new wxMenu();
     build->Append(IDM_BUILD_GLB_FROM_SCENE, "Build GLB from &Scene");
-    build->Append(IDM_BUILD_GLB_FROM_NAVP, "Build GLB from &Navp");
+    build->Append(IDM_BUILD_GLB_FROM_NAVP, "Build GLB from &Navmesh");
     build->Append(IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, "Build GLB and Blend from &Scene");
     build->Append(IDM_BUILD_BLEND_FROM_SCENE, "Build Blend from &Scene");
     build->AppendSeparator();
-    build->Append(IDM_BUILD_NAVP, "Build &Navp from GLB and Scene");
+    build->Append(IDM_BUILD_NAVP, "Build &Navmesh from GLB and Scene");
     build->AppendSeparator();
-    build->Append(IDM_BUILD_AIRG, "Build &Airg from Navp and GLB");
+    build->Append(IDM_BUILD_AIRG, "Build &Airg from Navmesh and GLB");
     build->AppendSeparator();
-    build->Append(IDM_BUILD_ALL_CRMDS, "Build &All Crmds from Scene, Navp and GLB");
+    build->Append(IDM_BUILD_ALL_CRMDS, "Build &All Crmds from Scene, Navmesh and GLB");
     build->AppendSeparator();
-    build->Append(IDM_BUILD_GFX, "Build G&FX from Scene, Navp and GLB");
+    build->Append(IDM_BUILD_GFX, "Build G&FX from Scene, Navmesh and GLB");
     build->AppendSeparator();
     build->Append(IDM_BUILD_SCDAS, "Build S&CDAs from Scene and GLB");
     build->AppendSeparator();
@@ -284,6 +285,7 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_OPEN_GFXF_FROM_RPKG, Rpkg::canExtract() && gfxf.canLoad() && hasGfxfResources);
     setMenuItemEnabled(IDM_FILE_SAVE_SCENE, isSceneLoaded);
     setMenuItemEnabled(IDM_FILE_SAVE_NAVP, isNavpLoaded);
+    setMenuItemEnabled(IDM_FILE_SAVE_NMSH, isNavpLoaded);
     setMenuItemEnabled(IDM_FILE_SAVE_AIRG, airg.canSave());
     setMenuItemEnabled(IDM_FILE_SAVE_CRMD, crmd.canSave());
     setMenuItemEnabled(IDM_FILE_SAVE_GFXF, gfxf.canSave());
@@ -343,8 +345,8 @@ void Menu::updateMenuState() {
                  IDM_FILE_OPEN_NAVP_FROM_RPKG, IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, IDM_FILE_OPEN_AIRG,
                  IDM_FILE_OPEN_AIRG_FROM_RPKG, IDM_FILE_OPEN_CRMD, IDM_FILE_OPEN_CRMD_FROM_RPKG, IDM_FILE_OPEN_GFXF,
                  IDM_FILE_OPEN_GFXF_FROM_RPKG, IDM_FILE_OPEN_GFX, IDM_FILE_SAVE_SCENE, IDM_FILE_SAVE_GLB,
-                 IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP, IDM_FILE_SAVE_AIRG, IDM_FILE_SAVE_CRMD, IDM_FILE_SAVE_GFXF,
-                 IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS, IDM_EDIT_NAVP_PLANNER_EXCLUDED,
+                 IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP, IDM_FILE_SAVE_NMSH, IDM_FILE_SAVE_AIRG, IDM_FILE_SAVE_CRMD,
+                 IDM_FILE_SAVE_GFXF, IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS, IDM_EDIT_NAVP_PLANNER_EXCLUDED,
                  IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT, IDM_EXTRACT_SCENE,
                  IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL, IDM_BUILD_GLB_FROM_SCENE,
                  IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE, IDM_BUILD_BLEND_AND_GLB_FROM_SCENE,
@@ -403,7 +405,7 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_FILE_NEW_NAVP:
         Navp::getInstance().clear();
         updateMenuState();
-        Logger::log(NK_DEBUG, "File -> New Navp clicked");
+        Logger::log(NK_DEBUG, "File -> New Navmesh clicked");
         break;
     case IDM_FILE_NEW_AIRG:
         Airg::getInstance().clear();
@@ -509,6 +511,10 @@ int Menu::handleMenuClicked(const int menuId) {
         Navp::getInstance().handleSaveNavpClicked();
         Logger::log(NK_DEBUG, "File -> Save Navp clicked");
         break;
+    case IDM_FILE_SAVE_NMSH:
+        Navp::getInstance().handleSaveNmshClicked();
+        Logger::log(NK_DEBUG, "File -> Save Nmsh clicked");
+        break;
     case IDM_FILE_SAVE_AIRG:
         Airg::getInstance().handleSaveAirgClicked();
         Logger::log(NK_DEBUG, "File -> Save Airg clicked");
@@ -569,7 +575,7 @@ int Menu::handleMenuClicked(const int menuId) {
     }
 
     case IDM_VIEW_NAVP_SHOW_NAVP:
-        handleCheckboxMenuItem(IDM_VIEW_NAVP_SHOW_NAVP, Navp::getInstance().showNavp, "Show Navp");
+        handleCheckboxMenuItem(IDM_VIEW_NAVP_SHOW_NAVP, Navp::getInstance().showNavp, "Show Navmesh");
         break;
     case IDM_VIEW_NAVP_SHOW_INDICES:
         handleCheckboxMenuItem(IDM_VIEW_NAVP_SHOW_INDICES, Navp::getInstance().showNavpIndices, "Show Navp Indices");

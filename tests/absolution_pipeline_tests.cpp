@@ -1,0 +1,214 @@
+#include "../include/NavKit/bulk/LivePipeline.h"
+#include "../include/NavKit/module/NavKitSettings.h"
+#include "../include/NavKit/adapter/RecastAdapter.h"
+#include "../include/NavKit/module/Scene.h"
+
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+#ifdef _WIN32
+#include <conio.h>
+#endif
+#include <wx/init.h>
+#include <wx/stdpaths.h>
+
+/// The live-game integration test for Hitman: Absolution: launches the game into a mission through Steam, extracts
+/// the scene through NavKitSDKMod, builds the GLB and .blend from the install's PRIMs, and builds the NMSH. Its output
+/// is kept in <output>/absolution-integration-<time> for review.
+namespace {
+    using namespace NavKit::LivePipeline;
+
+    /// A Personal Contract, the first mission.
+    constexpr std::string_view defaultScene = "assembly:/scenes/l01/l01_main.entity";
+
+    /// The Recast cell size of the NMSH build: coarse enough for what 47 can reach in l01 to fit in an NMSH.
+    constexpr float absolutionCellSize = 0.25f;
+
+    struct IntegrationArguments {
+        std::filesystem::path absolutionDirectory;
+        std::filesystem::path blenderExecutable;
+        std::filesystem::path outputDirectory;
+        std::string scenePath{defaultScene};
+        /// A folder of an earlier run whose extracted scene is used instead of launching the game.
+        std::filesystem::path extractedDirectory;
+        /// Whether the PRIMs' diffuse textures go into the GLB.
+        bool textures = true;
+        /// The PRIM levels of detail the GLB is built from: the most detailed only, by default.
+        std::string lodMask = "10000000";
+    };
+
+    std::filesystem::path makeRunDirectory(const std::filesystem::path& outputRoot) {
+        const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+        const std::filesystem::path runDirectory = outputRoot / ("absolution-integration-" + std::to_string(stamp));
+        std::filesystem::create_directories(runDirectory);
+        return runDirectory;
+    }
+
+    /// The value of the option @p name, given as "--name value" or "--name=value", or false when @p argv[index] is not
+    /// that option.
+    bool readOption(const int argc, char** argv, int& index, const std::string_view name, std::string& value) {
+        const std::string_view argument(argv[index]);
+        if (argument == name) {
+            require(index + 1 < argc, std::string(name) + " requires a value.");
+            value = argv[++index];
+            return true;
+        }
+        if (argument.starts_with(std::string(name) + "=")) {
+            value = argument.substr(name.size() + 1);
+            return true;
+        }
+        return false;
+    }
+
+    IntegrationArguments resolveArguments(
+        const int argc, char** argv, const std::filesystem::path& executablePath, bool& interactiveMode) {
+        std::vector<std::string> positionalArguments;
+        IntegrationArguments arguments;
+        for (int index = 1; index < argc; ++index) {
+            const std::string_view argument(argv[index]);
+            std::string value;
+            if (readOption(argc, argv, index, "--scene", value)) {
+                arguments.scenePath = value;
+            } else if (readOption(argc, argv, index, "--extracted", value)) {
+                arguments.extractedDirectory = std::filesystem::u8path(value);
+            } else if (readOption(argc, argv, index, "--textures", value)) {
+                require(value == "true" || value == "false", "--textures only accepts true or false.");
+                arguments.textures = value == "true";
+            } else if (readOption(argc, argv, index, "--lods", value)) {
+                arguments.lodMask = value;
+            } else if (readOption(argc, argv, index, "--interactivemode", value)) {
+                require(value == "true" || value == "false", "--interactivemode only accepts true or false.");
+                interactiveMode = value == "true";
+            } else if (argument.starts_with("--")) {
+                throw std::runtime_error("Unknown option '" + std::string(argument) + "'.");
+            } else {
+                positionalArguments.emplace_back(argument);
+            }
+        }
+        require(positionalArguments.size() <= 3,
+            "Usage: NavKitAbsolutionIntegrationTests [Hitman: Absolution directory] [blender.exe] [output directory] "
+            "[--scene assembly:/scenes/l01/l01_main.entity] [--extracted <earlier run folder>] "
+            "[--textures true|false] [--lods 10000000] [--interactivemode true|false]");
+
+        const ConfiguredPaths configuredPaths = readConfiguredPaths(
+            executablePath, std::filesystem::u8path(NAVKIT_TEST_SOURCE_DIR) / "src" / "resource" / "NavKit.ini");
+        std::string absolution = configuredPaths.absolution;
+        std::string blender = configuredPaths.blender;
+        std::string output = configuredPaths.output;
+        if (positionalArguments.size() > 0) {
+            absolution = positionalArguments[0];
+        }
+        if (positionalArguments.size() > 1) {
+            blender = positionalArguments[1];
+        }
+        if (positionalArguments.size() > 2) {
+            output = positionalArguments[2];
+        }
+
+        require(!absolution.empty(),
+            "No Hitman: Absolution path is configured in NavKit.ini (absolution) or on the command line.");
+        require(!blender.empty(), "No Blender executable path is configured in NavKit.ini or on the command line.");
+        require(!output.empty(), "No output directory is configured in NavKit.ini or on the command line.");
+
+        arguments.absolutionDirectory = std::filesystem::u8path(absolution);
+        arguments.blenderExecutable = std::filesystem::u8path(blender);
+        arguments.outputDirectory = std::filesystem::u8path(output);
+        return arguments;
+    }
+
+    void runIntegration(const IntegrationArguments& arguments) {
+        const std::filesystem::path& absolutionDirectory = arguments.absolutionDirectory;
+        require(std::filesystem::is_regular_file(arguments.blenderExecutable),
+            "The supplied Blender executable does not exist.");
+        NavKitSettings& settings = NavKitSettings::getInstance();
+        settings.absolutionFolder = absolutionDirectory.string();
+        settings.blenderPath = arguments.blenderExecutable.string();
+
+        const std::filesystem::path outputDirectory = makeRunDirectory(arguments.outputDirectory);
+        settings.outputFolder = outputDirectory.string();
+        if (arguments.extractedDirectory.empty()) {
+            require(!isAbsolutionRunning(absolutionDirectory),
+                "Hitman: Absolution is already running; close it before running the test.");
+            ScopedAbsolutionStartScene startScene(absolutionDirectory, arguments.scenePath);
+            constexpr auto launchTimeout = std::chrono::minutes(5);
+            const Deadline deadline = std::chrono::steady_clock::now() + launchTimeout;
+            launchAbsolutionAndWaitForNavKitSDKMod(absolutionDirectory, deadline);
+            waitForMissionToLoad(arguments.scenePath, deadline, std::string(ABSOLUTION_MENU_SCENE_PREFIX));
+            std::cout << "[integration] Extracting the active mission from Hitman: Absolution...\n";
+            extractSceneFromRunningGame(outputDirectory, deadline);
+            closeAbsolution(absolutionDirectory);
+            startScene.restore();
+            // Absolution has no PF seed points; NavKitSDKMod sends where 47 started, so pruning keeps what he can
+            // reach.
+            require(!Scene::getInstance().pfSeedPoints.empty(),
+                "NavKitSDKMod sent no seed point at 47's start; is the installed NavKitSDKMod older than this test?");
+        } else {
+            std::cout << "[integration] Using the scene extracted in " << arguments.extractedDirectory.string()
+                      << "...\n";
+            std::filesystem::copy_file(arguments.extractedDirectory / "output.nav.json",
+                outputDirectory / "output.nav.json", std::filesystem::copy_options::overwrite_existing);
+            loadExtractedScene(outputDirectory);
+        }
+
+        std::cout << "[integration] Extracting PRIMs and running Glacier2Glb.py...\n";
+        const std::vector<std::string> missing = extractAbsolutionPrimsAndBuildGlb(
+            absolutionDirectory, arguments.blenderExecutable, outputDirectory, arguments.textures, arguments.lodMask);
+        for (const std::string& prim : missing) {
+            std::cout << "[integration] Could not extract PRIM " << prim << ".\n";
+        }
+        std::cout << "[integration] Building the .blend...\n";
+        buildAbsolutionBlendFile(arguments.blenderExecutable, outputDirectory);
+        // NavKit builds exactly planar polygons, as an NMSH stores a plane per polygon. Over Absolution's uneven ground
+        // that leaves mostly triangles, and at the default 0.1 cell size more edges than an NMSH can index.
+        RecastAdapter::getInstance().tileMesh->cellSize = absolutionCellSize;
+        std::cout << "[integration] Building and validating the NMSH...\n";
+        buildNmsh(outputDirectory);
+        std::cout << "[integration] Passed. Artifacts are in " << outputDirectory.string() << '\n';
+    }
+} // namespace
+
+int main(const int argc, char** argv) {
+#ifdef _WIN32
+    configureConsoleWidth();
+#endif
+    int result = 0;
+    bool interactiveMode = false;
+    setResourceDirectory(std::filesystem::u8path(NAVKIT_TEST_SOURCE_DIR) / "src" / "resource");
+    wxInitializer wx;
+    if (!wx) {
+        std::cerr << "[fail] Could not initialize wxWidgets.\n";
+        result = 1;
+    } else {
+        try {
+            const std::filesystem::path executablePath =
+                std::filesystem::path(wxStandardPaths::Get().GetExecutablePath().ToStdWstring());
+            const IntegrationArguments arguments = resolveArguments(argc, argv, executablePath, interactiveMode);
+            std::cout << "[integration] Hitman: Absolution: " << arguments.absolutionDirectory.string() << '\n'
+                      << "[integration] Blender: " << arguments.blenderExecutable.string() << '\n'
+                      << "[integration] Output: " << arguments.outputDirectory.string() << '\n'
+                      << "[integration] Scene: " << arguments.scenePath << '\n'
+                      << "[integration] Textures: " << (arguments.textures ? "yes" : "no")
+                      << ", LODs: " << arguments.lodMask << '\n';
+            runIntegration(arguments);
+            std::cout << "[pass] Hitman: Absolution end-to-end integration test completed successfully.\n";
+        } catch (const std::exception& error) {
+            std::cerr << "[fail] " << error.what() << '\n';
+            result = 1;
+        }
+    }
+
+    if (interactiveMode) {
+        std::cout << "Press any key to close" << std::flush;
+#ifdef _WIN32
+        _getch();
+#else
+        std::cin.get();
+#endif
+        std::cout << '\n';
+    }
+    return result;
+}

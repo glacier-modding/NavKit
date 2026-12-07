@@ -10,7 +10,9 @@
 <h3><a name="build-glb-from-scene">Build GLB from Scene</a></h3>
 <p>Extracts game meshes and builds a GLB scene mesh.</p>
 <p>Creates mesh geometry from a loaded scene for inspection or Navp generation.</p>
-<p><b>Requirement:</b> Load a scene, set the HITMAN folder, output folder, and Blender in NavKit Settings, and make sure game resource extraction is ready and no mesh build is running or already complete.</p>
+<p>For a scene from Hitman: Absolution, NavKit reads the scene's PRIMs from the Absolution installation, converts each to a GLB, and builds the scene from those. Absolution has no ALOC collision meshes, so the build always uses PRIMs, from the levels of detail selected in the scene mesh settings. With <b>Prim</b> and <b>Apply textures to scene mesh</b> selected, NavKit also reads each PRIM material's diffuse texture from the installation, writes it as a PNG in the prim\textures folder, and gives the PRIM's GLB a material that draws it; foliage that its material cuts out by the texture's alpha is cut out in the scene mesh too. The <b>Extract texture TEXT files from RPKG files</b> setting applies only to HITMAN 3.</p>
+<p>Absolution scenes have no pathfinding include box or seed points of their own. NavKitSDKMod sends the place where 47 started the mission as the scene's seed point, so a Navp built from the scene keeps only the areas he can walk to from there. Without an include box the build covers the whole scene mesh.</p>
+<p><b>Requirement:</b> Load a scene extracted from HITMAN 3 or Hitman: Absolution, set the output folder and Blender in NavKit Settings, and make sure no mesh build is running or already complete. For HITMAN 3, also set the HITMAN folder and wait until game resource extraction is ready. For Hitman: Absolution, set the Absolution Directory. NavKit cannot build a GLB from the game files of 007 First Light.</p>
 
 <h3><a name="build-glb-from-navp">Build GLB from Navp</a></h3>
 <p>Builds a GLB representation from a Navp.</p>
@@ -27,7 +29,7 @@
 <p>Exports scene geometry and supported scene content to Blender.</p>
 <p><b>Requirement:</b> Meet the same scene, game resource, and Blender setup requirements as Build GLB from Scene.</p>
 
-<h3><a name="build-navp-from-glb-and-scene">Build Navp from GLB and Scene</a></h3>
+<h3><a name="build-navp-from-glb-and-scene">Build Navmesh from GLB and Scene</a></h3>
 <p>Builds a Navp using scene geometry and a loaded GLB.</p>
 <p>Creates a navigation mesh from the loaded scene geometry and GLB.</p>
 <p><b>Requirement:</b> Load a scene and GLB, generate Recast input geometry (for example, by building a GLB from the scene), and make sure no Navp or AIRG build is in progress.</p>
