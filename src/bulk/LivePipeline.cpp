@@ -268,7 +268,7 @@ namespace NavKit::LivePipeline {
             }
             FreeEnvironmentStringsW(environmentBlock);
 #endif
-            const wxString appId(std::string(steamAppId));
+            const wxString appId = wxString::FromUTF8(std::string(steamAppId));
             environment.env["SteamGameId"] = appId;
             environment.env["SteamAppId"] = appId;
             environment.env["SteamOverlayGameId"] = appId;
