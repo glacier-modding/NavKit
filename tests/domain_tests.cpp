@@ -59,7 +59,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <format>
+#include <cstdio>
 #include <iterator>
 #include <set>
 #include <memory>
@@ -3294,7 +3294,10 @@ namespace {
             for (const AbsolutionResources::Library& library : headerLibrary.libraries) {
                 for (size_t i = 0; i < library.resources.size() && primHashes.size() < primLimit; ++i) {
                     if (library.resources[i].type == "PRIM" && library.resourceIds[i] != 0) {
-                        primHashes.insert(std::format("{:016X}", library.resourceIds[i]));
+                        char primHash[17];
+                        std::snprintf(primHash, sizeof(primHash), "%016llX",
+                            static_cast<unsigned long long>(library.resourceIds[i]));
+                        primHashes.insert(primHash);
                     }
                 }
             }
