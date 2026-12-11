@@ -238,6 +238,15 @@ namespace {
             R"("scale":{"type":"SVector3","data":{"x":1,"y":1,"z":1}}}})",
             readMesh);
         check(!legacy.isWater && legacy.entity.id == "1", "a mesh without the water flag should not be water");
+
+        // NavKitSDKMod v1.3.0 sends no name for an entity that its defining template does not name, as in First Light.
+        const Json::Mesh unnamed = readJsonObject<Json::Mesh>(
+            R"({"alocHash":"aloc","primHash":"prim","roomName":"","roomFolderName":"","isWater":false,"entity":{)"
+            R"("id":"2","position":{"x":1,"y":2,"z":3},"rotation":{"x":0,"y":0,"z":0,"w":1},)"
+            R"("scale":{"type":"SVector3","data":{"x":1,"y":1,"z":1}}}})",
+            readMesh);
+        check(unnamed.entity.id == "2" && unnamed.entity.name.empty() && unnamed.entity.position.z == 3.0f,
+            "a mesh whose entity has no name should still be read");
     }
 
     void testJsonSceneRecordRoundTrips() {
@@ -1378,9 +1387,9 @@ namespace {
         check(!GameConnection::welcomeGame(R"({"type":"sceneLoading"})").has_value(),
             "other messages are not welcome messages");
         check(Scene::canExtractMeshesFromGameFiles(Scene::GAME_HM3) &&
-                !Scene::canExtractMeshesFromGameFiles(Scene::GAME_KNT) &&
-                Scene::canExtractMeshesFromGameFiles(Scene::GAME_HMA),
-            "NavKit builds GLBs from the game files of HITMAN 3 and Hitman: Absolution only");
+                Scene::canExtractMeshesFromGameFiles(Scene::GAME_KNT) &&
+                Scene::canExtractMeshesFromGameFiles(Scene::GAME_HMA) && !Scene::canExtractMeshesFromGameFiles("H2"),
+            "NavKit builds GLBs from the game files of HITMAN 3, 007 First Light and Hitman: Absolution only");
         check(Scene::gameName(Scene::GAME_HMA) == "Hitman: Absolution", "Absolution's name was wrong");
     }
 

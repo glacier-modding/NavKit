@@ -834,7 +834,8 @@ void Navp::loadBuiltNavMesh(const RecastAdapter& adapter) {
     replaceNavMesh(
         "built Navmesh",
         [&adapter] {
-            NavPower::NavMesh builtNavMesh = adapter.buildNavMesh(false);
+            // A First Light scene's Navp has First Light's nav graph header.
+            NavPower::NavMesh builtNavMesh = adapter.buildNavMesh(Scene::getInstance().game == Scene::GAME_KNT);
             joinBridges(builtNavMesh);
             builtNavMesh.finalize();
             return builtNavMesh;

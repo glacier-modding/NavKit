@@ -122,7 +122,7 @@ std::string Scene::gameName(const std::string& gameId) {
 }
 
 bool Scene::canExtractMeshesFromGameFiles(const std::string& gameId) {
-    return gameId == GAME_HM3 || gameId == GAME_HMA;
+    return gameId == GAME_HM3 || gameId == GAME_KNT || gameId == GAME_HMA;
 }
 
 void Scene::loadPfSeedPoints(

@@ -57,6 +57,7 @@ namespace NavKit::LivePipeline {
         std::string blender;
         std::string output;
         std::string absolution;
+        std::string firstLight;
     };
 
     ConfiguredPaths readConfiguredPaths(
@@ -85,6 +86,18 @@ namespace NavKit::LivePipeline {
     /// Launches HITMAN through Steam and connects to NavKitSDKMod, trying every second.
     void launchHitmanAndWaitForNavKitSDKMod(
         const std::filesystem::path& hitmanDirectory, std::string_view gameVersion, Deadline deadline);
+
+    /// Initializes the RPKG extraction data from the 007 First Light installation @p firstLightDirectory, the folder
+    /// holding Retail\007FirstLight.exe, as a First Light scene uses it.
+    void initFirstLightRpkg(const std::filesystem::path& firstLightDirectory,
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory);
+
+    /// Launches 007 First Light through Steam, or finds it running, and connects to NavKitSDKMod, trying every second.
+    void launchFirstLightAndWaitForNavKitSDKMod(const std::filesystem::path& firstLightDirectory, Deadline deadline);
+
+    /// On the open NavKitSDKMod connection, waits until the game has a player, in whatever scene, checking every
+    /// second.
+    void waitForPlayer(const std::string& gameName, Deadline deadline);
 
     /// Follows NavKitSDKMod's messages while HITMAN launches with auto_load_scene set to a scene, to tell when that
     /// mission is running and that it is the scene HITMAN loaded.

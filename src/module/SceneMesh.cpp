@@ -391,8 +391,8 @@ void SceneMesh::buildSceneMeshFromScene() {
 
 std::string SceneMesh::meshesNotExtractableMessage(const std::string& gameId) {
     return "The scene is from " + Scene::gameName(gameId) +
-        ". NavKit can only build the scene's GLB from the game files of HITMAN 3 and Hitman: Absolution, so it cannot "
-        "build one for this scene. Load a GLB of the scene built another way instead.";
+        ". NavKit can only build the scene's GLB from the game files of HITMAN 3, 007 First Light and Hitman: "
+        "Absolution, so it cannot build one for this scene. Load a GLB of the scene built another way instead.";
 }
 
 void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
@@ -403,6 +403,16 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
     }
     if (Scene::getInstance().game == Scene::GAME_HMA) {
         extractAbsolutionPrims();
+        return;
+    }
+    // First Light's ALOCs, PRIMs and textures are in its own install's packages, which Rpkg scans while a First Light
+    // scene is loaded.
+    if (Scene::getInstance().game != Rpkg::gameVersion) {
+        Logger::log(NK_ERROR,
+            "NavKit is not reading %s's resource packages. Set its directory in NavKit Settings to build the scene's "
+            "GLB.",
+            Scene::gameName(Scene::getInstance().game).c_str());
+        errorExtracting = true;
         return;
     }
     extractingResources = true;
@@ -421,9 +431,8 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
     }
     Scene& scene = Scene::getInstance();
     const std::string& fileNameString = scene.loadedSceneFile;
-    const std::filesystem::path hitmanPath = std::filesystem::u8path(navKitSettings.hitmanFolder);
-    const std::string runtimeFolder = (hitmanPath / "Runtime").string();
-    const std::string retailFolder = (hitmanPath / "Retail").string();
+    const std::filesystem::path gamePath = Rpkg::gameFolder();
+    const std::string runtimeFolder = (gamePath / "Runtime").string();
     const std::string navJsonFilePath = fileNameString;
     if (skipExtractingAlocsOrPrims) {
         Logger::log(NK_INFO, "Skipping extraction of %ss from Rpkg files.", meshFileType.c_str());
@@ -793,10 +802,11 @@ bool SceneMesh::canBuildGlbFromNavp() {
 bool SceneMesh::canBuildGlbFromScene() const {
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const Scene& scene = Scene::getInstance();
-    // Absolution's PRIMs come from its install, HITMAN 3's from its RPKG files.
-    const bool hasGameFiles = scene.game == Scene::GAME_HMA
-        ? navKitSettings.hasAbsolutionFolder()
-        : navKitSettings.hasHitmanFolder() && Rpkg::extractionDataInitComplete;
+    // Absolution's PRIMs come from its install, HITMAN 3's and First Light's from their RPKG files.
+    const bool hasGameFiles = scene.game == Scene::GAME_HMA ? navKitSettings.hasAbsolutionFolder()
+        : scene.game == Scene::GAME_KNT ? navKitSettings.hasFirstLightFolder() && Rpkg::gameVersion == Rpkg::GAME_KNT &&
+            Rpkg::extractionDataInitComplete
+                                        : navKitSettings.hasHitmanFolder() && Rpkg::extractionDataInitComplete;
     return hasGameFiles && navKitSettings.hasOutputFolder() && !extractingResources &&
         navKitSettings.hasBlenderPath() && scene.state.loaded && !blenderSceneMeshBuildStarted &&
         !blenderSceneMeshGenerationDone && Scene::canExtractMeshesFromGameFiles(scene.game);

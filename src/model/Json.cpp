@@ -139,7 +139,9 @@ void Json::Vec3Wrapped::writeJson(std::ostream& f, std::string propertyName) con
 
 void Json::Entity::readJson(simdjson::ondemand::object json) {
     id = getValue(json, "id");
-    name = getValue(json, "name");
+    // NavKitSDKMod v1.3.0 and earlier send no name for an entity that its defining template does not name.
+    std::string_view nameValue;
+    name = json["name"].get_string().get(nameValue) == simdjson::SUCCESS ? std::string(nameValue) : std::string();
     const simdjson::ondemand::object positionJson = json["position"];
     position.readJson(positionJson);
     const simdjson::ondemand::object rotationJson = json["rotation"];

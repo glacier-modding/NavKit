@@ -553,6 +553,29 @@ class PrimMesh:
         self.cloth_id = PrimMeshClothId(0)
         self.sub_mesh = PrimSubMesh()
 
+    def read_knt(self, br, flags):
+        """Reads an object of a 007 First Light PRIM. Its record, 128 bytes, holds the PrimObject (with the LOD mask
+        and property bytes swapped), then what HITMAN 3 keeps in the sub mesh's own record (vertex and index counts and
+        offsets, collision and cloth offsets, and a field that is always 0xFFFFFFFF), then the position scale and bias
+        and UV scale and bias, then 4 bytes of which the third is the number of UV channels."""
+        self.prim_object.read(br, lod_mask_first=True)
+        num_vertices = br.readUInt()
+        vertices_offset = br.readUInt()
+        num_indices = br.readUInt()
+        num_additional_indices = br.readUInt()
+        indices_offset = br.readUInt()
+        collision_offset = br.readUInt()
+        br.readUInt()  # cloth offset
+        br.readUInt()  # 0xFFFFFFFF
+        self.pos_scale = br.readFloatVec(4)
+        self.pos_bias = br.readFloatVec(4)
+        self.tex_scale_bias = br.readFloatVec(4)
+        num_uvchannels = br.readUByteVec(4)[2]
+        old_offset = br.tell()
+        self.sub_mesh.read_knt(br, self, flags, num_vertices, vertices_offset, num_indices, num_additional_indices,
+                               indices_offset, collision_offset, num_uvchannels)
+        br.seek(old_offset)
+
     def read(self, br, flags):
         self.prim_object.read(br)
 
@@ -718,6 +741,7 @@ class VertexBuffer:
             sub_mesh_color1: [],
             sub_mesh_flags: PrimObjectPropertyFlags,
             flags: PrimObjectHeaderPropertyFlags,
+            is_knt=False,
     ):
         self.vertices = [Vertex() for _ in range(num_vertices)]
 
@@ -770,7 +794,11 @@ class VertexBuffer:
                     2, mesh.tex_scale_bias[0:2], mesh.tex_scale_bias[2:4]
                 )
 
-        if not mesh.prim_object.properties.useColor1() or flags.isWeightedObject():
+        # HITMAN 3's weighted vertices always have a colour; 007 First Light's never do.
+        has_vertex_colors = not mesh.prim_object.properties.useColor1() or flags.isWeightedObject()
+        if is_knt:
+            has_vertex_colors = not mesh.prim_object.properties.useColor1() and not flags.isWeightedObject()
+        if has_vertex_colors:
             if not sub_mesh_flags.useColor1():
                 for vertex in self.vertices:
                     vertex.color = br.readUByteVec(4)
@@ -857,6 +885,20 @@ class PrimSubMesh:
         self.vertexBuffer = VertexBuffer()
         self.indices = [0] * 0
         self.collision = BoxColi()
+        self.cloth = -1
+
+    def read_knt(self, br, mesh: PrimMesh, flags: PrimObjectHeaderPropertyFlags, num_vertices, vertices_offset,
+                 num_indices, num_additional_indices, indices_offset, collision_offset, num_uvchannels):
+        """Reads the mesh of a 007 First Light PRIM object, whose record @p mesh has read."""
+        self.prim_object = mesh.prim_object
+        self.num_uvchannels = num_uvchannels
+        br.seek(vertices_offset)
+        self.vertexBuffer.read(br, num_vertices, num_uvchannels, mesh, self.prim_object.color1,
+                               self.prim_object.properties, flags, is_knt=True)
+        br.seek(indices_offset)
+        self.indices = [br.readUShort() for _ in range(num_indices + num_additional_indices)]
+        br.seek(collision_offset)
+        self.collision.read(br)
         self.cloth = -1
 
     def read(self, br, mesh: PrimMesh, flags: PrimObjectHeaderPropertyFlags):
@@ -1005,11 +1047,16 @@ class PrimObject:
         self.min = [0] * 3
         self.max = [0] * 3
 
-    def read(self, br):
+    def read(self, br, lod_mask_first=False):
         self.prims.read(br)
         self.sub_type = PrimObjectSubtype(br.readUByte())
-        self.properties = PrimObjectPropertyFlags(br.readUByte())
-        self.lodmask = br.readUByte()
+        if lod_mask_first:
+            # 007 First Light's order.
+            self.lodmask = br.readUByte()
+            self.properties = PrimObjectPropertyFlags(br.readUByte())
+        else:
+            self.properties = PrimObjectPropertyFlags(br.readUByte())
+            self.lodmask = br.readUByte()
         self.variant_id = br.readUByte()
         self.zbias = br.readUByte()  # draws mesh in front of others
         self.zoffset = (
@@ -1165,6 +1212,13 @@ class Prims:
         self.prim_header.write(br)
 
 
+def object_table_fits(num_objects, object_table_offset, header_offset):
+    """Whether a PRIM header's object count and object table offset make sense: a table of 1 to 4096 aligned
+    offsets that ends by the header."""
+    return 0 < num_objects <= 4096 and object_table_offset % 4 == 0 and \
+        object_table_offset + 4 * num_objects <= header_offset
+
+
 class PrimObjectHeader:
     """Global RenderPrimitive header. used by all objects defined"""
 
@@ -1178,10 +1232,19 @@ class PrimObjectHeader:
 
     def read(self, br):
         self.prims.read(br)
+        header_offset = br.tell() - 4
         self.property_flags = PrimObjectHeaderPropertyFlags(br.readUInt())
         self.bone_rig_resource_index = br.readUInt()
-        num_objects = br.readUInt()
-        object_table_offset = br.readUInt()
+        fields = [br.readUInt() for _ in range(3)]
+        # 007 First Light's header has an offset before the object count, which HITMAN 3's lacks. The object table is
+        # before the header, so only one of the two readings fits.
+        self.is_knt = not object_table_fits(fields[0], fields[1], header_offset) and object_table_fits(
+            fields[1], fields[2], header_offset)
+        if self.is_knt:
+            num_objects, object_table_offset = fields[1], fields[2]
+        else:
+            num_objects, object_table_offset = fields[0], fields[1]
+            br.seek(br.tell() - 4)
 
         self.min = br.readFloatVec(3)
         self.max = br.readFloatVec(3)
@@ -1194,7 +1257,10 @@ class PrimObjectHeader:
         self.object_table = [-1] * num_objects
         for obj in range(num_objects):
             br.seek(object_table_offsets[obj])
-            if self.property_flags.isWeightedObject():
+            if self.is_knt:
+                self.object_table[obj] = PrimMesh()
+                self.object_table[obj].read_knt(br, self.property_flags)
+            elif self.property_flags.isWeightedObject():
                 self.object_table[obj] = PrimMeshWeighted()
                 self.object_table[obj].read(br, self.property_flags)
             else:
@@ -1621,6 +1687,22 @@ def collidable_layer(collision_layer):
     return collision_layer not in excluded_collision_layer_types
 
 
+def read_convex_mesh_header(br, aloc_name):
+    """Reads the PhysX chunks before a convex mesh's hull data: the 4 bytes before NXS, the NXS mesh chunk with its
+    version and serial flags, and the ICE chunks with their versions, which differ between PhysX versions."""
+    br.readUByteVec(4)
+    magic = bytes(br.readUByteVec(4))
+    if magic != b"NXS\x01":
+        log("WARNING", "Unexpected convex mesh header " + str(magic) + " at offset " + str(br.tell() - 4), aloc_name)
+    br.readUByteVec(12)  # VCXM or CVXM, its version and serial flags
+    while True:
+        position = br.tell()
+        if bytes(br.readUByteVec(4)) != b"ICE\x01":
+            br.seek(position)
+            return
+        br.readUByteVec(8)  # CLCL, CVHL or CLHL and its version
+
+
 def read_convex_mesh(br, aloc_name):
     # Start of first convex mesh, offset = 27
     # ---- Fixed header for each Convex Mesh sizeof = 80
@@ -1629,8 +1711,9 @@ def read_convex_mesh(br, aloc_name):
     convex_mesh.collision_layer = br.readUInt()
     convex_mesh.position = br.readFloatVec(3)
     convex_mesh.rotation = br.readFloatVec(4)
-    # "\0\0.?NXS.VCXM\u{13}\0\0\0\0\0\0\0ICE.CLCL\u{8}\0\0\0ICE.CVHL\u{8}\0\0\0" sizeof = 44
-    br.readUByteVec(44)
+    # HITMAN 3's PhysX writes "\0\0.?NXS.VCXM\u{13}\0\0\0\0\0\0\0ICE.CLCL\u{8}\0\0\0ICE.CVHL\u{8}\0\0\0", 44 bytes, and
+    # 007 First Light's "\0\0.?NXS.CVXM\u{d}\0\0\0\0\0\0\0ICE.CLHL\u{9}\0\0\0", 32 bytes.
+    read_convex_mesh_header(br, aloc_name)
     # For first mesh, current position = 103 = 0x67
     # ---- Variable data for each Convex Mesh Hull
     # sizeof = 16 + 3*vertex_count + 20*polygon_count + polygons_vertex_count + 2*edge_count + 3*vertex_count + (if (has_grb_data) then 8*edge_count else 0)
@@ -1750,6 +1833,37 @@ def read_convex_mesh(br, aloc_name):
     return convex_mesh
 
 
+def read_triangle_mesh_bv4_v3(aloc_name, br, triangle_mesh):
+    """Reads the rest of a triangle mesh after its BV4 structure's version when that is version 3, little-endian, as
+    007 First Light's PhysX writes it."""
+    br.readFloatVec(4)  # mBV4Tree.mLocalBounds: mCenter and mExtentsMagnitude
+    br.readUByteVec(4)  # mBV4Tree.mInitData
+    br.readFloatVec(6)  # mBV4Tree.mCenterOrMinCoeff and mBV4Tree.mExtentsOrMaxCoeff
+    quantized = br.readUInt() != 0
+    nb_nodes = br.readUInt()
+    log("TRACE", "BV4 quantized: " + str(quantized) + ", nodes: " + str(nb_nodes), aloc_name)
+    br.readUByteVec(nb_nodes * (16 if quantized else 28))  # BVDataPackedQ or BVDataPackedNQ nodes
+    br.readFloat()  # mMeshData.mGeomEpsilon
+    br.readFloatVec(6)  # mMeshData.mAABB
+    br.readUByteVec(br.readUInt())  # mMeshData.mExtraTrigData, if any, after its size
+    if (triangle_mesh.serial_flags >> 5) & 1 == 1:
+        is_8bit = (triangle_mesh.serial_flags >> 2) & 1 == 1
+        is_16bit = (triangle_mesh.serial_flags >> 3) & 1 == 1
+        br.readUByteVec(triangle_mesh.triangle_count * 3 * (1 if is_8bit else 2 if is_16bit else 4))  # GRB triangles
+        br.readUIntVec(triangle_mesh.triangle_count * 4)  # mGRB_triAdjacencies
+        br.readUIntVec(triangle_mesh.triangle_count)  # mGRB_faceRemap
+        br.readUByteVec(8)  # "BV32" and its version
+        br.readFloatVec(4)  # mLocalBounds
+        br.readUByteVec(4)  # mInitData
+        for _packed_node_index in range(br.readUInt()):
+            nb_packed_nodes = br.readUInt()
+            br.readUByteVec(4 * nb_packed_nodes)  # mData
+            br.readFloatVec(4 * nb_packed_nodes)  # mCenter
+            br.readFloatVec(4 * nb_packed_nodes)  # mExtents
+    log("TRACE", "Finished reading the triangle mesh. Current offset: " + str(br.tell()), aloc_name)
+    return triangle_mesh
+
+
 def read_triangle_mesh(aloc_name, br):
     # Start of first triangle mesh, offset = 27
     triangle_mesh = TriangleMesh()
@@ -1836,9 +1950,14 @@ def read_triangle_mesh(aloc_name, br):
     bv4 = br.readString(3)  # "BV4."
     br.readUByte()
     log("TRACE", "Should say BV4: " + str(bv4), aloc_name)
-    bv4_version = br.readIntBigEndian()  # Bv4 Structure Version. Is always 1, so the midPhaseStructure will be bigEndian
-    log("TRACE", "BV4 version. Should be 1: " + str(bv4_version), aloc_name)
+    # HITMAN 3's BV4 structure is version 1, big-endian.
+    bv4_version_bytes = bytes(br.readUByteVec(4))
+    bv4_version = int.from_bytes(bv4_version_bytes, "big")
+    log("TRACE", "BV4 version: " + str(bv4_version_bytes), aloc_name)
     if bv4_version != 1:
+        # 007 First Light's is version 3, little-endian.
+        if int.from_bytes(bv4_version_bytes, "little") == 3:
+            return read_triangle_mesh_bv4_v3(aloc_name, br, triangle_mesh)
         log("ERROR", "[ERROR] Error reading triangle mesh: Unexpected BV4 version.", aloc_name)
         # raise ValueError("[ERROR] Error reading triangle mesh " + aloc_name + ": Unexpected BV4 version. File offset: " + str(br.tell()))
         return -1
@@ -2369,6 +2488,11 @@ def load_aloc(filepath, temp_coll):
         log("ERROR", "Failed to read Mesh ALOC file " + filepath, "load_aloc")
         return -1, []
     if aloc.collision_type == PhysicsCollisionType.RIGIDBODY:
+        return aloc, []
+
+    # Some of 007 First Light's ALOCs have no shapes.
+    if aloc.data_type == PhysicsDataType.NONE:
+        log("DEBUG", "ALOC " + aloc_name + " has no shapes.", "load_aloc")
         return aloc, []
 
     log("TRACE", "Converting ALOC: " + aloc_name + " to blender mesh.", aloc_name)

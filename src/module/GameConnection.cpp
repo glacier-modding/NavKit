@@ -375,8 +375,8 @@ void GameConnection::checkNavKitSDKModVersion(const std::string& runningVersion,
             NK_INFO, "Connected to NavKitSDKMod %s in %s.", runningVersion.c_str(), Scene::gameName(game).c_str());
         if (!Scene::canExtractMeshesFromGameFiles(game)) {
             Logger::log(NK_INFO,
-                "NavKit can extract the scene from %s, but it can only build a GLB of the scene for HITMAN 3 and "
-                "Hitman: Absolution.",
+                "NavKit can extract the scene from %s, but it can only build a GLB of the scene for HITMAN 3, 007 "
+                "First Light and Hitman: Absolution.",
                 Scene::gameName(game).c_str());
         }
         return;

@@ -746,7 +746,8 @@ namespace NavKit::LivePipeline {
             "Could not load the default NavKit.ini at " + defaultIniPath.string() + ".");
 
         ConfiguredPaths paths{defaultIni.GetValue("NavKit", "hitman", ""), defaultIni.GetValue("NavKit", "blender", ""),
-            defaultIni.GetValue("NavKit", "output", ""), defaultIni.GetValue("NavKit", "absolution", "")};
+            defaultIni.GetValue("NavKit", "output", ""), defaultIni.GetValue("NavKit", "absolution", ""),
+            defaultIni.GetValue("NavKit", "firstLight", "")};
 
         const std::filesystem::path localIniPath = executablePath.parent_path() / "NavKit.ini";
         if (std::filesystem::exists(localIniPath)) {
@@ -758,6 +759,7 @@ namespace NavKit::LivePipeline {
             paths.blender = localIni.GetValue("NavKit", "blender", paths.blender.c_str());
             paths.output = localIni.GetValue("NavKit", "output", paths.output.c_str());
             paths.absolution = localIni.GetValue("NavKit", "absolution", paths.absolution.c_str());
+            paths.firstLight = localIni.GetValue("NavKit", "firstLight", paths.firstLight.c_str());
         }
         return paths;
     }
@@ -817,6 +819,63 @@ namespace NavKit::LivePipeline {
             throw std::runtime_error("Unsupported game version '" + std::string(gameVersion) + "'.");
         }
         launchThroughSteamAndWaitForNavKitSDKMod(findSteamExecutable(hitmanDirectory), "1659040", "HITMAN 3", deadline);
+    }
+
+    void initFirstLightRpkg(const std::filesystem::path& firstLightDirectory,
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
+        require(Rpkg::isFirstLightFolder(firstLightDirectory),
+            "The supplied 007 First Light directory has no Retail\\007FirstLight.exe.");
+        require(std::filesystem::is_regular_file(blenderExecutable), "The supplied Blender executable does not exist.");
+        std::filesystem::create_directories(outputDirectory);
+
+        NavKitSettings& settings = NavKitSettings::getInstance();
+        settings.firstLightFolder = firstLightDirectory.string();
+        settings.outputFolder = outputDirectory.string();
+        settings.blenderPath = blenderExecutable.string();
+
+        if (Rpkg::partitionManager != nullptr) {
+            free_partition_manager(Rpkg::partitionManager);
+            Rpkg::partitionManager = nullptr;
+            Rpkg::extractionDataInitComplete = false;
+        }
+        LogStream(LogLevel::Detail) << "Scanning the 007 First Light installation's RPKG files...\n" << std::flush;
+        Rpkg::gameVersion = Rpkg::GAME_KNT;
+        Rpkg::initExtractionData();
+        require(Rpkg::canExtract() && Rpkg::partitionManager != nullptr,
+            "RPKG initialization failed; ensure this is a 007 First Light installation.");
+    }
+
+    void launchFirstLightAndWaitForNavKitSDKMod(
+        const std::filesystem::path& firstLightDirectory, const Deadline deadline) {
+        launchThroughSteamAndWaitForNavKitSDKMod(
+            findSteamExecutable(firstLightDirectory), "3768760", "007 First Light", deadline);
+    }
+
+    void waitForPlayer(const std::string& gameName, const Deadline deadline) {
+        GameConnection& gameConnection = GameConnection::getInstance();
+        const std::string connectionLost =
+            "The NavKitSDKMod connection closed while waiting for a player; " + gameName + " may have crashed.";
+        WaitReporter reporter("a player in " + gameName);
+        bool playerExists = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            throwIfCancelled();
+            require(gameConnection.sendMessage(R"({"type":"getHitmanEntity"})") == 0, connectionLost);
+            const auto checkEnd = std::min(std::chrono::steady_clock::now() + std::chrono::seconds(1), deadline);
+            for (auto now = std::chrono::steady_clock::now(); now < checkEnd; now = std::chrono::steady_clock::now()) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(checkEnd - now);
+                const int pollResult = gameConnection.pollMessages(
+                    std::max(remaining, std::chrono::milliseconds(1)), [&playerExists](const std::string& message) {
+                        playerExists = playerExists || navKitSDKModEvent(message).first == "hitmanEntity";
+                    });
+                require(pollResult == 0, connectionLost);
+            }
+            if (playerExists) {
+                LogStream(LogLevel::Detail) << gameName << " has a player.\n";
+                return;
+            }
+            reporter.report();
+        }
+        throw std::runtime_error(gameName + " had no player before the timeout.");
     }
 
     MissionLaunchTracker::MissionLaunchTracker(std::string scenePath, std::string menuScenePrefix) :
