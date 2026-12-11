@@ -3,6 +3,7 @@
 #include "../../include/NavKit/module/ProcessFlow.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 
+#include <cstdio>
 #include <filesystem>
 #include <numbers>
 #include <stdexcept>
@@ -754,7 +755,7 @@ void Airg::setSelectedAirgWaypointIndex(const int index) {
             Logger::log(NK_INFO, msg.c_str());
             for (int count = 2; count < waypointVisibilityData.size(); count++) {
                 const uint8_t num = waypointVisibilityData[count];
-                sprintf(numHex, "%02X", num);
+                std::snprintf(numHex, sizeof(numHex), "%02X", num);
                 if (numHex[0] == '0' && numHex[1] == '0') {
                     numHex[0] = '~';
                     numHex[1] = '~';
