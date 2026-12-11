@@ -352,12 +352,12 @@ void Rpkg::checkHitmanVersion() {
     }
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const std::string hitmanFolder = navKitSettings.hitmanFolder;
-    static constexpr const char* GAME_VERSION = "3.290.1 hotfix 1";
+    static constexpr const char* GAME_VERSION = "3.300.1";
     static std::map<std::string, std::string> gameHashes(
-        {std::pair("031999023e2d4d350316f083bc166dfa", "epic"), // base game
-            std::pair("9f824d724165b2541b866c4abe6791b1", "epic"), // ansel unlock
-            std::pair("93f969b75ed8406fc219a294ea21d0ac", "steam"), // base game
-            std::pair("e703184c1d35c23cdde965c34fe42752", "steam"), // ansel unlock
+        {std::pair("023b684ad9e0270bed4a0a82d685a4bc", "epic"), // base game
+            std::pair("feab6885268f174e57688f86f6fb9ac6", "epic"), // ansel unlock
+            std::pair("440c835b019ab026dbb0aee48aa9552a", "steam"), // base game
+            std::pair("fe1867aa38e373ef0592611416129c67", "steam"), // ansel unlock
             std::pair("f746ca34f200d67711aac6530c43b4ff", "microsoft")});
     const std::filesystem::path hitmanPath = std::filesystem::u8path(hitmanFolder);
     const std::filesystem::path retailPath = hitmanPath / "Retail";
