@@ -1,0 +1,947 @@
+#include "../../include/NavKit/util/GlacierBrick.h"
+
+#include "../../include/NavKit/util/ScatterData.h"
+#include "../../include/QuickDigest/quickdigest5.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <set>
+#include <sstream>
+
+#include <glm/gtc/quaternion.hpp>
+
+namespace {
+    constexpr const char* ROOT_ID = "fffffffffffffffe";
+
+    // The folders of the empty scenario brick of the Custom Scenes templates, under its root, the scene's spatial
+    // entity. Each is a ZEntity with no properties.
+    struct Folder {
+        const char* id;
+        const char* parent;
+        const char* name;
+    };
+
+    constexpr Folder FOLDERS[] = {
+        {"abcd6b299c3d3e26", "fffffffffffffffe", "Scenario_Empty"},
+        {"abcd249e5a2a9fca", "abcd6b299c3d3e26", "AI"},
+        {"abcd205a46d3bb61", "abcd249e5a2a9fca", "AI Areas and vision blockers"},
+        {"abcdf6bc0632156d", "abcd249e5a2a9fca", "AI Reasoning Grid"},
+        {"abcd79e0852e4364", "abcd249e5a2a9fca", "Disguise Rules"},
+        {"abcd5141c63616dc", "abcd249e5a2a9fca", "Evacuation"},
+        {"abcdf4ae94f92b86", "abcd249e5a2a9fca", "GeoTags"},
+        {"abcdaaad94a35e02", "abcd249e5a2a9fca", "Hunt Acts"},
+        {"abcdf5867d97e9dc", "abcd249e5a2a9fca", "Lockdown and VIP setup"},
+        {"abcde188fadc40de", "abcd249e5a2a9fca", "Morgues"},
+        {"abcdeaf23812acfd", "abcd249e5a2a9fca", "Pathfinding"},
+        {"abcda142f2bbcd41", "abcd249e5a2a9fca", "Private areas"},
+        {"abcd26609fbf264f", "abcd249e5a2a9fca", "Professions"},
+        {"abcdd4af1eda918f", "abcd249e5a2a9fca", "Sound Connectors"},
+        {"abcd89d97e31389c", "abcd249e5a2a9fca", "Zone Setup"},
+        {"abcd25420c514120", "abcd249e5a2a9fca", "Mirror Markup"},
+        {"abcd1e1d830c091c", "abcd6b299c3d3e26", "CutScenes"},
+        {"abcd85cba5ab5afa", "abcd6b299c3d3e26", "Envionment"},
+        {"abcd0cb38b2b24fe", "abcd85cba5ab5afa", "Gates"},
+        {"abcd7c6476d2f872", "abcd85cba5ab5afa", "Material_Overrides"},
+        {"abcd0b045d13d43f", "abcd85cba5ab5afa", "000_Outside"},
+        {"abcd2f7d17f552be", "abcd85cba5ab5afa", "XXX_Room_Folder_Structure"},
+        {"abcd760ed023cb07", "abcd2f7d17f552be", "Gameplay"},
+        {"abcdf149c65432b4", "abcd2f7d17f552be", "Lights"},
+        {"abcd182c8eab679f", "abcdf149c65432b4", "DarkLights"},
+        {"abcd655cfc023829", "abcd2f7d17f552be", "Geometry"},
+        {"abcdd4bc4082f9c3", "abcd655cfc023829", "Props"},
+        {"abcd092b29bb5c64", "abcd2f7d17f552be", "Partitioning"},
+        {"abcd54e3cdf8e044", "abcd2f7d17f552be", "Effects"},
+        {"abcd7b0a2f9f5e9c", "abcd2f7d17f552be", "BoxReflections"},
+        {"abcde0766c7b4d3d", "abcd2f7d17f552be", "Decals"},
+        {"abcd5e509cf0ca65", "abcd6b299c3d3e26", "Gameplay"},
+        {"abcdfa9777639270", "abcd5e509cf0ca65", "Agency Pickups"},
+        {"abcd65e98e3b976e", "abcd5e509cf0ca65", "Agility"},
+        {"abcd4deb0bf8d6d9", "abcd65e98e3b976e", "Covers"},
+        {"abcd129e45675c1f", "abcd65e98e3b976e", "Ledges"},
+        {"abcd4080d61f89d0", "abcd65e98e3b976e", "Agility"},
+        {"abcdfcc8ee443882", "abcd65e98e3b976e", "DrainPipe"},
+        {"abcdbd6d9c83fa73", "abcd5e509cf0ca65", "Challenges"},
+        {"abcd414fbd3584fc", "abcd5e509cf0ca65", "Collision"},
+        {"abcd56b67c5c3bc1", "abcd5e509cf0ca65", "Exit locations"},
+        {"abcdc5ec6784516a", "abcd5e509cf0ca65", "Global logic"},
+        {"abcd2834d407e232", "abcd5e509cf0ca65", "Hero"},
+        {"abcd9d6617b50d0d", "abcd5e509cf0ca65", "Hero Camera"},
+        {"abcd686a3e439de0", "abcd5e509cf0ca65", "Hero Disguised"},
+        {"abcd7948a2a6c134", "abcd5e509cf0ca65", "Items"},
+        {"abcd57f89ec23a2d", "abcd7948a2a6c134", "Clothbundles"},
+        {"abcd854a05640fc5", "abcd7948a2a6c134", "Keys and Keycards"},
+        {"abcdac8a79b07d2f", "abcd7948a2a6c134", "Misc"},
+        {"abcdf5d9116033c4", "abcd7948a2a6c134", "Poison"},
+        {"abcd42248eaef195", "abcd7948a2a6c134", "Quest Items"},
+        {"abcd39183d0ff63d", "abcd7948a2a6c134", "Tools and Melee"},
+        {"abcd6dd82b9e30af", "abcd7948a2a6c134", "Weapons"},
+        {"abcdf9073db65575", "abcd7948a2a6c134", "Poisonables"},
+        {"abcde759213203da", "abcd7948a2a6c134", "Thrown distractions"},
+        {"abcd184cf8691cb6", "abcd5e509cf0ca65", "Keywords"},
+        {"abcd3bc7786621da", "abcd5e509cf0ca65", "LeavingMissionArea"},
+        {"abcd02f53140fce7", "abcd5e509cf0ca65", "Level Volumes"},
+        {"abcd0d34d63700b7", "abcd5e509cf0ca65", "Mirror Markup"},
+        {"abcded851005d684", "abcd5e509cf0ca65", "PIPs"},
+        {"abcd4b7b3e7bd675", "abcd5e509cf0ca65", "Setpieces"},
+        {"abcd7f3d8a81df6a", "abcd5e509cf0ca65", "Starting locations"},
+        {"abcd6dc171b23fef", "abcd5e509cf0ca65", "Stashpoints"},
+        {"abcdb8a050d68c57", "abcd6b299c3d3e26", "Maps"},
+        {"abcde92f2c09c134", "abcd6b299c3d3e26", "NPCs"},
+        {"abcd0bb39b5d1024", "abcd6b299c3d3e26", "PerformanceProfiling"},
+        {"abcd18ecb43f18d5", "abcd6b299c3d3e26", "Physics"},
+        {"abcd14d85b184763", "abcd6b299c3d3e26", "Sounds"},
+        {"abcd2b48ed6692f2", "abcd14d85b184763", "Ambience_Occlusion"},
+        {"abcd2a1ad9623bad", "abcd14d85b184763", "Global_Sound_parameters"},
+        {"abcda20615ed1d7c", "abcd14d85b184763", "Music"},
+        {"abcd9e495f49a0c6", "abcd14d85b184763", "SFX"},
+        {"abcd042dd592c367", "abcd6b299c3d3e26", "Lighting"},
+        {"abcd2d47070e1543", "abcd042dd592c367", "GlobalMaterials"},
+        {"abcdd383f8fadfab", "abcd042dd592c367", "Postfilters"},
+    };
+
+    // The template folders that the scene's entities go in.
+    constexpr const char* AI_FOLDER = "abcd249e5a2a9fca";
+    constexpr const char* AI_AREAS_FOLDER = "abcd205a46d3bb61";
+    constexpr const char* REASONING_GRID_FOLDER = "abcdf6bc0632156d";
+    constexpr const char* PATHFINDING_FOLDER = "abcdeaf23812acfd";
+    constexpr const char* ENVIRONMENT_FOLDER = "abcd85cba5ab5afa";
+    constexpr const char* GATES_FOLDER = "abcd0cb38b2b24fe";
+    constexpr const char* OUTSIDE_FOLDER = "abcd0b045d13d43f";
+    constexpr const char* LEVEL_VOLUMES_FOLDER = "abcd02f53140fce7";
+    constexpr const char* NPCS_FOLDER = "abcde92f2c09c134";
+    constexpr const char* HERO_FOLDER = "abcd2834d407e232";
+    constexpr const char* STARTING_LOCATIONS_FOLDER = "abcd7f3d8a81df6a";
+    constexpr const char* PHYSICS_FOLDER = "abcd18ecb43f18d5";
+    constexpr const char* LIGHTING_FOLDER = "abcd042dd592c367";
+    constexpr const char* POSTFILTERS_FOLDER = "abcdd383f8fadfab";
+
+    // The bricks that every HITMAN 3 scene loads, as the Custom Scenes maps load them: the game modes, pause menu,
+    // HUD and the rest of the game's essentials, its global data, and the menu resources of the HUD. Without them a
+    // scene stays on a black screen that not even Escape leaves.
+    constexpr const char* HM3_ESSENTIAL_BRICKS[] = {
+        "[assembly:/_pro/scenes/bricks/gameessentialsbase.brick].pc_entitytype",
+        "[assembly:/_pro/scenes/bricks/globaldata.brick].pc_entitytype",
+        "[assembly:/_pro/scenes/bricks/ui_hitman_s2.brick].pc_entitytype",
+        "[assembly:/_pro/scenes/bricks/ui_hitman_s3.brick].pc_entitytype",
+    };
+
+    std::string assemblyTemplate(const std::string& path, const char* extension) {
+        return path + "." + extension;
+    }
+
+    constexpr const char* AGENT47_TEMPLATE =
+        "[assembly:/_pro/characters/templates/hero/agent47/agent47.template?/agent47_default.entitytemplate]";
+    constexpr const char* HERO_SPAWN_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/herospawn.entitytemplate]";
+    constexpr const char* PHYSICS_WORLD_TEMPLATE =
+        "[assembly:/_pro/effects/templates/logic/fx_logic_physicsworld.template?/fx_logic_physicsworld.entitytemplate]";
+    constexpr const char* SKY_TEMPLATE =
+        "[assembly:/_pro/environment/templates/backdrop/sky/sky_clear.template?/sky_clear_b.entitytemplate]";
+    constexpr const char* POSTFILTER_CONTROLLER_TEMPLATE = "[assembly:/_pro/effects/templates/postfilters/"
+                                                           "fx_pf_postfiltercontroller.template?/"
+                                                           "fx_pf_postfiltercontroller.entitytemplate]";
+
+    // A factory or blueprint of the brick: its IOI path for HITMAN 3, which QuickEntity hashes, and its hash for
+    // First Light.
+    std::string resourceName(const std::string& ioiPath, const std::string& game) {
+        return game == GlacierBrick::GAME_KNT ? GlacierBrick::pathHash(ioiPath, game) : ioiPath;
+    }
+
+    std::string moduleFactory(const std::string& className, const std::string& game) {
+        return resourceName("[modules:/" + className + ".class].pc_entitytype", game);
+    }
+
+    std::string moduleBlueprint(const std::string& className, const std::string& game) {
+        return resourceName("[modules:/" + className + ".class].pc_entityblueprint", game);
+    }
+
+    constexpr const char* CROWD_TEMPLATE = "[assembly:/_pro/design/gamecore/crowd.template?/crowd.entitytemplate]";
+    // The ZVoxelSpaceEntity's own factory and blueprint, whose IOI paths are not known.
+    constexpr const char* VOXEL_SPACE_FACTORY = "0052E5B3D8FA929F";
+    constexpr const char* VOXEL_SPACE_BLUEPRINT = "000E996BD14C7043";
+
+    std::string lower(std::string value) {
+        std::ranges::transform(
+            value, value.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    }
+
+    bool isEntityId(const std::string& id) {
+        return id.size() == 16 && std::ranges::all_of(id, [](const unsigned char c) { return std::isxdigit(c); });
+    }
+
+    // The entity ID in brackets at the end of a name such as "Room 1 (00a1b2c3d4e5f607)", as the scene names the
+    // entities that others refer to.
+    std::string idInName(const std::string& name) {
+        const size_t close = name.rfind(')');
+        const size_t open = name.rfind('(');
+        if (close == std::string::npos || open == std::string::npos || open > close) {
+            return {};
+        }
+        std::string id = lower(name.substr(open + 1, close - open - 1));
+        return isEntityId(id) ? id : std::string();
+    }
+
+    std::string number(const float value) {
+        if (!std::isfinite(value)) {
+            return "0";
+        }
+        // To a hundredth of a millimetre or a hundred-thousandth of a degree, which leaves out the rounding noise of
+        // the transforms.
+        const double rounded = std::round(static_cast<double>(value) * 1e5) / 1e5;
+        std::ostringstream out;
+        out << std::setprecision(12) << (rounded == 0.0 ? 0.0 : rounded);
+        return out.str();
+    }
+
+    std::string vector3(const float x, const float y, const float z) {
+        return R"({"x":)" + number(x) + R"(,"y":)" + number(y) + R"(,"z":)" + number(z) + "}";
+    }
+
+    std::string vector3(const Json::Vec3& vector) {
+        return vector3(vector.x, vector.y, vector.z);
+    }
+
+    std::string vector3(const glm::vec3& vector) {
+        return vector3(vector.x, vector.y, vector.z);
+    }
+
+    std::string quoted(const std::string& value) {
+        std::ostringstream out;
+        out << '"' << Json::escaped(value) << '"';
+        return out.str();
+    }
+
+    struct Property {
+        std::string name;
+        std::string type;
+        std::string value;
+        bool postInit = false;
+    };
+
+    struct BrickEntity {
+        std::string id;
+        std::string parent;
+        std::string name;
+        std::string factory;
+        std::string blueprint;
+        std::vector<Property> properties;
+        // Further members of the entity, such as "subsets", written as they are.
+        std::string extra;
+    };
+
+    struct Placement {
+        glm::mat3 rotation{1.0f};
+        glm::vec3 position{0.0f};
+    };
+
+    Property transformProperty(const Placement& placement) {
+        const std::array<float, 3> rotation = GlacierBrick::qnRotation(placement.rotation);
+        return {"m_mTransform", "SMatrix43",
+            R"({"rotation":)" + vector3(rotation[0], rotation[1], rotation[2]) + R"(,"position":)" +
+                vector3(placement.position) + "}"};
+    }
+
+    Property referenceProperty(const std::string& name, const std::string& id, const bool postInit = false) {
+        return {name, "SEntityTemplateReference", quoted(id), postInit};
+    }
+
+    Property referencesProperty(const std::string& name, const std::vector<std::string>& ids) {
+        std::string value = "[";
+        for (size_t index = 0; index < ids.size(); ++index) {
+            value += (index == 0 ? "" : ",") + quoted(ids[index]);
+        }
+        return {name, "TArray<SEntityTemplateReference>", value + "]", true};
+    }
+
+    Property resourceProperty(const std::string& name, const std::string& resource) {
+        return {name, "ZRuntimeResourceID", R"({"resource":)" + quoted(resource) + R"(,"flag":"5F"})"};
+    }
+
+    Property floatProperty(const std::string& name, const float value) {
+        return {name, "float32", number(value)};
+    }
+
+    Property boolProperty(const std::string& name, const bool value) {
+        return {name, "bool", value ? "true" : "false"};
+    }
+
+    Property vectorProperty(const std::string& name, const glm::vec3& value) {
+        return {name, "SVector3", vector3(value)};
+    }
+
+    Property vectorProperty(const std::string& name, const Json::Vec3& value) {
+        return {name, "SVector3", vector3(value)};
+    }
+
+    Placement placementOf(const Json::Vec3& position, const Json::Rotation& rotation) {
+        return {GlacierBrick::rotationMatrix(rotation), {position.x, position.y, position.z}};
+    }
+
+    Placement placementOf(const Json::Transform& transform) {
+        return {glm::mat3(glm::vec3(transform.x.x, transform.x.y, transform.x.z),
+                    glm::vec3(transform.y.x, transform.y.y, transform.y.z),
+                    glm::vec3(transform.z.x, transform.z.y, transform.z.z)),
+            {transform.t.x, transform.t.y, transform.t.z}};
+    }
+
+    // @p child in the space of @p parent, whose rotation has no scale.
+    Placement relativeTo(const Placement& parent, const Placement& child) {
+        const glm::mat3 inverse = glm::transpose(parent.rotation);
+        return {inverse * child.rotation, inverse * (child.position - parent.position)};
+    }
+
+    // Hands out the brick's entity IDs: an entity keeps its ID from the scene when no other has taken it, as the
+    // scene's IDs repeat across its bricks, and gets one made from what it is otherwise.
+    class Ids {
+    public:
+        Ids() {
+            used.insert(ROOT_ID);
+            for (const Folder& folder : FOLDERS) {
+                used.insert(folder.id);
+            }
+        }
+
+        std::string take(const std::string& preferred, const std::string& salt) {
+            if (std::string id = lower(preferred); isEntityId(id) && used.insert(id).second) {
+                return id;
+            }
+            for (int attempt = 0;; ++attempt) {
+                const std::vector<uint8_t> digest =
+                    QuickDigest5::digestString("navkit-brick:" + salt + ":" + std::to_string(attempt));
+                std::ostringstream id;
+                id << "fe" << std::hex << std::setfill('0');
+                for (size_t index = 0; index < 7; ++index) {
+                    id << std::setw(2) << static_cast<int>(digest[index]);
+                }
+                if (used.insert(id.str()).second) {
+                    return id.str();
+                }
+            }
+        }
+
+    private:
+        std::set<std::string> used;
+    };
+
+    void writeEntity(std::ostream& out, const BrickEntity& entity) {
+        out << quoted(entity.id) << R"(:{"parent":)" << (entity.parent.empty() ? "null" : quoted(entity.parent))
+            << R"(,"name":)" << quoted(entity.name) << R"(,"factory":)" << quoted(entity.factory) << R"(,"blueprint":)"
+            << quoted(entity.blueprint);
+        if (!entity.properties.empty()) {
+            out << R"(,"properties":{)";
+            for (size_t index = 0; index < entity.properties.size(); ++index) {
+                const Property& property = entity.properties[index];
+                out << (index == 0 ? "" : ",") << quoted(property.name) << R"(:{"type":)" << quoted(property.type)
+                    << R"(,"value":)" << property.value;
+                if (property.postInit) {
+                    out << R"(,"postInit":true)";
+                }
+                out << "}";
+            }
+            out << "}";
+        }
+        out << entity.extra << "}";
+    }
+
+    std::string displayName(const std::string& name, const std::string& fallback) {
+        return name.empty() ? fallback : name;
+    }
+
+    bool isIncludeBox(const Json::PfBox& box) {
+        return !box.id.empty() && box.id != Json::PfBoxes::NO_INCLUDE_BOX_FOUND;
+    }
+} // namespace
+
+namespace GlacierBrick {
+    glm::mat3 rotationMatrix(const Json::Rotation& rotation) {
+        glm::quat quaternion(rotation.w, rotation.x, rotation.y, rotation.z);
+        if (glm::length(quaternion) < 1e-6f) {
+            return glm::mat3(1.0f);
+        }
+        return glm::mat3_cast(glm::normalize(quaternion));
+    }
+
+    std::array<float, 3> qnRotation(const glm::mat3& rotation) {
+        constexpr double toDegrees = 180.0 / std::numbers::pi;
+        const glm::dvec3 xAxis = rotation[0];
+        const glm::dvec3 yAxis = rotation[1];
+        const glm::dvec3 zAxis = rotation[2];
+        const bool gimbalLock = std::abs(xAxis.z) >= 0.9999999;
+        const double x = gimbalLock ? std::atan2(zAxis.y, yAxis.y) : std::atan2(-yAxis.z, zAxis.z);
+        const double y = std::asin(std::clamp(xAxis.z, -1.0, 1.0));
+        const double z = gimbalLock ? 0.0 : std::atan2(-xAxis.y, xAxis.x);
+        // To a ten-thousandth of a degree, which leaves out the rounding noise of single precision rotations.
+        const auto clean = [](const double radians) {
+            const double degrees = std::round(radians * toDegrees * 1e4) / 1e4;
+            return static_cast<float>(degrees == 0.0 ? 0.0 : degrees);
+        };
+        return {clean(x), clean(y), clean(z)};
+    }
+
+    std::string fileName(const std::string& name) {
+        std::string file;
+        for (const unsigned char c : name) {
+            if (std::isalnum(c)) {
+                file += static_cast<char>(std::tolower(c));
+            } else if ((c == '_' || c == '-' || c == ' ' || c == '.') && !file.empty() && file.back() != '_') {
+                file += '_';
+            }
+        }
+        while (!file.empty() && file.back() == '_') {
+            file.pop_back();
+        }
+        return file.empty() ? "navkit" : file;
+    }
+
+    std::string resourcePath(const std::string& brickName, const std::string& file, const std::string& extension) {
+        return "[assembly:/_pro/scenes/navkit/" + fileName(brickName) + "/" + fileName(file) + "." + extension +
+            "].pc_" + extension;
+    }
+
+    std::string templatePath(const std::string& brickName) {
+        return "[assembly:/_pro/scenes/navkit/" + fileName(brickName) + "/" + fileName(brickName) +
+            ".brick].pc_entitytype";
+    }
+
+    std::string blueprintPath(const std::string& brickName) {
+        return "[assembly:/_pro/scenes/navkit/" + fileName(brickName) + "/" + fileName(brickName) +
+            ".brick].pc_entityblueprint";
+    }
+
+    std::string sceneLoadPath(const std::string& brickName) {
+        return "assembly:/_pro/scenes/navkit/" + fileName(brickName) + "/scene_" + fileName(brickName) + ".entity";
+    }
+
+    std::string scenePath(const std::string& brickName) {
+        return "[" + sceneLoadPath(brickName) + "].pc_entitytemplate";
+    }
+
+    std::string sceneBlueprintPath(const std::string& brickName) {
+        return "[" + sceneLoadPath(brickName) + "].pc_entityblueprint";
+    }
+
+    std::string pathHash(const std::string& ioiPath, const std::string& game) {
+        if (game != GAME_KNT) {
+            return ScatterData::pathHash(ioiPath);
+        }
+        std::string path = lower(ioiPath);
+        if (const size_t extension = path.rfind("].pc_"); extension != std::string::npos) {
+            path.erase(extension + 2, 3);
+        }
+        return "01" + ScatterData::pathHash(path).substr(2);
+    }
+
+    std::string metaJson(
+        const std::string& ioiPath, const std::string& resourceType, const size_t size, const std::string& game) {
+        std::ostringstream json;
+        json << R"({"hash_value":")" << pathHash(ioiPath, game) << R"(","hash_path":")" << ioiPath
+             << R"(","hash_offset":0,"hash_size":)" << 0x80000000u + static_cast<uint32_t>(size)
+             << R"(,"hash_resource_type":")" << resourceType
+             << R"(","hash_reference_table_size":0,"hash_reference_table_dummy":0,"hash_size_final":)" << size
+             << R"(,"hash_size_in_memory":)" << size << R"(,"hash_size_in_video_memory":0,"hash_reference_data":[]})";
+        return json.str();
+    }
+
+    std::string metadataJson(const std::string& ioiPath, const std::string& resourceType) {
+        return R"({"id":")" + ioiPath + R"(","type":")" + resourceType + R"(","references":[]})";
+    }
+
+    Result build(const Scene& scene, const Resources& resources, const std::string& name) {
+        Result result;
+        Ids ids;
+        std::vector<BrickEntity> entities;
+        entities.reserve(std::size(FOLDERS) + scene.meshes.size() + 64);
+        entities.push_back({ROOT_ID, "", "Scene", moduleFactory("zspatialentity", scene.game),
+            moduleBlueprint("zspatialentity", scene.game)});
+        for (const Folder& folder : FOLDERS) {
+            entities.push_back({folder.id, folder.parent, folder.name, moduleFactory("zentity", scene.game),
+                moduleBlueprint("zentity", scene.game)});
+        }
+        const auto folder = [&](const std::string& parent, const std::string& folderName) {
+            const std::string id = ids.take({}, parent + "/" + folderName);
+            entities.push_back(
+                {id, parent, folderName, moduleFactory("zentity", scene.game), moduleBlueprint("zentity", scene.game)});
+            return id;
+        };
+
+        // Rooms, each with a folder for its geometry. The geometry is a spatial child of its room, which is how the
+        // game puts it in the room.
+        struct BrickRoom {
+            std::string id;
+            std::string geometryFolder;
+            Placement placement;
+        };
+        std::map<std::string, BrickRoom> rooms; // by the scene's ID of the room
+        for (size_t index = 0; index < scene.rooms.size(); ++index) {
+            const Json::Room& room = scene.rooms[index];
+            BrickEntity entity{ids.take(room.id, "room:" + std::to_string(index)), ENVIRONMENT_FOLDER,
+                displayName(room.name, "Room " + std::to_string(index + 1)), moduleFactory("zroomentity", scene.game),
+                moduleBlueprint("zroomentity", scene.game)};
+            const Placement placement = placementOf(room.position, room.rotation);
+            entity.properties = {vectorProperty("m_vRoomMin", room.roomExtentMin.data),
+                vectorProperty("m_vRoomMax", room.roomExtentMax.data), transformProperty(placement),
+                boolProperty("m_bIsPrivate", false),
+                boolProperty("m_bOutside", lower(room.name).find("outside") != std::string::npos),
+                referenceProperty("m_eidParent", ROOT_ID, true)};
+            entity.extra = R"(,"subsets":{"Rooms":[")" + std::string(ROOT_ID) + R"("]})";
+            const std::string roomId = entity.id;
+            entities.push_back(std::move(entity));
+            rooms[lower(room.id)] = {roomId, folder(roomId, "Geometry"), placement};
+        }
+
+        // The extent of the scene, for the outside room and the physics world: where its meshes, rooms and
+        // pathfinding are, and 100 m around them.
+        const bool isKnt = scene.game == GAME_KNT;
+        glm::vec3 low(std::numeric_limits<float>::max());
+        glm::vec3 high(std::numeric_limits<float>::lowest());
+        const auto extend = [&low, &high](const glm::vec3& point) {
+            if (std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z)) {
+                low = glm::min(low, point);
+                high = glm::max(high, point);
+            }
+        };
+        for (const Json::Mesh& mesh : scene.meshes) {
+            extend({mesh.entity.position.x, mesh.entity.position.y, mesh.entity.position.z});
+        }
+        for (const Json::Room& room : scene.rooms) {
+            extend({room.position.x, room.position.y, room.position.z});
+        }
+        for (const Json::PfSeedPoint& seedPoint : scene.pfSeedPoints) {
+            extend({seedPoint.pos.x, seedPoint.pos.y, seedPoint.pos.z});
+        }
+        if (low.x > high.x) {
+            low = high = glm::vec3(0.0f);
+        }
+        low -= glm::vec3(100.0f);
+        high += glm::vec3(100.0f);
+
+        // The room of the meshes in none of the scene's rooms. A HITMAN 3 scene draws geometry by room, so a brick
+        // without an outside room of its own gets one that holds the whole scene, as the Custom Scenes maps have.
+        std::optional<BrickRoom> outsideRoom;
+        for (size_t index = 0; index < scene.rooms.size() && !outsideRoom; ++index) {
+            if (lower(scene.rooms[index].name).find("outside") != std::string::npos) {
+                outsideRoom = rooms[lower(scene.rooms[index].id)];
+            }
+        }
+        if (!outsideRoom && !isKnt) {
+            BrickEntity entity{ids.take({}, "outsideroom"), OUTSIDE_FOLDER, "Outside",
+                moduleFactory("zroomentity", scene.game), moduleBlueprint("zroomentity", scene.game)};
+            entity.properties = {vectorProperty("m_vRoomMin", low), vectorProperty("m_vRoomMax", high),
+                transformProperty({}), boolProperty("m_bIsPrivate", false), boolProperty("m_bOutside", true),
+                boolProperty("m_bCSMRoom", true), referenceProperty("m_eidParent", ROOT_ID, true)};
+            entity.extra = R"(,"subsets":{"Rooms":[")" + std::string(ROOT_ID) + R"("]})";
+            outsideRoom = BrickRoom{entity.id, OUTSIDE_FOLDER, {}};
+            entities.push_back(std::move(entity));
+        }
+
+        // Meshes, as the entities of the templates that the scene's are made from.
+        size_t meshesWithoutTemplate = 0;
+        std::set<std::string> meshesSeen;
+        for (size_t index = 0; index < scene.meshes.size(); ++index) {
+            const Json::Mesh& mesh = scene.meshes[index];
+            if (mesh.factory.empty() || mesh.blueprint.empty()) {
+                ++meshesWithoutTemplate;
+                continue;
+            }
+            const Placement world = placementOf(mesh.entity.position, mesh.entity.rotation);
+            // The same entity can be sent twice: as a mesh and as a backdrop.
+            const std::string key = lower(mesh.entity.id) + "|" + mesh.factory + "|" + vector3(world.position);
+            if (!meshesSeen.insert(key).second) {
+                continue;
+            }
+            const auto found = rooms.find(idInName(mesh.roomName));
+            const BrickRoom* room = found != rooms.end() ? &found->second : outsideRoom ? &*outsideRoom : nullptr;
+            const bool inRoom = room != nullptr;
+            BrickEntity entity{ids.take(mesh.entity.id, "mesh:" + std::to_string(index)),
+                found != rooms.end() ? room->geometryFolder : OUTSIDE_FOLDER,
+                displayName(mesh.entity.name, "Mesh " + std::to_string(index + 1)), mesh.factory, mesh.blueprint};
+            entity.properties.push_back(transformProperty(inRoom ? relativeTo(room->placement, world) : world));
+            const Json::Vec3& scale = mesh.entity.scale.data;
+            if (!mesh.entity.scale.type.empty() &&
+                (std::abs(scale.x - 1.0f) > 1e-5f || std::abs(scale.y - 1.0f) > 1e-5f ||
+                    std::abs(scale.z - 1.0f) > 1e-5f)) {
+                entity.properties.push_back(vectorProperty("m_PrimitiveScale", scale));
+            }
+            entity.properties.push_back(referenceProperty("m_eidParent", inRoom ? room->id : ROOT_ID));
+            entities.push_back(std::move(entity));
+            ++result.meshCount;
+        }
+        if (meshesWithoutTemplate > 0) {
+            result.warnings.push_back(std::to_string(meshesWithoutTemplate) + " of the scene's " +
+                std::to_string(scene.meshes.size()) +
+                " meshes have no template, so they are not in the brick. NavKitSDKMod v1.4.0 or later sends the "
+                "templates of the meshes it can find them for; in 007 First Light, it can't find them for some, such "
+                "as the meshes of parked vehicles.");
+        }
+
+        // Gates. The scene doesn't record the rooms on either side of a gate, so those are left for the brick's
+        // author to set.
+        for (size_t index = 0; index < scene.gates.size(); ++index) {
+            const Json::Gate& gate = scene.gates[index];
+            BrickEntity entity{ids.take(gate.id, "gate:" + std::to_string(index)), GATES_FOLDER,
+                displayName(gate.name, "Gate " + std::to_string(index + 1)), moduleFactory("zgateentity", scene.game),
+                moduleBlueprint("zgateentity", scene.game)};
+            entity.properties = {transformProperty(placementOf(gate.position, gate.rotation)),
+                vectorProperty(
+                    "m_vPortalSize", glm::vec3(gate.bboxHalfSize.x, gate.bboxHalfSize.y, gate.bboxHalfSize.z) * 2.0f),
+                referenceProperty("m_eidParent", ROOT_ID, true)};
+            entities.push_back(std::move(entity));
+        }
+        if (!scene.gates.empty()) {
+            result.warnings.push_back("The gates have no rooms on either side, as the scene doesn't record them: set "
+                                      "m_RoomLeft and m_RoomRight of each gate in the brick.");
+        }
+
+        // Volumes. An AI area's volumes go under it.
+        std::map<std::string, std::string> volumeIds; // by the scene's ID
+        std::map<std::string, std::string> volumeParents; // the AI area of a volume, by its scene ID
+        std::map<std::string, std::string> areaIds; // AI areas and their worlds, by the scene's ID
+        for (size_t index = 0; index < scene.aiAreaWorlds.size(); ++index) {
+            const Json::AiAreaWorld& world = scene.aiAreaWorlds[index];
+            const std::string id = ids.take(world.id, "aiareaworld:" + std::to_string(index));
+            areaIds[lower(world.id)] = id;
+            entities.push_back({id, AI_AREAS_FOLDER, displayName(world.name, "AI Area World"),
+                moduleFactory("zaiareaworldentity", scene.game), moduleBlueprint("zaiareaworldentity", scene.game)});
+        }
+        std::vector<std::string> aiAreaIds;
+        for (size_t index = 0; index < scene.aiAreas.size(); ++index) {
+            const Json::AiArea& area = scene.aiAreas[index];
+            const std::string id = ids.take(area.id, "aiarea:" + std::to_string(index));
+            areaIds[lower(area.id)] = id;
+            aiAreaIds.push_back(id);
+            for (const std::string& volumeName : area.areaVolumeNames) {
+                if (const std::string volumeId = idInName(volumeName); !volumeId.empty()) {
+                    volumeParents.emplace(volumeId, id);
+                }
+            }
+        }
+        const auto volumeParent = [&](const std::string& sceneId) {
+            const auto parent = volumeParents.find(lower(sceneId));
+            return parent != volumeParents.end() ? parent->second : std::string(LEVEL_VOLUMES_FOLDER);
+        };
+        for (size_t index = 0; index < scene.volumeBoxes.size(); ++index) {
+            const Json::Entity& box = scene.volumeBoxes[index];
+            const std::string id = ids.take(box.id, "volumebox:" + std::to_string(index));
+            volumeIds[lower(box.id)] = id;
+            BrickEntity entity{id, volumeParent(box.id), displayName(box.name, "Volume Box"),
+                moduleFactory("zboxvolumeentity", scene.game), moduleBlueprint("zboxvolumeentity", scene.game)};
+            entity.properties = {transformProperty(placementOf(box.position, box.rotation)),
+                vectorProperty("m_vGlobalSize", box.scale.data), referenceProperty("m_eidParent", ROOT_ID, true)};
+            entities.push_back(std::move(entity));
+        }
+        for (size_t index = 0; index < scene.volumeSpheres.size(); ++index) {
+            const Json::VolumeSphere& sphere = scene.volumeSpheres[index];
+            const std::string id = ids.take(sphere.id, "volumesphere:" + std::to_string(index));
+            volumeIds[lower(sphere.id)] = id;
+            BrickEntity entity{id, volumeParent(sphere.id), displayName(sphere.name, "Volume Sphere"),
+                moduleFactory("zspherevolumeentity", scene.game), moduleBlueprint("zspherevolumeentity", scene.game)};
+            entity.properties = {transformProperty(placementOf(sphere.position, sphere.rotation)),
+                floatProperty("m_fRadius", sphere.radius.data), referenceProperty("m_eidParent", ROOT_ID, true)};
+            entities.push_back(std::move(entity));
+        }
+
+        // AI areas, under the area or world they are part of.
+        for (size_t index = 0; index < scene.aiAreas.size(); ++index) {
+            const Json::AiArea& area = scene.aiAreas[index];
+            const auto parent = areaIds.find(lower(area.parent.data.id));
+            const bool hasParent = area.parent.hasData && parent != areaIds.end() && parent->second != aiAreaIds[index];
+            BrickEntity entity{aiAreaIds[index], hasParent ? parent->second : std::string(AI_AREAS_FOLDER),
+                displayName(area.name, "AI Area"), moduleFactory("zaiareaentity", scene.game),
+                moduleBlueprint("zaiareaentity", scene.game)};
+            std::vector<std::string> volumes;
+            for (const std::string& volumeName : area.areaVolumeNames) {
+                if (const auto volume = volumeIds.find(idInName(volumeName)); volume != volumeIds.end()) {
+                    volumes.push_back(volume->second);
+                }
+            }
+            if (!volumes.empty()) {
+                Property property = referencesProperty("m_aAreaVolumes", volumes);
+                property.postInit = false;
+                entity.properties.push_back(std::move(property));
+            }
+            if (hasParent) {
+                entity.properties.push_back(referenceProperty("m_rParentArea", parent->second, true));
+            }
+            entities.push_back(std::move(entity));
+        }
+
+        // Pathfinding: the boxes and seed points that the navmesh was built with, and the navmesh.
+        std::vector<Json::PfBox> pfBoxes;
+        if (scene.includeBox && isIncludeBox(*scene.includeBox)) {
+            pfBoxes.push_back(*scene.includeBox);
+        }
+        pfBoxes.insert(pfBoxes.end(), scene.exclusionBoxes.begin(), scene.exclusionBoxes.end());
+        for (size_t index = 0; index < pfBoxes.size(); ++index) {
+            const Json::PfBox& box = pfBoxes[index];
+            BrickEntity entity{ids.take(box.id, "pfbox:" + std::to_string(index)), PATHFINDING_FOLDER,
+                displayName(box.name, "PF Box"), moduleFactory("zpfboxentity", scene.game),
+                moduleBlueprint("zpfboxentity", scene.game)};
+            entity.properties = {transformProperty(placementOf(box.pos, box.rotation)),
+                {"m_eType", "EPathFinderBoxType", quoted(box.type.data)}, vectorProperty("m_vGlobalSize", box.scale),
+                referenceProperty("m_eidParent", ROOT_ID)};
+            entities.push_back(std::move(entity));
+        }
+        for (size_t index = 0; index < scene.pfSeedPoints.size(); ++index) {
+            const Json::PfSeedPoint& seedPoint = scene.pfSeedPoints[index];
+            BrickEntity entity{ids.take(seedPoint.id, "pfseedpoint:" + std::to_string(index)), PATHFINDING_FOLDER,
+                displayName(seedPoint.name, "PF Seed Point"), moduleFactory("zpfseedpoint", scene.game),
+                moduleBlueprint("zpfseedpoint", scene.game)};
+            entity.properties = {transformProperty(placementOf(seedPoint.pos, seedPoint.rotation)),
+                referenceProperty("m_eidParent", ROOT_ID, true)};
+            entities.push_back(std::move(entity));
+        }
+        if (!resources.navp.empty()) {
+            BrickEntity entity{ids.take({}, "pathfinderconfiguration"), PATHFINDING_FOLDER, "PathfinderConfiguration",
+                moduleFactory("zpathfinderconfiguration", scene.game),
+                moduleBlueprint("zpathfinderconfiguration", scene.game)};
+            entity.properties = {resourceProperty("m_NavpowerResourceID", resources.navp)};
+            entities.push_back(std::move(entity));
+        }
+        if (!resources.airg.empty() && isKnt) {
+            result.warnings.push_back("007 First Light has no AI reasoning grids, so the AIRG is not in the brick.");
+        } else if (!resources.airg.empty()) {
+            BrickEntity entity{ids.take({}, "reasoninggrid"), REASONING_GRID_FOLDER, "AI Reasoning Grid",
+                moduleFactory("zreasoninggridconfigentity", scene.game),
+                moduleBlueprint("zreasoninggridconfigentity", scene.game)};
+            entity.properties = {resourceProperty("m_pGrid", resources.airg)};
+            entities.push_back(std::move(entity));
+        }
+
+        // Crowds, with their crowd maps. Their actors and flows are for the brick's author to add.
+        if (isKnt && !scene.crowds.empty()) {
+            result.warnings.push_back(
+                "NavKit doesn't know 007 First Light's crowd template, so the crowds are not in the brick.");
+        }
+        for (size_t index = 0; index < (isKnt ? 0 : scene.crowds.size()); ++index) {
+            const Json::Crowd& crowd = scene.crowds[index];
+            BrickEntity entity{ids.take(crowd.id, "crowd:" + std::to_string(index)), NPCS_FOLDER,
+                displayName(crowd.name, "Crowd"), std::string(CROWD_TEMPLATE) + ".pc_entitytype",
+                std::string(CROWD_TEMPLATE) + ".pc_entityblueprint"};
+            entity.properties = {transformProperty(placementOf(crowd.transform)),
+                vectorProperty("m_vGlobalSize", crowd.globalSize), floatProperty("m_nGridCellSize", crowd.cellSize)};
+            if (index < resources.crowdMaps.size() && !resources.crowdMaps[index].empty()) {
+                entity.properties.push_back(resourceProperty("m_pCrowdMapResource", resources.crowdMaps[index]));
+            }
+            entity.properties.push_back(referenceProperty("m_eidParent", ROOT_ID));
+            entities.push_back(std::move(entity));
+        }
+        if (!scene.crowds.empty() && !isKnt) {
+            result.warnings.push_back(
+                "The crowds have no actors: add actor templates to m_aActorTemplates of each crowd in the brick.");
+        }
+
+        // Voxel spaces, with their VOXLs.
+        if (isKnt && !scene.voxelSpaces.empty()) {
+            result.warnings.push_back("007 First Light has no voxel spaces, so they are not in the brick.");
+        }
+        for (size_t index = 0; index < (isKnt ? 0 : scene.voxelSpaces.size()); ++index) {
+            const Json::VoxelSpace& voxelSpace = scene.voxelSpaces[index];
+            BrickEntity entity{ids.take(voxelSpace.id, "voxelspace:" + std::to_string(index)), AI_FOLDER,
+                displayName(voxelSpace.name, "Voxel Space"), VOXEL_SPACE_FACTORY, VOXEL_SPACE_BLUEPRINT};
+            entity.properties = {transformProperty(placementOf(voxelSpace.transform)),
+                vectorProperty("m_vGlobalSize", voxelSpace.globalSize)};
+            if (index < resources.voxelData.size() && !resources.voxelData[index].empty()) {
+                entity.properties.push_back(resourceProperty("m_pVoxelDataResource", resources.voxelData[index]));
+            }
+            entity.properties.push_back(referenceProperty("m_eidParent", ROOT_ID));
+            entities.push_back(std::move(entity));
+        }
+
+        // Scatters, each with its materials and their meshes.
+        const std::string scattersFolder =
+            scene.scatters.empty() ? std::string() : folder(ENVIRONMENT_FOLDER, "Scatters");
+        for (size_t index = 0; index < scene.scatters.size(); ++index) {
+            const Json::Scatter& scatter = scene.scatters[index];
+            const std::string salt = "scatter:" + std::to_string(index);
+            const std::string containerId = ids.take(scatter.id, salt);
+            const std::string scatterName = displayName(scatter.name, "Scatter");
+            std::vector<std::string> materialIds;
+            for (size_t materialIndex = 0; materialIndex < scatter.materials.size(); ++materialIndex) {
+                const Json::ScatterMaterial& material = scatter.materials[materialIndex];
+                const std::string materialSalt = salt + ":material:" + std::to_string(materialIndex);
+                const std::string materialId = ids.take({}, materialSalt);
+                materialIds.push_back(materialId);
+                std::vector<std::string> primitiveIds;
+                for (size_t primitiveIndex = 0; primitiveIndex < material.primitives.size(); ++primitiveIndex) {
+                    const Json::ScatterPrimitive& primitive = material.primitives[primitiveIndex];
+                    const std::string primitiveId =
+                        ids.take({}, materialSalt + ":primitive:" + std::to_string(primitiveIndex));
+                    primitiveIds.push_back(primitiveId);
+                    BrickEntity entity{primitiveId, containerId,
+                        scatterName + " Primitive " + std::to_string(primitiveIndex + 1),
+                        moduleFactory("zscattermaterialprimitiveentity", scene.game),
+                        moduleBlueprint("zscattermaterialprimitiveentity", scene.game)};
+                    entity.properties = {resourceProperty("Primitive", primitive.prim),
+                        floatProperty("m_fMinSize", primitive.minSize), floatProperty("m_fMaxSize", primitive.maxSize),
+                        floatProperty("m_fWeight", primitive.weight),
+                        vectorProperty("m_vBaseRotation", primitive.baseRotation),
+                        vectorProperty("m_vRandomRotation", primitive.randomRotation)};
+                    entities.push_back(std::move(entity));
+                }
+                BrickEntity entity{materialId, containerId,
+                    scatterName + " Material " + std::to_string(materialIndex + 1),
+                    moduleFactory("zscattermaterialentity", scene.game),
+                    moduleBlueprint("zscattermaterialentity", scene.game)};
+                entity.properties = {boolProperty("m_bCastShadows", true), boolProperty("m_bBend", material.bend),
+                    floatProperty("m_fBendContraint", material.bendConstraint),
+                    floatProperty("m_fDensity", material.density),
+                    floatProperty("m_fCutoffDistance", material.cutoffDistance),
+                    floatProperty("m_fScaleBeginDistance", material.scaleBeginDistance),
+                    floatProperty("m_fSurfaceAdherence", material.surfaceAdherence),
+                    referencesProperty("m_MaterialPrimitives", primitiveIds)};
+                entities.push_back(std::move(entity));
+            }
+            BrickEntity entity{containerId, scattersFolder, scatterName,
+                moduleFactory("zscattercontainerentity", scene.game),
+                moduleBlueprint("zscattercontainerentity", scene.game)};
+            entity.properties = {transformProperty(placementOf(scatter.transform)),
+                vectorProperty("m_vSize", scatter.halfSize), {"m_nRandomSeed", "uint32", std::to_string(scatter.seed)}};
+            if (index < resources.scatterData.size() && !resources.scatterData[index].empty()) {
+                entity.properties.push_back(resourceProperty("m_ScatterData", resources.scatterData[index]));
+            }
+            entity.properties.push_back(referencesProperty("Materials", materialIds));
+            entity.properties.push_back(referenceProperty("m_eidParent", ROOT_ID, true));
+            entities.push_back(std::move(entity));
+        }
+
+        // What a HITMAN 3 scene needs to be played, as the Custom Scenes maps have it: 47 and where he starts, the
+        // physics world, and light, sky and postfilters to see by. First Light's are not known to NavKit.
+        std::vector<std::string> externalScenes;
+        if (isKnt) {
+            result.warnings.push_back("NavKit doesn't know 007 First Light's hero, physics or lighting templates, so "
+                                      "the brick has none and can't be played as a scene on its own.");
+        } else {
+            externalScenes.assign(std::begin(HM3_ESSENTIAL_BRICKS), std::end(HM3_ESSENTIAL_BRICKS));
+            Placement start;
+            if (scene.heroStart) {
+                start = placementOf(scene.heroStart->pos, scene.heroStart->rotation);
+            } else if (!scene.pfSeedPoints.empty()) {
+                start = placementOf(scene.pfSeedPoints.front().pos, scene.pfSeedPoints.front().rotation);
+            } else if (!pfBoxes.empty() && isIncludeBox(pfBoxes.front())) {
+                start.position = {pfBoxes.front().pos.x, pfBoxes.front().pos.y, pfBoxes.front().pos.z};
+                result.warnings.push_back("The scene has no PF seed point, so 47 starts in the middle of its include "
+                                          "box: move the hero spawn in the brick to where he can stand.");
+            } else {
+                start.position = (low + high) * 0.5f;
+                result.warnings.push_back("The scene has no PF seed point, so 47 starts in the middle of the scene: "
+                                          "move the hero spawn in the brick to where he can stand.");
+            }
+            BrickEntity hero{ids.take({}, "agent47"), HERO_FOLDER, "Agent47_Default",
+                assemblyTemplate(AGENT47_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(AGENT47_TEMPLATE, "pc_entityblueprint")};
+            hero.properties = {transformProperty(start), referenceProperty("m_eidParent", ROOT_ID, true)};
+            entities.push_back(std::move(hero));
+            BrickEntity spawn{ids.take({}, "herospawn"), STARTING_LOCATIONS_FOLDER, "Default",
+                assemblyTemplate(HERO_SPAWN_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(HERO_SPAWN_TEMPLATE, "pc_entityblueprint")};
+            spawn.properties = {transformProperty(start), boolProperty("m_bDefaultHeroSpawn", true)};
+            entities.push_back(std::move(spawn));
+
+            const std::string worldBoundsId = ids.take({}, "worldbounds");
+            BrickEntity worldBounds{worldBoundsId, PHYSICS_FOLDER, "VolumeBox_WorldBounds",
+                moduleFactory("zboxvolumeentity", scene.game), moduleBlueprint("zboxvolumeentity", scene.game)};
+            Placement boundsPlacement;
+            boundsPlacement.position = (low + high) * 0.5f;
+            worldBounds.properties = {transformProperty(boundsPlacement), vectorProperty("m_vGlobalSize", high - low),
+                referenceProperty("m_eidParent", ROOT_ID, true)};
+            entities.push_back(std::move(worldBounds));
+            BrickEntity physicsWorld{ids.take({}, "physicsworld"), PHYSICS_FOLDER, "FX_Logic_PhysicsWorld",
+                assemblyTemplate(PHYSICS_WORLD_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(PHYSICS_WORLD_TEMPLATE, "pc_entityblueprint")};
+            physicsWorld.properties = {referenceProperty("m_WorldBounds", worldBoundsId)};
+            entities.push_back(std::move(physicsWorld));
+
+            // The light of the Custom Scenes blank slate: a clear sky, with the sun high in the south-west.
+            const std::string lightRoom = outsideRoom ? outsideRoom->id : std::string(ROOT_ID);
+            BrickEntity atmosphere{ids.take({}, "atmosphere"), LIGHTING_FOLDER, "RenderAtmosphericScattering",
+                moduleFactory("zrenderatmosphericscatteringentity", scene.game),
+                moduleBlueprint("zrenderatmosphericscatteringentity", scene.game)};
+            atmosphere.properties = {floatProperty("m_fHeightAboveSeaLevel", 200.0f),
+                floatProperty("m_fSunIntensityScale", 100000.0f), floatProperty("m_fSunRadiusScale", 1.0f),
+                floatProperty("m_fRayleighHeightScale", 3000.0f), {"m_RayleighColor", "SColorRGB", quoted("#4a95ff")},
+                floatProperty("m_fInscatterIntensity", 1.0f), floatProperty("m_fMieAnisotropy", 0.69f),
+                floatProperty("m_fMieHeightScale", 500.0f), referenceProperty("m_eidParent", lightRoom)};
+            entities.push_back(std::move(atmosphere));
+            BrickEntity globalLight{ids.take({}, "globallight"), LIGHTING_FOLDER, "GlobalLight",
+                moduleFactory("zgloballightentity", scene.game), moduleBlueprint("zgloballightentity", scene.game)};
+            globalLight.properties = {transformProperty({}), floatProperty("m_fGlobalLightFrontIntensity", 200.0f),
+                floatProperty("m_fGlobalLightBackIntensity", 100.0f),
+                {"m_GlobalLightFrontColor", "SColorRGB", quoted("#99dbff")},
+                {"m_GlobalLightBackColor", "SColorRGB", quoted("#e6f5fc")}, floatProperty("m_fGlobalLightPhong", 3.0f),
+                referenceProperty("m_eidParent", lightRoom)};
+            entities.push_back(std::move(globalLight));
+            BrickEntity sun{ids.take({}, "sun"), LIGHTING_FOLDER, "Light_Sun",
+                moduleFactory("zlightentity", scene.game), moduleBlueprint("zlightentity", scene.game)};
+            const Property sunTransform{"m_mTransform", "SMatrix43",
+                R"({"rotation":{"x":55.27362,"y":6.20367,"z":-128.45647},"position":)" +
+                    vector3((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f, high.z) + "}"};
+            sun.properties = {sunTransform, {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
+                vectorProperty("m_vBoxSize", glm::max(high - low, glm::vec3(1000.0f))),
+                boolProperty("m_bCastCSMShadows", true), boolProperty("m_bCastShadows", true),
+                floatProperty("m_fDiffusePower", 500.0f), boolProperty("m_bVisible", true),
+                {"m_diffuseColor", "SColorRGB", quoted("#ffffff")}, referenceProperty("m_eidParent", lightRoom)};
+            entities.push_back(std::move(sun));
+            BrickEntity sky{ids.take({}, "sky"), LIGHTING_FOLDER, "Sky_Clear_B",
+                assemblyTemplate(SKY_TEMPLATE, "pc_entitytype"), assemblyTemplate(SKY_TEMPLATE, "pc_entityblueprint")};
+            sky.properties = {
+                transformProperty({}), boolProperty("m_bVisible", true), referenceProperty("m_eidParent", lightRoom)};
+            entities.push_back(std::move(sky));
+            BrickEntity postfilter{ids.take({}, "postfilter"), POSTFILTERS_FOLDER,
+                "PostfilterParameters_Neutral_Default", moduleFactory("zrenderpostfilterparametersentity", scene.game),
+                moduleBlueprint("zrenderpostfilterparametersentity", scene.game)};
+            postfilter.properties = {boolProperty("m_bHDREnabled", true),
+                boolProperty("m_bColorCorrectionEnabled", true), boolProperty("m_bHDRGlareEnabled", true),
+                floatProperty("m_fHDRBrightPassThreshold", 1.0f), floatProperty("m_fHDRBloomScale", 0.2f),
+                boolProperty("m_bSSAOEnabled", true),
+                {"m_vHDRAdaptationLuminanceMinMax", "SVector2", R"({"x":100,"y":100})"},
+                {"m_vHDRAdaptationMiddleGrayMinMax", "SVector2", R"({"x":0.5,"y":0.5})"},
+                {"m_nParameterId", "int32", "0"}, resourceProperty("BillboardTexture", "002ECE146DEB1151"),
+                resourceProperty("ColorCorrectionTextureHDR", "00F3D677AE94EA21")};
+            entities.push_back(std::move(postfilter));
+            BrickEntity postfilterController{ids.take({}, "postfiltercontroller"), POSTFILTERS_FOLDER,
+                "FX_PF_PostfilterController", assemblyTemplate(POSTFILTER_CONTROLLER_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(POSTFILTER_CONTROLLER_TEMPLATE, "pc_entityblueprint")};
+            postfilterController.properties = {boolProperty("m_bColorCorrectionHDR", false)};
+            entities.push_back(std::move(postfilterController));
+        }
+
+        std::ostringstream json;
+        json << R"({"tempHash":")" << pathHash(templatePath(name), scene.game) << R"(","tbluHash":")"
+             << pathHash(blueprintPath(name), scene.game) << R"(","rootEntity":")" << ROOT_ID << R"(","entities":{)";
+        for (size_t index = 0; index < entities.size(); ++index) {
+            json << (index == 0 ? "" : ",");
+            writeEntity(json, entities[index]);
+        }
+        json << R"(},"propertyOverrides":[],"overrideDeletes":[],"pinConnectionOverrides":[],)"
+             << R"("pinConnectionOverrideDeletes":[],"externalScenes":[)";
+        for (size_t index = 0; index < externalScenes.size(); ++index) {
+            json << (index == 0 ? "" : ",") << quoted(externalScenes[index]);
+        }
+        json << R"(],"subType":"brick","quickEntityVersion":3.1,)"
+             << R"("extraFactoryDependencies":[],"extraBlueprintDependencies":[],"comments":[]})";
+        result.json = json.str();
+        result.entityCount = entities.size();
+
+        // The scene that loads the brick, as the Custom Scenes and navptestworld scenes load their scenarios.
+        if (!isKnt) {
+            std::ostringstream sceneJson;
+            sceneJson << R"({"tempHash":")" << pathHash(scenePath(name), scene.game) << R"(","tbluHash":")"
+                      << pathHash(sceneBlueprintPath(name), scene.game) << R"(","rootEntity":")" << ROOT_ID
+                      << R"(","entities":{)";
+            writeEntity(sceneJson,
+                {ROOT_ID, "", "Scene", moduleFactory("zspatialentity", scene.game),
+                    moduleBlueprint("zspatialentity", scene.game)});
+            sceneJson << R"(},"propertyOverrides":[],"overrideDeletes":[],"pinConnectionOverrides":[],)"
+                      << R"("pinConnectionOverrideDeletes":[],"externalScenes":[)" << quoted(templatePath(name))
+                      << R"(],"subType":"scene","quickEntityVersion":3.1,)"
+                      << R"("extraFactoryDependencies":[],"extraBlueprintDependencies":[],"comments":[]})";
+            result.sceneJson = sceneJson.str();
+        }
+        return result;
+    }
+} // namespace GlacierBrick

@@ -19,6 +19,7 @@
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
+#include "../../include/NavKit/module/BrickExport.h"
 #include "../../include/NavKit/module/SceneExtract.h"
 #include "../../include/NavKit/module/WxApplication.h"
 #include "../../include/NavKit/util/FileUtil.h"
@@ -36,6 +37,7 @@ wxMenuBar* Menu::createMenuBar() {
     file->Append(IDM_FILE_SAVE_PROJECT, "Save &Project");
     file->Append(IDM_FILE_SAVE_PROJECT_AS, "Save Project &As");
     file->Append(IDM_FILE_EXPORT_PROJECT, "&Export Project");
+    file->Append(IDM_FILE_EXPORT_BRICK, "Export Scene as Glacier &Brick");
     file->AppendSeparator();
     file->Append(IDM_FILE_NEW_SCENE, "New &Scene");
     file->Append(IDM_FILE_NEW_SCENE_MESH, "New Scene &Mesh");
@@ -275,6 +277,7 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_SAVE_PROJECT, !projectBusy);
     setMenuItemEnabled(IDM_FILE_SAVE_PROJECT_AS, !projectBusy);
     setMenuItemEnabled(IDM_FILE_EXPORT_PROJECT, !crmdBusy && !projectBusy);
+    setMenuItemEnabled(IDM_FILE_EXPORT_BRICK, BrickExport::getInstance().canExport() && !crmdBusy && !projectBusy);
     setMenuItemEnabled(IDM_FILE_NEW_CRMD, !crmdBusy);
     setMenuItemEnabled(IDM_FILE_OPEN_CRMD, !crmdBusy);
     setMenuItemEnabled(IDM_FILE_OPEN_CRMD_FROM_RPKG, Rpkg::canExtract() && !crmdBusy);
@@ -391,6 +394,10 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_FILE_EXPORT_PROJECT:
         Project::getInstance().handleExportProjectClicked();
         Logger::log(NK_DEBUG, "File -> Export Project clicked");
+        break;
+    case IDM_FILE_EXPORT_BRICK:
+        BrickExport::getInstance().handleExportBrickClicked();
+        Logger::log(NK_DEBUG, "File -> Export Scene as Glacier Brick clicked");
         break;
     case IDM_FILE_NEW_SCENE:
         Scene::getInstance().clear();

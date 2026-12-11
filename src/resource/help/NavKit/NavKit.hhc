@@ -9,6 +9,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Save Project"><param name="Local" value="file.htm#save-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Project As"><param name="Local" value="file.htm#save-project-as"></object>
 <li><object type="text/sitemap"><param name="Name" value="Export Project"><param name="Local" value="file.htm#export-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="Export Scene as Glacier Brick"><param name="Local" value="file.htm#export-scene-as-glacier-brick"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Scene"><param name="Local" value="file.htm#new-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Scene Mesh"><param name="Local" value="file.htm#new-scene-mesh"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Navmesh"><param name="Local" value="file.htm#new-navmesh"></object>

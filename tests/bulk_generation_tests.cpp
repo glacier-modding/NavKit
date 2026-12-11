@@ -273,6 +273,35 @@ namespace {
             "the project reads back");
     }
 
+    void testMissionBrickResources() {
+        GlacierBrick::Scene scene;
+        Json::Crowd crowdA;
+        crowdA.name = "Crowd A";
+        Json::Crowd crowdB;
+        crowdB.name = "Crowd B";
+        scene.crowds = {crowdA, crowdB};
+        Json::VoxelSpace official;
+        official.id = "aaaa";
+        official.voxelData = "00d1000000000001";
+        Json::VoxelSpace added;
+        added.id = "bbbb";
+        scene.voxelSpaces = {official, added};
+        Json::Scatter scatter;
+        scatter.scatterData = "00e1000000000001";
+        scene.scatters = {scatter, Json::Scatter{}};
+        const std::vector<SceneResource> resources = {
+            {"00A1", "NAVP", "chunk0", {}}, {"00A2", "NAVP", "chunk0", {}}, {"00B1", "AIRG", "chunk0", {}}};
+        const std::vector<GeneratedFile> files = {{"00C1", "CRMD", "content/chunk0/the-farewell/00C1.CRMD", "Crowd A"}};
+        const GlacierBrick::Resources brick =
+            missionBrickResources(scene, resources, files, {{"bbbb", "00D2000000000001"}});
+        checkEqual(brick.navp, "00A1", "the brick uses the scene's first NAVP");
+        checkEqual(brick.airg, "00B1", "the brick uses the scene's AIRG");
+        check(brick.crowdMaps == std::vector<std::string>{"00C1", ""}, "each crowd uses the CRMD written for it");
+        check(brick.voxelData == std::vector<std::string>{"00D1000000000001", "00D2000000000001"},
+            "each voxel space uses its VOXL, or the one built for it");
+        check(brick.scatterData == std::vector<std::string>{"00E1000000000001", ""}, "each scatter uses its SCDA");
+    }
+
     void testListOfFiles() {
         checkEqual(listOfFiles({".nav.json"}), ".nav.json", "one file");
         checkEqual(listOfFiles({".nav.json", ".glb"}), ".nav.json and .glb", "two files");
@@ -780,6 +809,7 @@ int main() {
     runTest("keep source files", testKeepSourceFiles);
     runTest("mission project", testMissionProject);
     runTest("list of files", testListOfFiles);
+    runTest("mission brick resources", testMissionBrickResources);
     runTest("scatter data", testWriteScatterData);
     runTest("partition names", testPartitionNames);
     runTest("SMF v3 mod", testSmfV3Mod);

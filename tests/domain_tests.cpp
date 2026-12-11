@@ -1,5 +1,6 @@
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
+#include "../include/NavKit/util/GlacierBrick.h"
 #include "../include/NavKit/util/Threading.h"
 #include "../include/NavKit/UiIds.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
@@ -61,6 +62,8 @@
 #include <iostream>
 #include <cstdio>
 #include <iterator>
+#include <map>
+#include <numbers>
 #include <set>
 #include <memory>
 #include <sstream>
@@ -238,6 +241,7 @@ namespace {
             R"("scale":{"type":"SVector3","data":{"x":1,"y":1,"z":1}}}})",
             readMesh);
         check(!legacy.isWater && legacy.entity.id == "1", "a mesh without the water flag should not be water");
+        check(legacy.factory.empty() && legacy.blueprint.empty(), "a mesh without a template should have none");
 
         // NavKitSDKMod v1.3.0 sends no name for an entity that its defining template does not name, as in First Light.
         const Json::Mesh unnamed = readJsonObject<Json::Mesh>(
@@ -247,6 +251,269 @@ namespace {
             readMesh);
         check(unnamed.entity.id == "2" && unnamed.entity.name.empty() && unnamed.entity.position.z == 3.0f,
             "a mesh whose entity has no name should still be read");
+
+        // NavKitSDKMod v1.4.0 and later send the template that the mesh's entity is made from.
+        Json::Mesh templated = water;
+        templated.factory = "00226B0FA7D80037";
+        templated.blueprint = "002E141E1B1C6EFE";
+        std::ostringstream templatedJson;
+        templated.writeJson(templatedJson);
+        const Json::Mesh parsedTemplated = readJsonObject<Json::Mesh>(templatedJson.str(), readMesh);
+        check(parsedTemplated.factory == templated.factory && parsedTemplated.blueprint == templated.blueprint,
+            "the mesh's template did not round trip");
+    }
+
+    // The game's matrix of a QuickEntity rotation, as the ZHMModSDK Editor (adapted from QuickEntity) builds it.
+    glm::mat3 qnRotationMatrix(const float xDegrees, const float yDegrees, const float zDegrees) {
+        const float toRadians = std::numbers::pi_v<float> / 180.0f;
+        const float x = xDegrees * toRadians;
+        const float y = yDegrees * toRadians;
+        const float z = zDegrees * toRadians;
+        const float c1 = std::cos(x / 2), c2 = std::cos(y / 2), c3 = std::cos(z / 2);
+        const float s1 = std::sin(x / 2), s2 = std::sin(y / 2), s3 = std::sin(z / 2);
+        const float qx = s1 * c2 * c3 + c1 * s2 * s3;
+        const float qy = c1 * s2 * c3 - s1 * c2 * s3;
+        const float qz = c1 * c2 * s3 + s1 * s2 * c3;
+        const float qw = c1 * c2 * c3 - s1 * s2 * s3;
+        const float xx = qx * 2 * qx, xy = qx * 2 * qy, xz = qx * 2 * qz, yy = qy * 2 * qy, yz = qy * 2 * qz;
+        const float zz = qz * 2 * qz, wx = qw * 2 * qx, wy = qw * 2 * qy, wz = qw * 2 * qz;
+        // The columns are the game's X, Y and Z axes.
+        return glm::mat3(glm::vec3(1 - (yy + zz), xy - wz, xz + wy), glm::vec3(xy + wz, 1 - (xx + zz), yz - wx),
+            glm::vec3(xz - wy, yz + wx, 1 - (xx + yy)));
+    }
+
+    void testGlacierBrickRotations() {
+        for (const glm::vec3 rotation : {glm::vec3(0, 0, 0), glm::vec3(0, 0, 90), glm::vec3(10, 20, 30),
+                 glm::vec3(-45, 15, 170), glm::vec3(90, -30, 0)}) {
+            const std::array<float, 3> converted =
+                GlacierBrick::qnRotation(qnRotationMatrix(rotation.x, rotation.y, rotation.z));
+            checkNear(converted[0], rotation.x, 0.01f);
+            checkNear(converted[1], rotation.y, 0.01f);
+            checkNear(converted[2], rotation.z, 0.01f);
+        }
+        // A scene quaternion of 90 degrees about Z turns the X axis into the Y axis.
+        const glm::mat3 turned = GlacierBrick::rotationMatrix({0.0f, 0.0f, std::sqrt(0.5f), std::sqrt(0.5f)});
+        checkNear(turned[0].y, 1.0f);
+        const glm::mat3 identity = GlacierBrick::rotationMatrix({0.0f, 0.0f, 0.0f, 0.0f});
+        check(identity == glm::mat3(1.0f), "a zero quaternion should be no rotation");
+        check(GlacierBrick::fileName("The Farewell!") == "the_farewell", "brick file names should be slugs");
+        check(GlacierBrick::fileName("***") == "navkit", "an empty brick file name should fall back");
+        check(GlacierBrick::resourcePath("Farewell", "Farewell", "navp") ==
+                "[assembly:/_pro/scenes/navkit/farewell/farewell.navp].pc_navp",
+            "brick resource paths are wrong");
+    }
+
+    void testGlacierBrickBuild() {
+        GlacierBrick::Scene scene;
+        Json::Room room{"00000000000000a1", "Lobby", {10.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, std::sqrt(0.5f), std::sqrt(0.5f)}, {"SVector3", {-5.0f, -5.0f, -1.0f}},
+            {"SVector3", {5.0f, 5.0f, 4.0f}}};
+        scene.rooms = {room};
+        Json::Mesh inRoom;
+        inRoom.factory = "00226B0FA7D80037";
+        inRoom.blueprint = "002E141E1B1C6EFE";
+        inRoom.roomName = "Lobby (00000000000000a1)";
+        inRoom.entity.id = "00000000000000b1";
+        inRoom.entity.name = "Floor";
+        inRoom.entity.position = {10.0f, 2.0f, 0.0f};
+        inRoom.entity.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+        inRoom.entity.scale = {"SVector3", {2.0f, 2.0f, 1.0f}};
+        Json::Mesh outside = inRoom;
+        outside.roomName = "Somewhere (00000000000000ff)";
+        outside.entity.id = "00000000000000b2";
+        outside.entity.scale = {"SVector3", {1.0f, 1.0f, 1.0f}};
+        Json::Mesh untemplated = outside;
+        untemplated.factory.clear();
+        untemplated.entity.id = "00000000000000b3";
+        // The same entity again, as a backdrop: it goes in once.
+        scene.meshes = {inRoom, outside, untemplated, inRoom};
+        Json::Entity volume;
+        volume.id = "00000000000000c1";
+        volume.name = "Lobby Volume";
+        volume.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+        volume.scale = {"SVector3", {4.0f, 4.0f, 3.0f}};
+        scene.volumeBoxes = {volume};
+        scene.aiAreaWorlds = {{"00000000000000d0", "World", {0.0f, 0.0f, 0.0f, 1.0f}}};
+        Json::AiArea area{"00000000000000d1", "Lobby Area", {0.0f, 0.0f, 0.0f, 1.0f},
+            {"SEntityTemplateReference", {"00000000000000d0", "World", "", ""}}};
+        area.areaVolumeNames = {"Lobby Volume (00000000000000c1)"};
+        scene.aiAreas = {area};
+        Json::PfBoxType includeType;
+        includeType.type = "EPathFinderBoxType";
+        includeType.data = Json::PfBoxes::INCLUDE_TYPE;
+        scene.includeBox =
+            Json::PfBox("00000000000000e1", "Include", {0, 0, 0}, {50, 50, 10}, {0, 0, 0, 1}, includeType);
+        scene.pfSeedPoints = {{"00000000000000e2", "Seed", {1, 2, 3}, {0, 0, 0, 1}}};
+        Json::Scatter scatter;
+        scatter.id = "00000000000000f1";
+        scatter.name = "NavKit_Grass";
+        scatter.halfSize = {3, 3, 1};
+        scatter.seed = 7;
+        Json::ScatterMaterial material;
+        material.density = 2.0f;
+        material.primitives = {{"00DA252A48BB94AE"}};
+        scatter.materials = {material};
+        scene.scatters = {scatter};
+        GlacierBrick::Resources resources;
+        resources.navp = "[assembly:/_pro/scenes/navkit/test/test.navp].pc_navp";
+        resources.airg = "[assembly:/_pro/scenes/navkit/test/test.airg].pc_airg";
+        resources.scatterData = {"[assembly:/navkit/scatter/00000000000000f1.scatterdata].pc_scatterdata"};
+
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        check(result.meshCount == 2, "the brick should have the two meshes with templates, once each");
+        check(result.warnings.size() == 1 && result.warnings[0].find("1 of the scene's") == 0,
+            "the brick should warn of the mesh without a template");
+
+        // The entities, by ID, as JSON text, and every ID once.
+        const simdjson::padded_string input(result.json);
+        simdjson::ondemand::parser parser;
+        simdjson::ondemand::document document = parser.iterate(input);
+        check(std::string_view(document["subType"]) == "brick", "the brick should be a brick");
+        check(std::string_view(document["tempHash"]) == ScatterData::pathHash(GlacierBrick::templatePath("Test")),
+            "the brick's TEMP hash should be its path's");
+        std::map<std::string, std::string> entities;
+        size_t entityCount = 0;
+        for (auto field : document["entities"].get_object()) {
+            ++entityCount;
+            const std::string id(field.unescaped_key().value());
+            entities[id] = std::string(field.value().raw_json().value());
+        }
+        check(entityCount == result.entityCount && entities.size() == entityCount, "the brick's IDs should be unique");
+        check(entities.contains("fffffffffffffffe") && entities.contains("abcd6b299c3d3e26") &&
+                entities.contains("abcdeaf23812acfd"),
+            "the brick should have the template's folders");
+        const auto has = [&](const std::string& id, const std::string& text) {
+            return entities.contains(id) && entities[id].find(text) != std::string::npos;
+        };
+        check(has("00000000000000a1", "zroomentity") && has("00000000000000a1", R"("Rooms":["fffffffffffffffe"])"),
+            "the room should be a ZRoomEntity in the scene's rooms");
+        // The mesh in the room is its spatial child: 2 m along the world's Y, which is the room's X. QuickEntity
+        // writes its turn of -90 degrees about Z, back from the room's, as 90.
+        check(has("00000000000000b1", R"("factory":"00226B0FA7D80037")") &&
+                has("00000000000000b1", R"("blueprint":"002E141E1B1C6EFE")") &&
+                has("00000000000000b1",
+                    R"("m_eidParent":{"type":"SEntityTemplateReference","value":"00000000000000a1")") &&
+                has("00000000000000b1", R"("position":{"x":2,"y":)") &&
+                has("00000000000000b1", R"("rotation":{"x":0,"y":0,"z":90})") &&
+                has("00000000000000b1", R"("m_PrimitiveScale")"),
+            "the mesh in the room should be placed in the room: " + entities["00000000000000b1"]);
+        check(has("00000000000000b2", R"("parent":"abcd0b045d13d43f")") &&
+                has("00000000000000b2", R"("position":{"x":10,"y":2,"z":0})") &&
+                !has("00000000000000b2", "m_PrimitiveScale"),
+            "the mesh in no room should be outside, where it is in the world");
+        check(!entities.contains("00000000000000b3"), "the mesh without a template should be left out");
+        check(has("00000000000000d1", R"("parent":"00000000000000d0")") &&
+                has("00000000000000d1",
+                    R"("m_aAreaVolumes":{"type":"TArray<SEntityTemplateReference>","value":["00000000000000c1"]})") &&
+                has("00000000000000c1", R"("parent":"00000000000000d1")"),
+            "the AI area should be under its world, with its volume under it");
+        check(has("00000000000000e1", "PFBT_INCLUDE_MESH_COLLISION") && has("00000000000000e2", "zpfseedpoint"),
+            "the pathfinding boxes and seed points should be in the brick");
+        check(result.json.find(R"("m_NavpowerResourceID":{"type":"ZRuntimeResourceID","value":{"resource":")" +
+                  resources.navp) != std::string::npos &&
+                result.json.find(R"("m_pGrid":{"type":"ZRuntimeResourceID","value":{"resource":")" + resources.airg) !=
+                    std::string::npos,
+            "the brick should use the navmesh and reasoning grid");
+        check(has("00000000000000f1", resources.scatterData[0]) && has("00000000000000f1", R"("m_nRandomSeed")") &&
+                result.json.find(
+                    R"("Primitive":{"type":"ZRuntimeResourceID","value":{"resource":"00DA252A48BB94AE")") !=
+                    std::string::npos,
+            "the scatter should have its SCDA, materials and meshes");
+
+        // What makes the brick playable: the game's essential bricks, 47 at the seed point with the default hero
+        // spawn, the physics world, the light, and a room for the meshes in none of the scene's.
+        for (const char* brick :
+            {"gameessentialsbase.brick", "globaldata.brick", "ui_hitman_s2.brick", "ui_hitman_s3.brick"}) {
+            check(result.json.find(std::string(R"("externalScenes":[)")) != std::string::npos &&
+                    result.json.find(std::string("[assembly:/_pro/scenes/bricks/") + brick + "].pc_entitytype") !=
+                        std::string::npos,
+                std::string("the brick should load ") + brick);
+        }
+        const auto named = [&](const std::string& name) -> std::string {
+            for (const auto& [id, json] : entities) {
+                if (json.find(R"("name":")" + name + "\"") != std::string::npos) {
+                    return json;
+                }
+            }
+            return {};
+        };
+        check(named("Agent47_Default").find("agent47_default.entitytemplate") != std::string::npos &&
+                named("Agent47_Default").find(R"("position":{"x":1,"y":2,"z":3})") != std::string::npos,
+            "47 should start at the seed point: " + named("Agent47_Default"));
+        check(named("Default").find("herospawn.entitytemplate") != std::string::npos &&
+                named("Default").find(R"("m_bDefaultHeroSpawn":{"type":"bool","value":true})") != std::string::npos,
+            "the brick should have the default hero spawn");
+        check(named("FX_Logic_PhysicsWorld").find("m_WorldBounds") != std::string::npos &&
+                !named("VolumeBox_WorldBounds").empty() && !named("GlobalLight").empty() && !named("Light_Sun").empty(),
+            "the brick should have the physics world and light");
+        const std::string outsideRoom = named("Outside");
+        check(outsideRoom.find("zroomentity") != std::string::npos &&
+                outsideRoom.find(R"("m_bOutside":{"type":"bool","value":true})") != std::string::npos,
+            "the brick should have an outside room: " + outsideRoom);
+        check(has("00000000000000b2", R"("m_eidParent":{"type":"SEntityTemplateReference","value":"fe)"),
+            "the mesh in no room should be in the outside room: " + entities["00000000000000b2"]);
+        check(result.sceneJson.find(R"("subType":"scene")") != std::string::npos &&
+                result.sceneJson.find(R"("externalScenes":[")" + GlacierBrick::templatePath("Test") + "\"]") !=
+                    std::string::npos &&
+                result.sceneJson.find(ScatterData::pathHash(GlacierBrick::scenePath("Test"))) != std::string::npos,
+            "the scene should load the brick: " + result.sceneJson);
+        check(GlacierBrick::sceneLoadPath("Test") == "assembly:/_pro/scenes/navkit/test/scene_test.entity",
+            "the scene should load as assembly:/_pro/scenes/navkit/<brick>/scene_<brick>.entity");
+    }
+
+    void testGlacierBrickFirstLight() {
+        // HITMAN 3 hashes IOI paths as they are; First Light without the pc_ of their extensions, tagged 01. The
+        // expected hashes are of the resources in the games' packages.
+        check(GlacierBrick::pathHash("[modules:/zgateentity.class].pc_entitytype", GlacierBrick::GAME_HM3) ==
+                "00D78DDF8301DF97",
+            "a HITMAN 3 path should hash as it is");
+        check(GlacierBrick::pathHash("[modules:/zentity.class].pc_entitytype", GlacierBrick::GAME_KNT) ==
+                    "018016EB4FD06BE3" &&
+                GlacierBrick::pathHash("[modules:/ZRoomEntity.class].pc_entityblueprint", GlacierBrick::GAME_KNT) ==
+                    "01F240E74582DC2A",
+            "a First Light path should hash without its pc_, tagged 01");
+
+        GlacierBrick::Scene scene;
+        scene.game = GlacierBrick::GAME_KNT;
+        scene.rooms = {{"00000000000000a1", "Lobby", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f},
+            {"SVector3", {-5.0f, -5.0f, -1.0f}}, {"SVector3", {5.0f, 5.0f, 4.0f}}}};
+        Json::Crowd crowd;
+        crowd.id = "00000000000000c1";
+        crowd.name = "Crowd";
+        scene.crowds = {crowd};
+        Json::VoxelSpace voxelSpace;
+        voxelSpace.id = "00000000000000c2";
+        voxelSpace.name = "Voxels";
+        scene.voxelSpaces = {voxelSpace};
+        GlacierBrick::Resources resources;
+        resources.navp = "0112345678ABCDEF";
+        resources.airg = "01FEDCBA87654321";
+        resources.crowdMaps = {"0100000000000001"};
+        resources.voxelData = {"0100000000000002"};
+
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        const auto warns = [&](const std::string& text) {
+            return std::ranges::any_of(
+                result.warnings, [&](const std::string& warning) { return warning.find(text) != std::string::npos; });
+        };
+        check(result.json.find(R"("tempHash":")" +
+                  GlacierBrick::pathHash(GlacierBrick::templatePath("Test"), GlacierBrick::GAME_KNT)) !=
+                    std::string::npos &&
+                GlacierBrick::pathHash(GlacierBrick::templatePath("Test"), GlacierBrick::GAME_KNT).starts_with("01"),
+            "a First Light brick's TEMP hash should be First Light's");
+        check(result.json.find(R"("factory":"01671F9B609D59F2","blueprint":"01F240E74582DC2A")") != std::string::npos &&
+                result.json.find("[modules:/") == std::string::npos,
+            "a First Light brick should name its classes by their First Light hashes: " + result.json.substr(0, 600));
+        check(result.json.find(R"("resource":"0112345678ABCDEF")") != std::string::npos,
+            "a First Light brick should use the navmesh");
+        check(result.json.find("01FEDCBA87654321") == std::string::npos &&
+                result.json.find("00000000000000c1") == std::string::npos &&
+                result.json.find("00000000000000c2") == std::string::npos,
+            "a First Light brick should leave out the reasoning grid, crowds and voxel spaces");
+        check(warns("AI reasoning grids") && warns("crowd template") && warns("no voxel spaces"),
+            "a First Light brick should warn of what it leaves out");
+        check(result.sceneJson.empty() && result.json.find(R"("externalScenes":[])") != std::string::npos,
+            "a First Light brick should have no HITMAN 3 essentials or scene");
     }
 
     void testJsonSceneRecordRoundTrips() {
@@ -4528,6 +4795,9 @@ void runDomainTests() {
     run("JSON entity serialization and parsing", testJsonSerializationAndParsing);
     run("JSON scene-record round trips", testJsonSceneRecordRoundTrips);
     run("JSON mesh water flag", testJsonMeshWaterFlag);
+    run("Glacier brick rotations and names", testGlacierBrickRotations);
+    run("Glacier brick of a scene", testGlacierBrickBuild);
+    run("Glacier brick of a First Light scene", testGlacierBrickFirstLight);
     run("JSON material-record round trips", testJsonMaterialRecords);
     run("Pathfinding box aggregation and fallback", testPathfindingBoxAggregation);
     run("Rooms and volumes load without map space configs", testRoomsAndVolumesLoadWithoutMapSpaceConfigs);

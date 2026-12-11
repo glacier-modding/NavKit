@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -98,6 +99,18 @@ namespace NavKit::LivePipeline {
     /// On the open NavKitSDKMod connection, waits until the game has a player, in whatever scene, checking every
     /// second.
     void waitForPlayer(const std::string& gameName, Deadline deadline);
+
+    /// The player's position in a NavKitSDKMod hitmanEntity message, or nothing for any other message.
+    std::optional<std::array<float, 3>> playerPositionIn(const std::string& message);
+
+    /// On the open NavKitSDKMod connection, where the player is, asking every second until @p deadline.
+    std::array<float, 3> playerPosition(const std::string& gameName, Deadline deadline);
+
+#ifdef _WIN32
+    /// Brings HITMAN's window to the front and holds @p virtualKey down in it for @p duration.
+    void holdKeyInHitman(
+        const std::filesystem::path& hitmanDirectory, unsigned short virtualKey, std::chrono::milliseconds duration);
+#endif
 
     /// Follows NavKitSDKMod's messages while HITMAN launches with auto_load_scene set to a scene, to tell when that
     /// mission is running and that it is the scene HITMAN loaded.

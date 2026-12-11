@@ -4,6 +4,7 @@
 #include "../../include/NavKit/model/Json.h"
 #include "../../include/NavKit/model/VoxelSpace.h"
 #include "../../include/NavKit/module/Airg.h"
+#include "../../include/NavKit/module/BrickExport.h"
 #include "../../include/NavKit/module/Crmd.h"
 #include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Gfxf.h"
@@ -1179,7 +1180,7 @@ namespace NavKit::Bulk {
             }
         };
         require(options.types.navp || options.types.airg || options.types.crmd || options.types.gfxf ||
-                options.types.scda || options.types.voxl,
+                options.types.scda || options.types.voxl || options.types.brick,
             "No file type is selected.");
         std::filesystem::create_directories(workDirectory);
         NavKitSettings::getInstance().outputFolder = workDirectory.string();
@@ -1258,7 +1259,7 @@ namespace NavKit::Bulk {
             result.warnings.push_back("The scene references no GFXF of its own; no map was generated.");
         }
         require(!navps.empty() || !airgs.empty() || !gfxfs.empty() || options.types.crmd || options.types.scda ||
-                options.types.voxl,
+                options.types.voxl || options.types.brick,
             "Every selected file the scene uses belongs to another mission.");
         if (gfxfs.size() > 1) {
             result.warnings.push_back("The scene references " + std::to_string(gfxfs.size()) +
@@ -1415,6 +1416,43 @@ namespace NavKit::Bulk {
         if (options.types.crmd) {
             generateCrmds(options, mission, resources, crmdOwners, workDirectory, result, onPhase);
         }
+        if (options.types.brick) {
+            phase(Phase::Saving, "Writing the Glacier brick");
+            try {
+                const std::filesystem::path brickDirectory = sceneFilesDirectory(options.sourceDirectory.empty()
+                        ? defaultSourceDirectory(options.contentDirectory)
+                        : options.sourceDirectory,
+                    mission);
+                std::map<std::string, std::string> builtVoxls;
+                for (const BuiltVoxl& voxl : voxls) {
+                    builtVoxls[voxl.entityId] = voxl.resource.hash;
+                }
+                const GlacierBrick::Scene brickScene = BrickExport::brickScene(Scene::getInstance());
+                const std::string brickName = slugify(mission.name);
+                const GlacierBrick::Result brick = GlacierBrick::build(
+                    brickScene, missionBrickResources(brickScene, resources, result.files, builtVoxls), brickName);
+                std::filesystem::create_directories(brickDirectory);
+                const std::filesystem::path brickFile =
+                    brickDirectory / (GlacierBrick::fileName(brickName) + ".entity.json");
+                std::ofstream out(brickFile, std::ios::binary | std::ios::trunc);
+                out << brick.json;
+                out.close();
+                require(static_cast<bool>(out), "Could not write " + brickFile.string() + ".");
+                if (!brick.sceneJson.empty()) {
+                    const std::filesystem::path sceneFile =
+                        brickDirectory / ("scene_" + GlacierBrick::fileName(brickName) + ".entity.json");
+                    std::ofstream sceneOut(sceneFile, std::ios::binary | std::ios::trunc);
+                    sceneOut << brick.sceneJson;
+                    sceneOut.close();
+                    require(static_cast<bool>(sceneOut), "Could not write " + sceneFile.string() + ".");
+                }
+                result.warnings.insert(result.warnings.end(), brick.warnings.begin(), brick.warnings.end());
+                info() << "Wrote the brick " << brickFile.string() << " with " << brick.entityCount << " entities, "
+                       << brick.meshCount << " of them meshes.";
+            } catch (const std::exception& error) {
+                result.warnings.push_back(std::string("Could not write the brick: ") + error.what());
+            }
+        }
         if (keepSceneFiles) {
             // The generated game files are already saved, so a problem here only costs the kept copies.
             const std::filesystem::path keptDirectory =
@@ -1470,6 +1508,35 @@ namespace NavKit::Bulk {
                 }
             }
         }
+    }
+
+    GlacierBrick::Resources missionBrickResources(const GlacierBrick::Scene& scene,
+        const std::vector<SceneResource>& resources, const std::vector<GeneratedFile>& files,
+        const std::map<std::string, std::string>& builtVoxls) {
+        GlacierBrick::Resources brick;
+        for (const SceneResource& resource : resources) {
+            if (resource.type == "NAVP" && brick.navp.empty()) {
+                brick.navp = resource.hash;
+            } else if (resource.type == "AIRG" && brick.airg.empty()) {
+                brick.airg = resource.hash;
+            }
+        }
+        for (const Json::Crowd& crowd : scene.crowds) {
+            const auto file = std::ranges::find_if(
+                files, [&crowd](const GeneratedFile& one) { return one.type == "CRMD" && one.crowd == crowd.name; });
+            brick.crowdMaps.push_back(file != files.end() ? file->hash : std::string());
+        }
+        for (const Json::VoxelSpace& voxelSpace : scene.voxelSpaces) {
+            const auto built = builtVoxls.find(voxelSpace.id);
+            brick.voxelData.push_back(built != builtVoxls.end() ? built->second
+                    : voxelSpace.voxelData.empty()              ? std::string()
+                                                                : normalizeHash(voxelSpace.voxelData));
+        }
+        for (const Json::Scatter& scatter : scene.scatters) {
+            brick.scatterData.push_back(
+                scatter.scatterData.empty() ? std::string() : normalizeHash(scatter.scatterData));
+        }
+        return brick;
     }
 
     ProjectFile missionProject(const MissionResult& result, const std::filesystem::path& contentDirectory,

@@ -184,6 +184,9 @@ void Json::Mesh::readJson(simdjson::ondemand::object json) {
     // Older Editor SDK mods do not send the water flag.
     bool water = false;
     isWater = json["isWater"].get_bool().get(water) == simdjson::SUCCESS && water;
+    std::string_view value;
+    factory = json["factory"].get_string().get(value) == simdjson::SUCCESS ? std::string(value) : std::string();
+    blueprint = json["blueprint"].get_string().get(value) == simdjson::SUCCESS ? std::string(value) : std::string();
     const simdjson::ondemand::object entityJson = json["entity"];
     entity.readJson(entityJson);
 }
@@ -191,8 +194,11 @@ void Json::Mesh::readJson(simdjson::ondemand::object json) {
 void Json::Mesh::writeJson(std::ostream& f) const {
     f << R"({"alocHash":")" << escaped(alocHash) << R"(","primHash":")" << escaped(primHash) << R"(","roomName":")"
       << escaped(roomName) << R"(","roomFolderName":")" << escaped(roomFolderName) << R"(","isWater":)"
-      << (isWater ? "true" : "false") << R"(,"entity":{"id":")" << escaped(entity.id) << R"(","name":")"
-      << escaped(entity.name) << R"(",)";
+      << (isWater ? "true" : "false");
+    if (!factory.empty() && !blueprint.empty()) {
+        f << R"(,"factory":")" << escaped(factory) << R"(","blueprint":")" << escaped(blueprint) << '"';
+    }
+    f << R"(,"entity":{"id":")" << escaped(entity.id) << R"(","name":")" << escaped(entity.name) << R"(",)";
     entity.position.writeJson(f);
     f << ",";
     entity.rotation.writeJson(f);

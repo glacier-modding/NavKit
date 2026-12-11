@@ -281,7 +281,10 @@ namespace {
                                   "adds.");
             voxlCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "VOXL");
             voxlCheck->SetToolTip("Builds the voxel spaces that flying agents such as drones find their way through.");
-            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck}) {
+            brickCheck = new wxCheckBox(typesBox->GetStaticBox(), wxID_ANY, "Brick");
+            brickCheck->SetToolTip("Writes the scene as a Glacier brick (.entity.json) to the source files directory, "
+                                   "with its entities using the mission's files.");
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck, brickCheck}) {
                 typesBox->Add(check, 0, wxALL, 6);
             }
             typesBox->AddStretchSpacer();
@@ -391,7 +394,7 @@ namespace {
                 logLevel = logLevelChoice->GetSelection();
                 saveSettings();
             });
-            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck,
+            for (wxCheckBox* check : {navpCheck, airgCheck, crmdCheck, gfxfCheck, scdaCheck, voxlCheck, brickCheck,
                      keepSceneFilesCheck, saveProjectsCheck}) {
                 check->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { saveSettings(); });
             }
@@ -603,6 +606,7 @@ namespace {
             gfxfCheck->SetValue(flag("gfxf"));
             scdaCheck->SetValue(std::string(toolSettings.GetValue(settingsSection, "scda", "false")) == "true");
             voxlCheck->SetValue(flag("voxl"));
+            brickCheck->SetValue(std::string(toolSettings.GetValue(settingsSection, "brick", "false")) == "true");
             keepSceneFilesCheck->SetValue(
                 std::string(toolSettings.GetValue(settingsSection, "keepSceneFiles", "false")) == "true");
             saveProjectsCheck->SetValue(
@@ -630,6 +634,7 @@ namespace {
             setValue("gfxf", gfxfCheck->GetValue() ? "true" : "false");
             setValue("scda", scdaCheck->GetValue() ? "true" : "false");
             setValue("voxl", voxlCheck->GetValue() ? "true" : "false");
+            setValue("brick", brickCheck->GetValue() ? "true" : "false");
             setValue("keepSceneFiles", keepSceneFilesCheck->GetValue() ? "true" : "false");
             setValue("saveProjects", saveProjectsCheck->GetValue() ? "true" : "false");
             setValue("logLevel", std::to_string(logLevelChoice->GetSelection()));
@@ -800,19 +805,21 @@ namespace {
             const bool saveProjects = saveProjectsCheck->GetValue();
             // A project opens the kept scene and geometry.
             const bool keepSourceFiles = keepSceneFilesCheck->GetValue() || saveProjects;
+            // The brick is written with the source files too.
+            const bool usesSourceDirectory = keepSourceFiles || brickCheck->GetValue();
             std::filesystem::path source = std::filesystem::u8path(sourceDirectory.utf8_string());
-            if (keepSourceFiles && source.empty() && !output.empty()) {
+            if (usesSourceDirectory && source.empty() && !output.empty()) {
                 source = NavKit::Bulk::defaultSourceDirectory(output);
                 sourceDirectory = wxString::FromUTF8(utf8(source));
             }
             std::string problem;
             if (output.empty()) {
                 problem = "Choose a game files output directory in Settings > Bulk Tool Settings.";
-            } else if (keepSourceFiles && NavKit::Bulk::isInsideDirectory(source, output)) {
+            } else if (usesSourceDirectory && NavKit::Bulk::isInsideDirectory(source, output)) {
                 problem = "In Settings > Bulk Tool Settings, choose a source files directory outside the game files "
                           "output directory.";
             } else if (!navpCheck->GetValue() && !airgCheck->GetValue() && !crmdCheck->GetValue() &&
-                !gfxfCheck->GetValue() && !scdaCheck->GetValue() && !voxlCheck->GetValue()) {
+                !gfxfCheck->GetValue() && !scdaCheck->GetValue() && !voxlCheck->GetValue() && !brickCheck->GetValue()) {
                 problem = "Select at least one file type.";
             } else if (queueList->GetCount() == 0) {
                 problem = "Add missions to the queue.";
@@ -841,7 +848,7 @@ namespace {
             }
             std::error_code error;
             std::filesystem::create_directories(output, error);
-            if (!error && keepSourceFiles) {
+            if (!error && usesSourceDirectory) {
                 std::filesystem::create_directories(source, error);
             }
             if (error) {
@@ -855,7 +862,7 @@ namespace {
             options.blenderExecutable = blenderExecutable;
             options.contentDirectory = output;
             options.types = {navpCheck->GetValue(), airgCheck->GetValue(), crmdCheck->GetValue(), gfxfCheck->GetValue(),
-                scdaCheck->GetValue(), voxlCheck->GetValue()};
+                scdaCheck->GetValue(), voxlCheck->GetValue(), brickCheck->GetValue()};
             options.keepSceneFiles = keepSourceFiles;
             options.saveProjects = saveProjects;
             options.sourceDirectory = source;
@@ -1376,6 +1383,7 @@ namespace {
         wxCheckBox* crmdCheck = nullptr;
         wxCheckBox* scdaCheck = nullptr;
         wxCheckBox* voxlCheck = nullptr;
+        wxCheckBox* brickCheck = nullptr;
         std::ofstream logFile;
         std::mutex logFileMutex;
         wxCheckBox* gfxfCheck = nullptr;

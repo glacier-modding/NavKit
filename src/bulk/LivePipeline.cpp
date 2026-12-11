@@ -19,6 +19,7 @@
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <fstream>
@@ -26,6 +27,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <ranges>
 #include <set>
@@ -877,6 +879,108 @@ namespace NavKit::LivePipeline {
         }
         throw std::runtime_error(gameName + " had no player before the timeout.");
     }
+
+    std::optional<std::array<float, 3>> playerPositionIn(const std::string& message) {
+        simdjson::ondemand::parser parser;
+        const simdjson::padded_string json(message);
+        simdjson::ondemand::document document;
+        if (parser.iterate(json).get(document) != simdjson::SUCCESS) {
+            return std::nullopt;
+        }
+        std::string_view type;
+        if (document["type"].get_string().get(type) != simdjson::SUCCESS || type != "hitmanEntity") {
+            return std::nullopt;
+        }
+        simdjson::ondemand::object position;
+        if (document["entity"]["transform"]["position"].get_object().get(position) != simdjson::SUCCESS) {
+            return std::nullopt;
+        }
+        std::array<float, 3> result{};
+        constexpr const char* axes[] = {"x", "y", "z"};
+        for (size_t axis = 0; axis < 3; ++axis) {
+            double value = 0.0;
+            if (position[axes[axis]].get_double().get(value) != simdjson::SUCCESS) {
+                return std::nullopt;
+            }
+            result[axis] = static_cast<float>(value);
+        }
+        return result;
+    }
+
+    std::array<float, 3> playerPosition(const std::string& gameName, const Deadline deadline) {
+        GameConnection& gameConnection = GameConnection::getInstance();
+        const std::string connectionLost =
+            "The NavKitSDKMod connection closed while asking where the player is; " + gameName + " may have crashed.";
+        std::optional<std::array<float, 3>> position;
+        while (std::chrono::steady_clock::now() < deadline) {
+            throwIfCancelled();
+            require(gameConnection.sendMessage(R"({"type":"getHitmanEntity"})") == 0, connectionLost);
+            const auto checkEnd = std::min(std::chrono::steady_clock::now() + std::chrono::seconds(1), deadline);
+            for (auto now = std::chrono::steady_clock::now(); now < checkEnd && !position;
+                now = std::chrono::steady_clock::now()) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(checkEnd - now);
+                const int pollResult = gameConnection.pollMessages(
+                    std::max(remaining, std::chrono::milliseconds(1)), [&position](const std::string& message) {
+                        if (!position) {
+                            position = playerPositionIn(message);
+                        }
+                    });
+                require(pollResult == 0, connectionLost);
+            }
+            if (position) {
+                return *position;
+            }
+        }
+        throw std::runtime_error(gameName + " did not say where the player is before the timeout.");
+    }
+
+#ifdef _WIN32
+    namespace {
+        struct GameWindowSearch {
+            std::vector<DWORD> processIds;
+            HWND window = nullptr;
+        };
+
+        BOOL CALLBACK findGameWindow(const HWND window, const LPARAM parameter) {
+            auto& search = *reinterpret_cast<GameWindowSearch*>(parameter);
+            DWORD windowProcessId = 0;
+            GetWindowThreadProcessId(window, &windowProcessId);
+            if (IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr &&
+                std::ranges::find(search.processIds, windowProcessId) != search.processIds.end()) {
+                search.window = window;
+                return FALSE;
+            }
+            return TRUE;
+        }
+
+        void sendKey(const WORD virtualKey, const bool down) {
+            INPUT input{};
+            input.type = INPUT_KEYBOARD;
+            input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(virtualKey, MAPVK_VK_TO_VSC));
+            input.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
+            SendInput(1, &input, sizeof(input));
+        }
+    } // namespace
+
+    void holdKeyInHitman(const std::filesystem::path& hitmanDirectory, const unsigned short virtualKey,
+        const std::chrono::milliseconds duration) {
+        GameWindowSearch search{findHitmanProcesses(hitmanDirectory / "Retail" / "HITMAN3.exe")};
+        require(!search.processIds.empty(), "HITMAN is not running.");
+        EnumWindows(findGameWindow, reinterpret_cast<LPARAM>(&search));
+        require(search.window != nullptr, "Could not find HITMAN's window.");
+        // Windows only lets the process that last had input bring a window to the front, and a key press counts.
+        if (GetForegroundWindow() != search.window) {
+            sendKey(VK_MENU, true);
+            sendKey(VK_MENU, false);
+            SetForegroundWindow(search.window);
+            sleepUnlessCancelled(std::chrono::milliseconds(500));
+        }
+        require(GetForegroundWindow() == search.window, "Could not bring HITMAN's window to the front.");
+        sendKey(virtualKey, true);
+        sleepUnlessCancelled(duration);
+        sendKey(virtualKey, false);
+    }
+#endif
 
     MissionLaunchTracker::MissionLaunchTracker(std::string scenePath, std::string menuScenePrefix) :
         scenePath(std::move(scenePath)), wanted(lowerCase(this->scenePath)),

@@ -160,6 +160,10 @@ namespace Json {
         // A water surface, as the Editor SDK mod flags it ("isWater"). Water is kept out of the navmesh and drawn
         // as water on the map GFX.
         bool isWater = false;
+        // The TEMP and TBLU that the mesh's entity is made from, which a Glacier brick names as its factory and
+        // blueprint. Scenes extracted with NavKitSDKMod before v1.4.0 don't have them.
+        std::string factory;
+        std::string blueprint;
         Entity entity;
         std::string name;
         Vec3 pos{};

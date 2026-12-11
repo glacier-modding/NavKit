@@ -30,6 +30,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Edit"><param name="Local" value="edit.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Exit"><param name="Local" value="file.htm#exit"></object>
 <li><object type="text/sitemap"><param name="Name" value="Export Project"><param name="Local" value="file.htm#export-project"></object>
+<li><object type="text/sitemap"><param name="Name" value="Export Scene as Glacier Brick"><param name="Local" value="file.htm#export-scene-as-glacier-brick"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract"><param name="Local" value="extract.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game"><param name="Local" value="extract.htm#extract-scene-from-game"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game and build GLB"><param name="Local" value="extract.htm#extract-scene-from-game-and-build-glb"></object>

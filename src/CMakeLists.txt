@@ -16,6 +16,7 @@ set(NAVWEAKNESS_SOURCES
 )
 set(MODULE_SOURCES
         module/Airg.cpp
+        module/BrickExport.cpp
         module/Crmd.cpp
         module/GameConnection.cpp
         module/Gfxf.cpp
@@ -57,6 +58,7 @@ set(UTIL_SOURCES
         util/ErrorHandler.cpp
         util/FileUtil.cpp
         util/FilteredListPicker.cpp
+        util/GlacierBrick.cpp
         util/GfxMapAlignment.cpp
         util/GfxMapLayerSwf.cpp
         util/GfxMapStyle.cpp

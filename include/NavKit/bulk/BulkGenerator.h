@@ -2,6 +2,7 @@
 
 #include "../module/Project.h"
 #include "../module/Scda.h"
+#include "../util/GlacierBrick.h"
 
 #include <chrono>
 #include <filesystem>
@@ -56,6 +57,8 @@ namespace NavKit::Bulk {
         bool scda = false;
         /// For the scene's voxel spaces, which flying agents such as drones find their way through.
         bool voxl = true;
+        /// The scene as a Glacier brick, written with the kept source files, whose entities use the mission's files.
+        bool brick = false;
     };
 
     struct GenerationOptions {
@@ -157,6 +160,13 @@ namespace NavKit::Bulk {
     /// <content folder's parent>/navkit-source. Source files stay out of the content folder because SMF would pack some
     /// of these file types into the RPKGs.
     std::filesystem::path defaultSourceDirectory(const std::filesystem::path& contentDirectory);
+
+    /// The resources that a mission's brick uses: the scene's NAVP and AIRG, the CRMD written for each crowd in
+    /// @p files, the VOXL of each voxel space (@p builtVoxls has those built for voxel spaces with none in the game,
+    /// by entity ID), and each scatter's SCDA. Each generated file replaces the game's under its hash.
+    GlacierBrick::Resources missionBrickResources(const GlacierBrick::Scene& scene,
+        const std::vector<SceneResource>& resources, const std::vector<GeneratedFile>& files,
+        const std::map<std::string, std::string>& builtVoxls);
 
     /// Where a mission's kept .nav.json, .glb, .gfx and .blend go: <source directory>/<mission>.
     std::filesystem::path sceneFilesDirectory(const std::filesystem::path& sourceDirectory, const Mission& mission);
