@@ -234,6 +234,20 @@ namespace Json {
         Vec3 bboxCenter{};
         Vec3 bboxHalfSize{};
 
+        // One side of the gate: its room and how what is seen through the gate fades there. The defaults are what most
+        // gates of HITMAN 3's levels have.
+        struct Side {
+            std::string room; // the room's ID; empty in scenes that NavKitSDKMod v1.5.0 or earlier sent
+            float fadeAngleMin = 0.0f;
+            float fadeAngleMax = 30.0f;
+            float fadeLength = 1.0f;
+            float fadeStart = 0.0f;
+        };
+
+        Side left; // on the gate's +y side
+        Side right;
+        bool disableCulling = false;
+
         void writeJson(std::ostream& f) const;
 
         void readJson(simdjson::ondemand::object json);
@@ -276,6 +290,31 @@ namespace Json {
         explicit Rooms(simdjson::ondemand::array roomsJson);
 
         std::vector<Room> rooms{};
+    };
+
+    // A box that adds to a room (ZRoomIncludeEntity) or cuts from it (ZRoomExcludeEntity).
+    class RoomVolume {
+    public:
+        std::string id;
+        std::string name;
+        std::string room; // the room's ID
+        bool isInclude = true;
+        Vec3 position{}; // of its centre
+        Rotation rotation{};
+        Vec3 size{};
+
+        void writeJson(std::ostream& f) const;
+
+        void readJson(simdjson::ondemand::object json);
+    };
+
+    class RoomVolumes {
+    public:
+        RoomVolumes() = default;
+
+        explicit RoomVolumes(simdjson::ondemand::array roomVolumesJson);
+
+        std::vector<RoomVolume> roomVolumes{};
     };
 
     class AiAreaWorld {

@@ -25,6 +25,7 @@ namespace GlacierBrick {
     struct Scene {
         std::vector<Json::Mesh> meshes;
         std::vector<Json::Room> rooms;
+        std::vector<Json::RoomVolume> roomVolumes;
         std::vector<Json::Gate> gates;
         std::vector<Json::AiAreaWorld> aiAreaWorlds;
         std::vector<Json::AiArea> aiAreas;

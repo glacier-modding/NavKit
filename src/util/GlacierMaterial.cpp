@@ -230,7 +230,12 @@ namespace GlacierMaterial {
             surface.blend = Blend::Decal;
             surface.decalParts = material.decalParts;
         } else if ((material.drawClass & Material::classTranslucent) != 0 || (!isLit && refracts)) {
-            surface.blend = Blend::Translucent;
+            // Frosted plastic, such as the curtains of a tent, blurs what is behind it until nothing can be made out.
+            // HITMAN's glass can't blur, so there it would be clear.
+            constexpr float hidingBlur = 4.0f;
+            if (material.number("Blur_Scale", 0) < hidingBlur) {
+                surface.blend = Blend::Translucent;
+            }
         }
         surface.cutsOut = surface.blend == Blend::None && material.cutsOut();
         const std::optional<std::string> prefix = metallicPrefix(material);

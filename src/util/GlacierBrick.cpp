@@ -124,6 +124,15 @@ namespace {
     // The game's lamps have powers around 1 to 20, for an exposure that adapts to each room. The brick's is fixed, for
     // its sun of 500.
     constexpr float SCENE_LIGHT_SCALE = 30.0f;
+    // First Light's lamps fade with the square of the distance, so one that lights from far away, such as a floodlight,
+    // has a lot of power. HITMAN 3's are almost as bright far away as up close, so a lamp with a longer range than this
+    // gets less power, by the square of its range.
+    constexpr float FULL_POWER_RANGE = 10.0f; // metres
+
+    float lampPower(const float power, const float range) {
+        const float fade = std::min(1.0f, FULL_POWER_RANGE / range);
+        return power * SCENE_LIGHT_SCALE * fade * fade;
+    }
 
     constexpr float ROOM_GROUND_MARGIN = 64.0f; // metres
 
@@ -192,8 +201,10 @@ namespace {
     /// only lights its surroundings, or only has collision. The scene doesn't say so in any other way.
     bool isHelperMesh(const std::string& name) {
         const std::string lowerName = lower(name);
-        return std::ranges::any_of(std::array{"occluder_", "_gi_only", "invis_col"},
-            [&](const char* part) { return lowerName.find(part) != std::string::npos; });
+        // The shape of an effect, such as fx_box_1m, has a plain material until the game gives it the effect's.
+        return lowerName.starts_with("fx_") ||
+            std::ranges::any_of(std::array{"occluder_", "_gi_only", "invis_col"},
+                [&](const char* part) { return lowerName.find(part) != std::string::npos; });
     }
 
     bool isEntityId(const std::string& id) {
@@ -327,11 +338,16 @@ namespace {
         Placement placement;
         glm::vec3 low{0.0f};
         glm::vec3 high{0.0f};
+        std::vector<RoomBox> includes; // what adds to the box
+        std::vector<RoomBox> excludes; // what cuts from the box and its includes
 
         [[nodiscard]] bool contains(const glm::vec3& point) const {
             const glm::vec3 local = glm::transpose(placement.rotation) * (point - placement.position);
-            return local.x >= low.x && local.y >= low.y && local.z >= low.z && local.x <= high.x && local.y <= high.y &&
-                local.z <= high.z;
+            const bool inBox = local.x >= low.x && local.y >= low.y && local.z >= low.z && local.x <= high.x &&
+                local.y <= high.y && local.z <= high.z;
+            const auto containsPoint = [&point](const RoomBox& box) { return box.contains(point); };
+            return (inBox || std::ranges::any_of(includes, containsPoint)) &&
+                std::ranges::none_of(excludes, containsPoint);
         }
 
         [[nodiscard]] float volume() const {
@@ -614,7 +630,21 @@ namespace GlacierBrick {
             std::string geometryFolder;
             Placement placement;
         };
-        std::map<std::string, BrickRoom> rooms; // by the scene's ID of the room
+        // By the scene's ID of the room. The rooms of a template that the scene has several of share their IDs.
+        std::multimap<std::string, BrickRoom> rooms;
+        // The room with @p id that is closest to @p position, or null.
+        const auto roomById = [&rooms](const std::string& id, const glm::vec3& position) -> const BrickRoom* {
+            const BrickRoom* closest = nullptr;
+            const auto [first, last] = rooms.equal_range(lower(id));
+            for (auto room = first; room != last; ++room) {
+                if (closest == nullptr ||
+                    glm::distance(room->second.placement.position, position) <
+                        glm::distance(closest->placement.position, position)) {
+                    closest = &room->second;
+                }
+            }
+            return closest;
+        };
         std::vector<RoomBox> indoorRooms;
         for (size_t index = 0; index < scene.rooms.size(); ++index) {
             const Json::Room& room = scene.rooms[index];
@@ -640,7 +670,29 @@ namespace GlacierBrick {
                     {roomId, placement, {roomLow.x, roomLow.y, roomLow.z}, {roomHigh.x, roomHigh.y, roomHigh.z}});
             }
             entities.push_back(std::move(entity));
-            rooms[lower(room.id)] = {roomId, folder(roomId, "Geometry"), placement};
+            rooms.emplace(lower(room.id), BrickRoom{roomId, folder(roomId, "Geometry"), placement});
+        }
+        // Few rooms are just a box: the rest of a room is the volumes that add to it or cut from it. Without them, the
+        // room disappears where the camera is in it but not in its box.
+        for (size_t index = 0; index < scene.roomVolumes.size(); ++index) {
+            const Json::RoomVolume& volume = scene.roomVolumes[index];
+            const Placement world = placementOf(volume.position, volume.rotation);
+            const BrickRoom* found = roomById(volume.room, world.position);
+            if (found == nullptr) {
+                continue;
+            }
+            const BrickRoom& room = *found;
+            const char* module = volume.isInclude ? "zroomincludeentity" : "zroomexcludeentity";
+            BrickEntity entity{ids.take(volume.id, "roomvolume:" + std::to_string(index)), room.id,
+                displayName(volume.name, volume.isInclude ? "RoomInclude" : "RoomExclude"),
+                moduleFactory(module, scene.game), moduleBlueprint(module, scene.game)};
+            entity.properties = {transformProperty(relativeTo(room.placement, world)),
+                vectorProperty("m_vGlobalSize", volume.size), referenceProperty("m_eidParent", room.id, true)};
+            entities.push_back(std::move(entity));
+            if (const auto box = std::ranges::find(indoorRooms, room.id, &RoomBox::id); box != indoorRooms.end()) {
+                const glm::vec3 halfSize = glm::vec3(volume.size.x, volume.size.y, volume.size.z) * 0.5f;
+                (volume.isInclude ? box->includes : box->excludes).push_back({room.id, world, -halfSize, halfSize});
+            }
         }
 
         // The extent of the scene, for the outside room and the physics world: where its meshes, rooms and
@@ -681,10 +733,16 @@ namespace GlacierBrick {
 
         // The room of the meshes in none of the scene's rooms. A HITMAN 3 scene draws geometry by room, so a brick
         // without an outside room of its own gets one that holds the whole scene, as the Custom Scenes maps have.
+        // A scene can have another, smaller outside room for a cutscene.
         std::optional<BrickRoom> outsideRoom;
-        for (size_t index = 0; index < scene.rooms.size() && !outsideRoom; ++index) {
-            if (lower(scene.rooms[index].name).find("outside") != std::string::npos) {
-                outsideRoom = rooms[lower(scene.rooms[index].id)];
+        float outsideVolume = -1.0f;
+        for (const Json::Room& room : scene.rooms) {
+            const Json::Vec3& roomLow = room.roomExtentMin.data;
+            const Json::Vec3& roomHigh = room.roomExtentMax.data;
+            const float volume = (roomHigh.x - roomLow.x) * (roomHigh.y - roomLow.y) * (roomHigh.z - roomLow.z);
+            if (lower(room.name).find("outside") != std::string::npos && volume > outsideVolume) {
+                outsideRoom = *roomById(room.id, {room.position.x, room.position.y, room.position.z});
+                outsideVolume = volume;
             }
         }
         if (!outsideRoom && !isKnt) {
@@ -734,11 +792,11 @@ namespace GlacierBrick {
             if (!meshesSeen.insert(key).second) {
                 continue;
             }
-            const auto found = rooms.find(idInName(mesh.roomName));
-            const BrickRoom* room = found != rooms.end() ? &found->second : outsideRoom ? &*outsideRoom : nullptr;
+            const BrickRoom* ownRoom = roomById(idInName(mesh.roomName), world.position);
+            const BrickRoom* room = ownRoom != nullptr ? ownRoom : outsideRoom ? &*outsideRoom : nullptr;
             const bool inRoom = room != nullptr;
             BrickEntity entity{ids.take(mesh.entity.id, "mesh:" + std::to_string(index)),
-                found != rooms.end() ? room->geometryFolder : OUTSIDE_FOLDER,
+                ownRoom != nullptr ? room->geometryFolder : OUTSIDE_FOLDER,
                 displayName(mesh.entity.name, "Mesh " + std::to_string(index + 1)), factory, blueprint};
             entity.properties.push_back(transformProperty(inRoom ? relativeTo(room->placement, world) : world));
             if (convertedPrim) {
@@ -810,9 +868,9 @@ namespace GlacierBrick {
                 "as the meshes of parked vehicles.");
         }
 
-        // Gates. The scene doesn't record the rooms on either side of a gate, but HITMAN 3 sees from one room into
-        // another only through a gate that has them, so they are the rooms found there: the left one on the gate's +y
-        // side, as in the game's own levels.
+        // Gates. The game sees from one room into another only through a gate that has both. For a scene that doesn't
+        // record them, they are the rooms found on either side of the gate: the left one on its +y side, as in the
+        // game's own levels.
         size_t gatesWithoutRooms = 0;
         const auto roomBeside = [&](const Json::Gate& gate, const float side) -> std::string {
             const Placement placement = placementOf(gate.position, gate.rotation);
@@ -834,13 +892,30 @@ namespace GlacierBrick {
                 vectorProperty(
                     "m_vPortalSize", glm::vec3(gate.bboxHalfSize.x, gate.bboxHalfSize.y, gate.bboxHalfSize.z) * 2.0f),
                 referenceProperty("m_eidParent", ROOT_ID, true)};
-            const std::string left = isKnt ? std::string() : roomBeside(gate, 1.0f);
-            const std::string right = isKnt ? std::string() : roomBeside(gate, -1.0f);
+            const auto roomOf = [&](const Json::Gate::Side& side, const float direction) -> std::string {
+                if (const BrickRoom* room = roomById(side.room, {gate.position.x, gate.position.y, gate.position.z})) {
+                    return room->id;
+                }
+                return isKnt ? std::string() : roomBeside(gate, direction);
+            };
+            const std::string left = roomOf(gate.left, 1.0f);
+            const std::string right = roomOf(gate.right, -1.0f);
             if (!left.empty() && !right.empty() && left != right) {
                 entity.properties.push_back(referenceProperty("m_RoomLeft", left, true));
                 entity.properties.push_back(referenceProperty("m_RoomRight", right, true));
             } else {
                 ++gatesWithoutRooms;
+            }
+            const auto addFade = [&entity](const std::string& name, const Json::Gate::Side& side) {
+                entity.properties.push_back({"m_v" + name + "FadeAngles", "SVector2",
+                    R"({"x":)" + number(side.fadeAngleMin) + R"(,"y":)" + number(side.fadeAngleMax) + "}"});
+                entity.properties.push_back(floatProperty("m_f" + name + "FadeLength", side.fadeLength));
+                entity.properties.push_back(floatProperty("m_f" + name + "FadeStart", side.fadeStart));
+            };
+            addFade("Left", gate.left);
+            addFade("Right", gate.right);
+            if (gate.disableCulling) {
+                entity.properties.push_back(boolProperty("m_bDisableCulling", true));
             }
             entity.extra = R"(,"subsets":{"Gates":[")" + std::string(ROOT_ID) + R"("]})";
             entities.push_back(std::move(entity));
@@ -1198,7 +1273,7 @@ namespace GlacierBrick {
                     entity.properties = {transformProperty(relativeTo(parent, world)),
                         {"m_eLightType", "ILightEntity.ELightType", quoted(light.lightType)},
                         {"m_diffuseColor", "SColorRGB", quoted(hexColor(light.color))},
-                        floatProperty("m_fDiffusePower", light.power * SCENE_LIGHT_SCALE),
+                        floatProperty("m_fDiffusePower", lampPower(light.power, light.range)),
                         {"m_vNearAttenuation", "SVector2", R"({"x":0.01,"y":0.02})"},
                         {"m_vFarAttenuation", "SVector2",
                             R"({"x":)" + number(std::min(0.03f, light.range)) + R"(,"y":)" + number(light.range) + "}"},

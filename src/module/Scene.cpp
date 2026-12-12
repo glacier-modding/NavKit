@@ -144,6 +144,7 @@ void Scene::loadRoomsAndVolumes(
     const std::function<void()>& errorCallback, simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument) {
     gates.clear();
     rooms.clear();
+    roomVolumes.clear();
     aiAreaWorlds.clear();
     aiAreas.clear();
     volumeBoxes.clear();
@@ -162,6 +163,16 @@ void Scene::loadRoomsAndVolumes(
         section = "Rooms";
         Logger::log(NK_INFO, "Loading Rooms.");
         rooms = Json::Rooms(jsonDocument["rooms"].get_array()).rooms;
+        section = "Room Volumes";
+        // Optional: scenes extracted before this field existed don't have it.
+        if (simdjson::ondemand::array roomVolumesJson;
+            jsonDocument["roomVolumes"].get_array().get(roomVolumesJson) == simdjson::SUCCESS) {
+            roomVolumes = Json::RoomVolumes(roomVolumesJson).roomVolumes;
+        } else if (!rooms.empty()) {
+            Logger::log(NK_INFO,
+                "The scene was extracted without its room volumes and the rooms of its gates, so an exported mod's "
+                "rooms may disappear from some places. Extract the scene again to get them.");
+        }
         section = "AI Area Worlds";
         Logger::log(NK_INFO, "Loading AI Area Worlds.");
         aiAreaWorlds = Json::AiAreaWorlds(jsonDocument["aiAreaWorld"].get_array()).aiAreaWorlds;
@@ -441,6 +452,14 @@ bool Scene::saveScene(const std::string& fileName) const {
         separator = ",";
     }
 
+    ss << R"(],"roomVolumes":[)";
+    separator = "";
+    for (const auto& roomVolume : roomVolumes) {
+        ss << separator;
+        roomVolume.writeJson(ss);
+        separator = ",";
+    }
+
     ss << R"(],"aiAreaWorld":[)";
     separator = "";
     for (auto& aiAreaWorld : aiAreaWorlds) {
@@ -632,6 +651,7 @@ void Scene::clear() {
     game = GAME_HM3;
     gates.clear();
     rooms.clear();
+    roomVolumes.clear();
     aiAreaWorlds.clear();
     aiAreas.clear();
     volumeBoxes.clear();

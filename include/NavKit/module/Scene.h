@@ -83,6 +83,7 @@ public:
 
     std::vector<Json::Gate> gates;
     std::vector<Json::Room> rooms;
+    std::vector<Json::RoomVolume> roomVolumes;
     std::vector<Json::AiAreaWorld> aiAreaWorlds;
     std::vector<Json::AiArea> aiAreas;
     std::vector<Json::Entity> volumeBoxes;

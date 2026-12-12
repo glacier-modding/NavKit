@@ -72,6 +72,7 @@ GlacierBrick::Scene BrickExport::brickScene(const Scene& scene) {
     // Backdrops are visible meshes that the navmesh leaves out, such as distant buildings.
     brick.meshes.insert(brick.meshes.end(), scene.backdrops.begin(), scene.backdrops.end());
     brick.rooms = scene.rooms;
+    brick.roomVolumes = scene.roomVolumes;
     brick.gates = scene.gates;
     brick.aiAreaWorlds = scene.aiAreaWorlds;
     brick.aiAreas = scene.aiAreas;

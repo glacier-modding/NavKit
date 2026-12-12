@@ -849,6 +849,9 @@ namespace {
         check(hiddenCount(helper) == hiddenCount(solid) + 1 &&
                 helper.find(R"("m_CollisionResourceID")") != std::string::npos,
             "a helper mesh should not be seen, but keep its collision");
+        helpers.meshes[0].entity.name = "fx_box_1m";
+        check(hiddenCount(GlacierBrick::build(helpers, resources, "Test").json) == hiddenCount(solid) + 1,
+            "the plain shape of an effect should not be seen");
         check(result.meshCount == 1 && result.json.find("Missing") == std::string::npos,
             "a mesh whose PRIM wasn't converted should be left out");
         check(result.json.find("geometrytemplatenocoll.template?/geomentity01.entitytemplate].pc_entitytype") !=
@@ -884,6 +887,101 @@ namespace {
         check(json.find(solid.aloc) != std::string::npos &&
                 json.find(R"("m_CollisionResourceID")") == json.rfind(R"("m_CollisionResourceID")"),
             "only a tile with an ALOC should have collision");
+    }
+
+    void testGlacierBrickRoomVolumes() {
+        // A tent that is more than its box, the outside, and a smaller outside room for a cutscene.
+        const simdjson::padded_string input(std::string(R"({"gates":[{"id":"00000000000000b1","name":"Door",)") +
+            R"("position":{"x":0,"y":0,"z":1},"rotation":{"x":0,"y":0,"z":0,"w":1},)" +
+            R"("bboxCenter":{"x":0,"y":0,"z":0},"bboxHalfSize":{"x":1,"y":0.1,"z":1},)" +
+            R"("roomLeft":"00000000000000a3","fadeAnglesLeft":{"x":0,"y":45},"fadeLengthLeft":0.2,"fadeStartLeft":0,)" +
+            R"("roomRight":"00000000000000a1","fadeAnglesRight":{"x":0,"y":30},"fadeLengthRight":2,)" +
+            R"("fadeStartRight":0,"disableCulling":true}],)" +
+            R"("roomVolumes":[{"id":"00000000000000d1","name":"RoomInclude","room":"00000000000000a1",)" +
+            R"("isInclude":true,"position":{"x":10,"y":21,"z":2},"rotation":{"x":0,"y":0,"z":0,"w":1},)" +
+            R"("size":{"x":4,"y":6,"z":4}},{"id":"00000000000000d2","name":"RoomExclude","room":"00000000000000a1",)" +
+            R"("isInclude":false,"position":{"x":10,"y":23,"z":2},"rotation":{"x":0,"y":0,"z":0,"w":1},)" +
+            R"("size":{"x":4,"y":2,"z":4}}]})");
+        simdjson::ondemand::parser sceneParser;
+        simdjson::ondemand::document document = sceneParser.iterate(input);
+        GlacierBrick::Scene scene;
+        scene.game = GlacierBrick::GAME_HM3;
+        scene.gates = Json::Gates(document["gates"].get_array()).gates;
+        scene.roomVolumes = Json::RoomVolumes(document["roomVolumes"].get_array()).roomVolumes;
+        // What is saved loads the same.
+        std::ostringstream saved;
+        saved << R"({"gates":[)";
+        scene.gates.front().writeJson(saved);
+        saved << R"(],"roomVolumes":[)";
+        scene.roomVolumes.back().writeJson(saved);
+        saved << "]}";
+        const simdjson::padded_string savedInput(saved.str());
+        simdjson::ondemand::document savedDocument = sceneParser.iterate(savedInput);
+        const Json::Gate savedGate = Json::Gates(savedDocument["gates"].get_array()).gates.front();
+        const Json::RoomVolume savedVolume =
+            Json::RoomVolumes(savedDocument["roomVolumes"].get_array()).roomVolumes.front();
+        check(savedGate.left.room == "00000000000000a3" && savedGate.left.fadeAngleMax == 45.0f &&
+                savedGate.right.fadeLength == 2.0f && savedGate.disableCulling &&
+                savedVolume.room == "00000000000000a1" && !savedVolume.isInclude && savedVolume.size.y == 2.0f,
+            "a saved gate and room volume should load as they were");
+
+        const auto extent = [](const float size) { return Json::Vec3Wrapped{"SVector3", {size, size, size}}; };
+        // The second is another tent of the same template, far away.
+        scene.rooms = {
+            {"00000000000000a1", "Tent", {10.0f, 10.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, extent(-5), extent(5)},
+            {"00000000000000a1", "Tent", {90.0f, 90.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, extent(-5), extent(5)},
+            {"00000000000000a2", "FakeOutside", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, extent(-50), extent(50)},
+            {"00000000000000a3", "Outside", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, extent(-500), extent(500)}};
+        Json::Light lamp;
+        lamp.id = "00000000000000c1";
+        lamp.name = "Included";
+        lamp.lightType = "LT_OMNI";
+        lamp.transform.t = {10.0f, 19.0f, 2.0f};
+        lamp.range = 10.0f;
+        lamp.power = 20.0f;
+        Json::Light excluded = lamp;
+        excluded.range = 40.0f;
+        excluded.id = "00000000000000c2";
+        excluded.name = "Excluded";
+        excluded.transform.t = {10.0f, 23.0f, 2.0f};
+        scene.lights = {lamp, excluded};
+        const GlacierBrick::Result result = GlacierBrick::build(scene, {}, "Test");
+
+        const simdjson::padded_string brick(result.json);
+        simdjson::ondemand::parser parser;
+        simdjson::ondemand::document brickDocument = parser.iterate(brick);
+        std::map<std::string, std::string> entities; // by name
+        for (auto field : brickDocument["entities"].get_object()) {
+            simdjson::ondemand::object entity = field.value().get_object();
+            const std::string text(entity.raw_json().value());
+            entity.reset();
+            entities[std::string(std::string_view(entity["name"]))] = text;
+        }
+        const auto refersTo = [&](const std::string& name, const std::string& property, const std::string& id) {
+            const std::string& entity = entities.at(name);
+            const size_t at = entity.find(quote(property));
+            return at != std::string::npos && entity.substr(at, 120).find(quote(id)) != std::string::npos;
+        };
+        check(std::ranges::none_of(result.warnings,
+                  [](const std::string& warning) { return warning.find("gates") != std::string::npos; }) &&
+                refersTo("Door", "m_RoomLeft", "00000000000000a3") &&
+                refersTo("Door", "m_RoomRight", "00000000000000a1") &&
+                entities.at("Door").find("m_bDisableCulling") != std::string::npos,
+            "a gate should have the rooms that the scene says: " + entities.at("Door"));
+        check(entities.at("RoomInclude").find("zroomincludeentity") != std::string::npos &&
+                entities.at("RoomInclude").find("m_vGlobalSize") != std::string::npos &&
+                refersTo("RoomInclude", "m_eidParent", "00000000000000a1") &&
+                entities.at("RoomExclude").find("zroomexcludeentity") != std::string::npos,
+            "a room should have the volumes that add to it and cut from it: " + entities.at("RoomInclude"));
+        check(refersTo("Included", "m_eidParent", "00000000000000a1"),
+            "what is in a volume that adds to a room should be in the room");
+        check(refersTo("Excluded", "m_eidParent", "00000000000000a3"),
+            "what is in a volume cut from a room should be in the largest outside room");
+        check(
+            entities.at("Included").find(R"("m_fDiffusePower":{"type":"float32","value":600})") != std::string::npos &&
+                entities.at("Excluded").find(R"("m_fDiffusePower":{"type":"float32","value":37.5})") !=
+                    std::string::npos,
+            "a lamp that lights from farther away should get less power: " + entities.at("Excluded"));
     }
 
     void testGlacierBrickRoomsAndLights() {
@@ -962,6 +1060,9 @@ namespace {
                         return warning.find("1 of the scene's 3 gates") != std::string::npos;
                     }),
             "a gate inside one room should have no rooms, with a warning");
+        check(inner.find("m_vLeftFadeAngles") != std::string::npos &&
+                inner.find("m_fRightFadeLength") != std::string::npos,
+            "a gate should fade as the gates of the game's levels do: " + inner);
         check(entities.at("South").front().find("m_bCSMRoom") != std::string::npos, "the sun should reach into rooms");
 
         const std::vector<std::string>& tiles = entities.at("Tile");
@@ -1123,7 +1224,7 @@ namespace {
             "a cut-out material should have a shader of its own");
 
         // What is drawn over what is behind it, by the material's class and whether it is lit.
-        const auto kindOf = [](const uint32_t flags, const uint32_t drawClass) {
+        const auto kindOf = [](const uint32_t flags, const uint32_t drawClass, const float blur = 0) {
             GlacierMaterial::Material other;
             other.flags = flags;
             other.drawClass = drawClass;
@@ -1132,6 +1233,7 @@ namespace {
             other.properties["maptex_emissive"].textures = {"GLOW"};
             other.properties["emissive_intensity"].values = {20};
             other.properties["alpha_scale"].values = {0.75f};
+            other.properties["blur_scale"].values = {blur};
             return GlacierMaterial::surfaceOf(other);
         };
         using GlacierMaterial::Blend;
@@ -1140,6 +1242,9 @@ namespace {
                 kindOf(0, 0x0A).blend == Blend::Translucent && kindOf(0, 0x0C).blend == Blend::Additive &&
                 kindOf(GlacierMaterial::Material::flagRefraction, 0x08).blend == Blend::Translucent,
             "the material's class was read wrongly");
+        check(kindOf(GlacierMaterial::Material::flagRefraction, 0x08, 1.65f).blend == Blend::Translucent &&
+                kindOf(GlacierMaterial::Material::flagRefraction, 0x08, 4.0f).blend == Blend::None,
+            "frosted plastic that hides what is behind it should be opaque");
         const auto onlyLights = [](const uint32_t flags, const uint32_t drawClass) {
             GlacierMaterial::Material effect;
             effect.flags = flags;
@@ -5469,6 +5574,7 @@ void runDomainTests() {
     run("Glacier brick of converted PRIMs", testGlacierBrickConvertedPrims);
     run("Glacier brick of a terrain's ground", testGlacierBrickGround);
     run("Glacier brick rooms, gates and lights", testGlacierBrickRoomsAndLights);
+    run("Glacier brick room volumes", testGlacierBrickRoomVolumes);
     run("Glacier textures", testGlacierTextures);
     run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);

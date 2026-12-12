@@ -356,7 +356,17 @@ void Json::Gate::writeJson(std::ostream& f) const {
     bboxCenter.writeJson(f, "bboxCenter");
     f << ",";
     bboxHalfSize.writeJson(f, "bboxHalfSize");
-    f << "}";
+    const auto writeSide = [&f](const std::string& name, const Side& side) {
+        if (!side.room.empty()) {
+            f << R"(,"room)" << name << R"(":")" << escaped(side.room) << '"';
+        }
+        f << R"(,"fadeAngles)" << name << R"(":{"x":)" << side.fadeAngleMin << R"(,"y":)" << side.fadeAngleMax
+          << R"(},"fadeLength)" << name << R"(":)" << side.fadeLength << R"(,"fadeStart)" << name << R"(":)"
+          << side.fadeStart;
+    };
+    writeSide("Left", left);
+    writeSide("Right", right);
+    f << R"(,"disableCulling":)" << (disableCulling ? "true" : "false") << "}";
 }
 
 void Json::Gate::readJson(simdjson::ondemand::object json) {
@@ -371,6 +381,64 @@ void Json::Gate::readJson(simdjson::ondemand::object json) {
     }
     if (json["bboxHalfSize"].error() == simdjson::SUCCESS) {
         bboxHalfSize.readJson(json["bboxHalfSize"]);
+    }
+    // Optional: scenes extracted before these fields existed don't have them.
+    const auto readSide = [&json](const std::string& name, Side& side) {
+        if (std::string_view room; json["room" + name].get_string().get(room) == simdjson::SUCCESS) {
+            side.room = std::string(room);
+        }
+        double value;
+        if (simdjson::ondemand::object angles;
+            json["fadeAngles" + name].get_object().get(angles) == simdjson::SUCCESS) {
+            if (angles["x"].get_double().get(value) == simdjson::SUCCESS) {
+                side.fadeAngleMin = static_cast<float>(value);
+            }
+            if (angles["y"].get_double().get(value) == simdjson::SUCCESS) {
+                side.fadeAngleMax = static_cast<float>(value);
+            }
+        }
+        if (json["fadeLength" + name].get_double().get(value) == simdjson::SUCCESS) {
+            side.fadeLength = static_cast<float>(value);
+        }
+        if (json["fadeStart" + name].get_double().get(value) == simdjson::SUCCESS) {
+            side.fadeStart = static_cast<float>(value);
+        }
+    };
+    readSide("Left", left);
+    readSide("Right", right);
+    if (bool value; json["disableCulling"].get_bool().get(value) == simdjson::SUCCESS) {
+        disableCulling = value;
+    }
+}
+
+void Json::RoomVolume::writeJson(std::ostream& f) const {
+    f << R"({"id":")" << escaped(id) << R"(","name":")" << escaped(name) << R"(","room":")" << escaped(room)
+      << R"(","isInclude":)" << (isInclude ? "true" : "false") << ",";
+    position.writeJson(f);
+    f << ",";
+    rotation.writeJson(f);
+    f << ",";
+    size.writeJson(f, "size");
+    f << "}";
+}
+
+void Json::RoomVolume::readJson(simdjson::ondemand::object json) {
+    id = getValue(json, "id");
+    name = getValue(json, "name");
+    room = getValue(json, "room");
+    isInclude = json["isInclude"].get_bool().value();
+    const simdjson::ondemand::object positionJson = json["position"];
+    position.readJson(positionJson);
+    const simdjson::ondemand::object rotationJson = json["rotation"];
+    rotation.readJson(rotationJson);
+    size.readJson(json["size"]);
+}
+
+Json::RoomVolumes::RoomVolumes(simdjson::ondemand::array roomVolumesJson) {
+    for (simdjson::simdjson_result<simdjson::ondemand::value> volumeJson : roomVolumesJson) {
+        RoomVolume volume;
+        volume.readJson(volumeJson.get_object().value());
+        roomVolumes.push_back(volume);
     }
 }
 
