@@ -646,6 +646,36 @@ namespace Json {
         std::vector<VoxelSpace> voxelSpaces{};
     };
 
+    // A ZLightEntity. NavKitSDKMod sends each light with all its properties; NavKit keeps the ones it draws the scene
+    // with in "Rendered" view and that the .blend export makes Blender lights of. A light shines along its -z axis.
+    class Light : public CrowdEntityIdentity {
+    public:
+        Transform transform{};
+        std::string lightType = "LT_OMNI"; // ILightEntity.ELightType: LT_DIRECTIONAL, LT_OMNI, LT_SPOT, ...
+        Vec3 color{1, 1, 1}; // m_diffuseColor
+        float power = 1.0f; // m_fDiffusePower
+        float range = 0.0f; // m_vFarAttenuation's far end, in metres; 0 when it has none
+        // A spot's full angles in degrees, from m_vAngularAttenuation's half angles in radians; 0 when it has none.
+        float coneAngle = 0.0f;
+        float coneInnerAngle = 0.0f;
+        // m_vBoxSize: the box, centred on the light, outside which a directional light lights nothing.
+        Vec3 boxSize{};
+        bool visible = true; // m_bVisible
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class Lights {
+    public:
+        Lights() = default;
+
+        explicit Lights(simdjson::ondemand::array lightsJson);
+
+        std::vector<Light> lights{};
+    };
+
     class CrowdTeleport : public CrowdEntityIdentity {
     public:
         std::optional<Entity> exitZone{};

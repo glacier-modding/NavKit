@@ -116,6 +116,12 @@ wxMenuBar* Menu::createMenuBar() {
     auto* view = new wxMenu();
     view->AppendCheckItem(IDM_VIEW_ORTHOGRAPHIC_TOP_VIEW, "&Orthographic Top View");
     view->AppendSeparator();
+    view->AppendRadioItem(IDM_VIEW_MATERIAL_PREVIEW, "&Material Preview");
+    view->AppendRadioItem(IDM_VIEW_RENDERED, "&Rendered");
+    view->Check(Renderer::getInstance().viewMode == Renderer::ViewMode::RENDERED ? IDM_VIEW_RENDERED
+                                                                                 : IDM_VIEW_MATERIAL_PREVIEW,
+        true);
+    view->AppendSeparator();
     auto* sceneView = new wxMenu();
     sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_BBOX, "Show &Bounding Box")->Check();
     sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_AXES, "Show &Axes")->Check();
@@ -628,6 +634,18 @@ int Menu::handleMenuClicked(const int menuId) {
             frame->GetMenuBar()->Check(IDM_VIEW_ORTHOGRAPHIC_TOP_VIEW, renderer.orthographicTopView);
         }
         Logger::log(NK_INFO, "Orthographic Top View %s", renderer.orthographicTopView ? "ON" : "OFF");
+        break;
+    }
+
+    case IDM_VIEW_MATERIAL_PREVIEW:
+    case IDM_VIEW_RENDERED: {
+        const bool rendered = menuId == IDM_VIEW_RENDERED;
+        Renderer::getInstance().setViewMode(
+            rendered ? Renderer::ViewMode::RENDERED : Renderer::ViewMode::MATERIAL_PREVIEW);
+        if (wxFrame* frame = getMainFrame(); frame && frame->GetMenuBar()) {
+            frame->GetMenuBar()->Check(menuId, true);
+        }
+        Logger::log(NK_INFO, "View: %s", rendered ? "Rendered" : "Material Preview");
         break;
     }
 

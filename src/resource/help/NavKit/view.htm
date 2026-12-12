@@ -12,6 +12,15 @@
 <p>Switches the camera to look straight down on the scene, or back.</p>
 <p>Centres the top view on the point the camera was looking at. Turning it off puts the camera back where it was.</p>
 
+<h3><a name="material-preview">Material Preview</a></h3>
+<p>Lights the scene mesh with one fixed light from above, so every surface's shape and texture is easy to see. This is the default.</p>
+
+<h3><a name="rendered">Rendered</a></h3>
+<p>Lights the scene mesh with the scene's own lights, as the game does: the 32 lights that reach nearest the camera. Each light has its colour, power, range and spot cone from the game, and a directional light lights only inside its box, as in the game, so a sun whose box covers the level lights all of it.</p>
+<p>The view adapts to the light where the camera is, as the eye does in the game: in a dark place, the little light there shows the surfaces, and in a bright one the view darkens so that they are not white. It takes about a second to adapt as the camera moves. Hidden lights, and environment lights, which light reflections in the game, are left out.</p>
+<p>Scenes extracted before NavKit read the lights don't have them, and look as they do in Material Preview: extract the scene again to get its lights. A .blend built from a scene with lights has them too, in its Lights collection, so they light Blender's Rendered view.</p>
+<p>NavKit remembers which of the two you chose.</p>
+
 <h3><a name="show-bounding-box">Show Bounding Box</a></h3>
 <p>Shows or hides the scene bounding box.</p>
 <p>Makes it easier to check scene bounds in the viewport.</p>

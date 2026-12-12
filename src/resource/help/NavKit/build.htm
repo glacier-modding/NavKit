@@ -29,6 +29,7 @@
 <h3><a name="build-blend-from-scene">Build Blend from Scene</a></h3>
 <p>Builds a Blender scene from the loaded scene.</p>
 <p>Exports scene geometry and supported scene content to Blender.</p>
+<p>The scene's visible lights go in a Lights collection, as Blender lights where they are, with their colour, range and cone: spots as spots, directional lights whose box covers a level as suns, other directional lights as area lights the size of their box's top, and the others as point lights. Their strength is relative to the scene's lights as in View &gt; Rendered. A scene without lights gets one sun, as before.</p>
 <p><b>Requirement:</b> Meet the same scene, game resource, and Blender setup requirements as Build GLB from Scene.</p>
 
 <h3><a name="build-navp-from-glb-and-scene">Build Navmesh from GLB and Scene</a></h3>

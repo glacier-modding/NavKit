@@ -1,6 +1,7 @@
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
 #include "../include/NavKit/util/GlacierBrick.h"
+#include "../include/NavKit/util/SceneLighting.h"
 #include "../include/NavKit/util/Threading.h"
 #include "../include/NavKit/UiIds.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
@@ -620,6 +621,93 @@ namespace {
                 written.find("00000000000000c3") == std::string::npos &&
                 written.ends_with(R"(],"pfBoxes":[],"pfSeedPoints":[]})"),
             "the ALOC extraction scene should have only the mesh with an ALOC: " + written.substr(0, 400));
+    }
+
+    void testSceneLights() {
+        // A light as NavKitSDKMod sends it: its world matrix and every property, as ResourceLib writes them.
+        const std::string sent =
+            R"({"id":"00000000000000a1","name":"Lamp","tblu":"00ABCDEF01234567",)"
+            R"("transform":{"x":{"x":1,"y":0,"z":0},"y":{"x":0,"y":1,"z":0},"z":{"x":0,"y":0,"z":1},)"
+            R"("t":{"x":4,"y":-2,"z":3}},"properties":{)"
+            R"("m_mTransform":{"type":"SMatrix43","data":{"XAxis":{"x":1,"y":0,"z":0}}},)"
+            R"("m_eLightType":{"type":"ILightEntity.ELightType","data":"LT_SPOT"},)"
+            R"("m_diffuseColor":{"type":"SColorRGB","data":{"r":1,"g":0.5,"b":0.25}},)"
+            R"("m_fDiffusePower":{"type":"float32","data":40},)"
+            R"("m_vFarAttenuation":{"type":"SVector2","data":{"x":2,"y":12}},)"
+            R"("m_vAngularAttenuation":{"type":"SVector2","data":{"x":0.2617994,"y":0.5235988}},)"
+            R"("m_vBoxSize":{"type":"SVector3","data":{"x":10,"y":10,"z":4}},)"
+            R"("m_bVisible":{"type":"bool","data":true}}})";
+        const auto light =
+            readJsonObject<Json::Light>(sent, [](Json::Light& value, auto json) { value.readJson(json); });
+        check(light.id == "00000000000000a1" && light.name == "Lamp" && light.lightType == "LT_SPOT",
+            "a light's identity and type should be read from what the SDK mod sends");
+        checkNear(light.color.y, 0.5f);
+        checkNear(light.power, 40.0f);
+        checkNear(light.range, 12.0f);
+        checkNear(light.coneAngle, 60.0f, 0.001f);
+        checkNear(light.coneInnerAngle, 30.0f, 0.001f);
+        checkNear(light.boxSize.z, 4.0f);
+        checkNear(light.transform.t.z, 3.0f);
+
+        std::ostringstream saved;
+        light.writeJson(saved);
+        const auto reread =
+            readJsonObject<Json::Light>(saved.str(), [](Json::Light& value, auto json) { value.readJson(json); });
+        check(reread.lightType == "LT_SPOT" && reread.tblu == light.tblu && reread.visible,
+            "a saved light should read back the same: " + saved.str());
+        checkNear(reread.color.z, 0.25f);
+        checkNear(reread.range, 12.0f);
+        checkNear(reread.coneAngle, 60.0f, 0.001f);
+        checkNear(reread.coneInnerAngle, 30.0f, 0.001f);
+        checkNear(reread.boxSize.x, 10.0f);
+
+        const auto hexColor = readJsonObject<Json::Light>(
+            R"({"id":"b","name":"Sun","properties":{"m_diffuseColor":{"type":"SColorRGB","data":"#ff8000"}}})",
+            [](Json::Light& value, auto json) { value.readJson(json); });
+        checkNear(hexColor.color.y, 128.0f / 255.0f);
+
+        Json::Light sun;
+        sun.lightType = "LT_DIRECTIONAL";
+        sun.power = 200.0f;
+        sun.transform.z = {0, 0, 1}; // shines down
+        Json::Light nearLight = light;
+        nearLight.transform.t = {1, 0, 0};
+        Json::Light farLight = light;
+        farLight.transform.t = {500, 0, 0};
+        Json::Light environment = light;
+        environment.lightType = "LT_ENVIRONMENT";
+        Json::Light off = light;
+        off.visible = false;
+        // A directional light that lights only a 2 m box, 100 m away: further from the camera than the spot.
+        Json::Light fill = sun;
+        fill.power = 40.0f;
+        fill.boxSize = {2, 2, 2};
+        fill.transform.t = {100, 0, 0};
+        const std::vector<Json::Light> lights{farLight, environment, fill, nearLight, off, sun};
+        const SceneLighting::ShaderLights selected = SceneLighting::select(lights, glm::vec3(0.0f), 3);
+        check(selected.size() == 3 && selected.kinds[0] == SceneLighting::DIRECTIONAL &&
+                selected.kinds[1] == SceneLighting::SPOT && selected.kinds[2] == SceneLighting::DIRECTIONAL,
+            "the sun, the light nearest the camera and then the boxed directional light should be selected, not "
+            "environment or hidden lights");
+        checkNear(selected.positions[1].x, 1.0f);
+        checkNear(selected.directions[0].y, -1.0f); // the game's -z is down, render -y
+        check(selected.halfSizes[0] == glm::vec3(0.0f) && selected.halfSizes[2] == glm::vec3(1.0f),
+            "a directional light's box should be passed as half its size, and none for a light without one");
+        // The 90th percentile of 40, 40, 40 and 200 is 40.
+        checkNear(SceneLighting::referencePower(lights), 40.0f);
+        checkNear(selected.colors[1].x, 1.0f);
+        checkNear(selected.colors[0].x, 5.0f);
+        const glm::vec3 render = SceneLighting::toRender(Json::Vec3(1, 2, 3));
+        check(render == glm::vec3(1, 3, -2), "game coordinates should map to render coordinates as the GLB's do");
+        checkNear(selected.cosOuter[1], std::cos(30.0f * std::numbers::pi_v<float> / 180.0f), 0.0001f);
+        checkNear(selected.cosInner[1], std::cos(15.0f * std::numbers::pi_v<float> / 180.0f), 0.0001f);
+        // At the camera: the sun (5), the spot 1 m away with a 12 m range ((11/12)^2 of 1 x 0.583 grey), not the
+        // boxed light 100 m away.
+        const float spotGrey = (1.0f + 0.5f + 0.25f) / 3.0f;
+        checkNear(SceneLighting::lightAt(selected, glm::vec3(0.0f)),
+            5.0f + spotGrey * (11.0f / 12.0f) * (11.0f / 12.0f), 0.001f);
+        checkNear(SceneLighting::exposureFor(4.0f), 0.25f);
+        checkNear(SceneLighting::exposureFor(0.0f), 100.0f);
     }
 
     void testGlacierBrickConvertedPrims() {
@@ -4967,6 +5055,7 @@ void runDomainTests() {
     run("Glacier brick of a First Light scene", testGlacierBrickFirstLight);
     run("Glacier brick of converted PRIMs", testGlacierBrickConvertedPrims);
     run("Meshes without collision", testMeshesWithoutCollision);
+    run("Scene lights", testSceneLights);
     run("JSON material-record round trips", testJsonMaterialRecords);
     run("Pathfinding box aggregation and fallback", testPathfindingBoxAggregation);
     run("Rooms and volumes load without map space configs", testRoomsAndVolumesLoadWithoutMapSpaceConfigs);

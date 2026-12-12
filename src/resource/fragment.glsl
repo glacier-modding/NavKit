@@ -21,6 +21,56 @@ uniform vec4 fogColor;
 uniform float fogStart;
 uniform float fogEnd;
 
+// View > Rendered: the scene's lights, in render coordinates, their colours scaled by power and exposure. With none,
+// the scene is lit by one fixed light, as in View > Material Preview.
+const int MAX_LIGHTS = 32;
+uniform int lightCount;
+uniform vec3 lightPositions[MAX_LIGHTS];
+uniform vec3 lightDirections[MAX_LIGHTS];
+// A directional light lights only inside its box, framed by its x and y axes and its -direction.
+uniform vec3 lightAxesX[MAX_LIGHTS];
+uniform vec3 lightAxesY[MAX_LIGHTS];
+uniform vec3 lightHalfSizes[MAX_LIGHTS];
+uniform vec3 lightColors[MAX_LIGHTS];
+uniform float lightRanges[MAX_LIGHTS];
+uniform float lightCosOuter[MAX_LIGHTS];
+uniform float lightCosInner[MAX_LIGHTS];
+uniform int lightKinds[MAX_LIGHTS]; // 0 directional, 1 point, 2 spot
+uniform float lightExposure;
+
+vec3 sceneLighting(vec3 norm) {
+    vec3 radiance = vec3(0.0);
+    for (int i = 0; i < lightCount; ++i) {
+        vec3 toLight;
+        float attenuation = 1.0;
+        if (lightKinds[i] == 0) {
+            toLight = -lightDirections[i];
+            vec3 halfSize = lightHalfSizes[i];
+            if (halfSize.x > 0.0) {
+                vec3 offset = FragPos - lightPositions[i];
+                vec3 local = abs(vec3(dot(offset, lightAxesX[i]), dot(offset, lightAxesY[i]),
+                    dot(offset, lightDirections[i])));
+                // Fades out over the last tenth of the box.
+                vec3 inside = clamp((halfSize - local) / max(halfSize * 0.1, vec3(0.001)), 0.0, 1.0);
+                attenuation = inside.x * inside.y * inside.z;
+            }
+        } else {
+            vec3 offset = lightPositions[i] - FragPos;
+            float distance = length(offset);
+            toLight = offset / max(distance, 0.0001);
+            float falloff = clamp(1.0 - distance / lightRanges[i], 0.0, 1.0);
+            attenuation = falloff * falloff;
+            if (lightKinds[i] == 2) {
+                float cosAngle = dot(-toLight, lightDirections[i]);
+                attenuation *= smoothstep(lightCosOuter[i], lightCosInner[i], cosAngle);
+            }
+        }
+        radiance += lightColors[i] * attenuation * max(dot(norm, toLight), 0.0);
+    }
+    // Exposure tone mapping, with a little ambient light so that unlit surfaces keep their shape.
+    return vec3(0.04) + (vec3(1.0) - exp(-radiance * lightExposure));
+}
+
 void main()
 {
     vec4 outputColor;
@@ -45,7 +95,7 @@ void main()
         vec3 lightDir = normalize(vec3(0.5, 0.866, 0.5));
         float diff = max(dot(norm, lightDir), 0.0);
         float ambientStrength = 0.1;
-        vec3 lightIntensity = vec3(ambientStrength + diff);
+        vec3 lightIntensity = lightCount > 0 ? sceneLighting(norm) : vec3(ambientStrength + diff);
 
         vec4 texColor;
         if (useTexture) {

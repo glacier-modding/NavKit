@@ -2708,6 +2708,118 @@ def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, spec
     log("TRACE", "Texture " + mati_hash + " applied to " + obj.name, "add_textures")
 
 
+def scene_light(light):
+    """A light of the scene in the form NavKit saves it, from that or from NavKitSDKMod's, which has its properties as
+    {"name": {"type": ..., "data": ...}}, as an extracted scene does until NavKit saves it."""
+    properties = light.get("properties")
+    if properties is None:
+        return light
+
+    def data(name, default=None):
+        value = (properties.get(name) or {}).get("data")
+        return default if value is None else value
+
+    def color(value):
+        if isinstance(value, str) and value.startswith("#") and len(value) >= 7:
+            return {axis: int(value[i:i + 2], 16) / 255 for axis, i in zip(("x", "y", "z"), (1, 3, 5))}
+        if isinstance(value, dict):
+            return {"x": value.get("r", 1.0), "y": value.get("g", 1.0), "z": value.get("b", 1.0)}
+        return {"x": 1.0, "y": 1.0, "z": 1.0}
+
+    far = data("m_vFarAttenuation", {})
+    angles = data("m_vAngularAttenuation", {})
+    return {
+        "id": light.get("id", ""), "name": light.get("name", ""), "transform": light.get("transform") or {},
+        "lightType": data("m_eLightType", "LT_OMNI"), "color": color(data("m_diffuseColor")),
+        "power": data("m_fDiffusePower", 1.0), "range": max(far.values()) if far else 0.0,
+        "coneAngle": math.degrees(2 * angles["y"]) if "y" in angles else 0.0,
+        "coneInnerAngle": math.degrees(2 * angles["x"]) if "x" in angles else 0.0,
+        "boxSize": data("m_vBoxSize", {}), "visible": data("m_bVisible", True),
+    }
+
+
+def lights_surfaces(light):
+    """Whether a light of the scene lights its surfaces: environment lights light reflections."""
+    color = light.get("color") or {}
+    return (light.get("visible", True) and light.get("power", 0) > 0 and light.get("lightType") != "LT_ENVIRONMENT"
+            and any(color.get(channel, 1) > 0 for channel in ("x", "y", "z")))
+
+
+def light_reference_power(lights):
+    """What a light's power is divided by, as NavKit's Rendered view does: the 90th percentile of the lights' powers,
+    so that most lights are lit as they look, rather than all of them by the scene's brightest."""
+    powers = sorted(light["power"] for light in lights)
+    return powers[(len(powers) - 1) * 9 // 10] if powers else 1.0
+
+
+# A directional light lights only its box. One whose box is at least this wide in metres lights the level, as a sun.
+SUN_BOX_SIZE = 1000.0
+
+
+def load_lights(lights):
+    """Adds the scene's lights to a Lights collection. Glacier's lights and Blender's both shine along their -z axis,
+    and the .blend is in game coordinates, so a light keeps its entity's world matrix, without its scale. A
+    directional light whose box is smaller than a level becomes an area light the size of the box's top, as it lights
+    only what is under that."""
+    lights_coll = bpy.data.collections.new("Lights")
+    bpy.context.scene.collection.children.link(lights_coll)
+    reference = light_reference_power(lights) or 1.0
+    for light in lights:
+        light_type = light.get("lightType", "LT_OMNI")
+        transform = light.get("transform") or {}
+        axes = [mathutils.Vector([transform.get(axis, {}).get(c, 0.0) for c in ("x", "y", "z")])
+                for axis in ("x", "y", "z")]
+        scales = [axis.length for axis in axes]
+        box = light.get("boxSize") or {}
+        box = [box.get(c, 0.0) * scale for c, scale in zip(("x", "y", "z"), scales)]
+        if light_type == "LT_DIRECTIONAL":
+            blender_type = 'SUN' if min(box) <= 0 or max(box) >= SUN_BOX_SIZE else 'AREA'
+        elif light_type in ("LT_SPOT", "LT_SQUARESPOT"):
+            blender_type = 'SPOT'
+        else:
+            blender_type = 'POINT'
+        name = light.get("name") or light.get("id") or "Light"
+        light_data = bpy.data.lights.new(name=name, type=blender_type)
+        color = light.get("color") or {}
+        light_data.color = (color.get("x", 1.0), color.get("y", 1.0), color.get("z", 1.0))
+        relative = light["power"] / reference
+        light_range = light.get("range") or 10.0
+        if blender_type == 'SUN':
+            light_data.energy = 4.0 * relative
+        elif blender_type == 'AREA':
+            light_data.shape = 'RECTANGLE'
+            light_data.size = box[0]
+            light_data.size_y = box[1]
+            # As bright on the ground as a sun of the same power.
+            light_data.energy = 4.0 * relative * box[0] * box[1]
+        else:
+            light_data.energy = 10.0 * relative * light_range * light_range
+            if hasattr(light_data, "use_custom_distance"):
+                light_data.use_custom_distance = True
+                light_data.cutoff_distance = light_range
+        if blender_type == 'SPOT':
+            outer = min(max(light.get("coneAngle") or 90.0, 1.0), 179.0)
+            inner = light.get("coneInnerAngle") or 0.0
+            light_data.spot_size = math.radians(outer)
+            light_data.spot_blend = min(max(1.0 - inner / outer, 0.0), 1.0) if 0 < inner < outer else 0.2
+        light_object = bpy.data.objects.new(name=name, object_data=light_data)
+        defaults = [mathutils.Vector((1, 0, 0)), mathutils.Vector((0, 1, 0)), mathutils.Vector((0, 0, 1))]
+        axes = [axis.normalized() if axis.length > 0 else default for axis, default in zip(axes, defaults)]
+        position = mathutils.Vector([transform.get("t", {}).get(c, 0.0) for c in ("x", "y", "z")])
+        if blender_type == 'AREA':
+            # The top of the box, shining down through it.
+            position = position + axes[2] * (box[2] / 2)
+        matrix = mathutils.Matrix.Identity(4)
+        for column, vector in enumerate(axes + [position]):
+            for row in range(3):
+                matrix[row][column] = vector[row]
+        light_object.matrix_world = matrix
+        light_object["navkit_light_type"] = light_type
+        light_object["navkit_power"] = light["power"]
+        lights_coll.objects.link(light_object)
+    log("INFO", "Added the scene's " + str(len(lights)) + " lights.", "glacier2glb")
+
+
 def get_local_space_bbox_center(obj):
     return 0.125 * sum((mathutils.Vector(ls_corner) for ls_corner in obj.bound_box), mathutils.Vector())
 
@@ -2975,6 +3087,12 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
                 data_to.materials.append(shading_mat_name)
             else:
                 log("WARNING", "Shading material " + shading_mat_name + " not found in res.blend", "glacier2glb")
+    # The scene's own lights light a .blend's Rendered view; without them, one sun lights the textured scene.
+    scene_lights = [light for light in map(scene_light, data.get('lights', [])) if lights_surfaces(light)] \
+        if output_to_blend else []
+    if scene_lights:
+        load_lights(scene_lights)
+    elif apply_textures:
         log("DEBUG", "Adding light", "glacier2glb")
 
         light_data = bpy.data.lights.new(name="Sun", type='SUN')

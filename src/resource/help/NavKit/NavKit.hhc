@@ -69,6 +69,8 @@
 <li><object type="text/sitemap"><param name="Name" value="View"><param name="Local" value="view.htm"></object>
 <ul>
 <li><object type="text/sitemap"><param name="Name" value="Orthographic Top View"><param name="Local" value="view.htm#orthographic-top-view"></object>
+<li><object type="text/sitemap"><param name="Name" value="Material Preview"><param name="Local" value="view.htm#material-preview"></object>
+<li><object type="text/sitemap"><param name="Name" value="Rendered"><param name="Local" value="view.htm#rendered"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Bounding Box"><param name="Local" value="view.htm#show-bounding-box"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Axes"><param name="Local" value="view.htm#show-axes"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Navmesh"><param name="Local" value="view.htm#show-navp"></object>

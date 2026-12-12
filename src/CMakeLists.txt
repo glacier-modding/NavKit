@@ -71,6 +71,7 @@ set(UTIL_SOURCES
         util/NavMeshTriangles.cpp
         util/Pathfinding.cpp
         util/ScatterData.cpp
+        util/SceneLighting.cpp
         util/UpdateChecker.cpp
 )
 add_library(NavKitLib STATIC

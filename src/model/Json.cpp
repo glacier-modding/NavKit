@@ -990,6 +990,189 @@ Json::VoxelSpaces::VoxelSpaces(simdjson::ondemand::array voxelSpacesJson) {
     }
 }
 
+namespace {
+    std::optional<double> jsonNumber(simdjson::ondemand::value value) {
+        if (double number; value.get_double().get(number) == simdjson::SUCCESS) {
+            return number;
+        }
+        return std::nullopt;
+    }
+
+    // An SColorRGB as ResourceLib writes it ({"r","g","b"} from 0 to 1) or as an entity's "#rrggbb".
+    std::optional<Json::Vec3> jsonColor(simdjson::ondemand::value value) {
+        if (std::string_view hex; value.get_string().get(hex) == simdjson::SUCCESS) {
+            if (hex.size() >= 7 && hex[0] == '#') {
+                const auto channel = [&](const size_t at) {
+                    return static_cast<float>(std::stoi(std::string(hex.substr(at, 2)), nullptr, 16)) / 255.0f;
+                };
+                return Json::Vec3(channel(1), channel(3), channel(5));
+            }
+            return std::nullopt;
+        }
+        simdjson::ondemand::object object;
+        if (value.get_object().get(object) != simdjson::SUCCESS) {
+            return std::nullopt;
+        }
+        Json::Vec3 color{1, 1, 1};
+        for (auto field : object) {
+            std::string_view key;
+            if (field.unescaped_key().get(key) != simdjson::SUCCESS) {
+                continue;
+            }
+            const std::optional<double> number = jsonNumber(field.value());
+            if (!number) {
+                continue;
+            }
+            if (key == "r" || key == "x") {
+                color.x = static_cast<float>(*number);
+            } else if (key == "g" || key == "y") {
+                color.y = static_cast<float>(*number);
+            } else if (key == "b" || key == "z") {
+                color.z = static_cast<float>(*number);
+            }
+        }
+        return color;
+    }
+
+    // The far end of an attenuation vector: its largest component.
+    std::optional<float> jsonVectorMax(simdjson::ondemand::value value) {
+        simdjson::ondemand::object object;
+        if (value.get_object().get(object) != simdjson::SUCCESS) {
+            return std::nullopt;
+        }
+        std::optional<float> largest;
+        for (auto field : object) {
+            if (const std::optional<double> number = jsonNumber(field.value())) {
+                largest = std::max(largest.value_or(static_cast<float>(*number)), static_cast<float>(*number));
+            }
+        }
+        return largest;
+    }
+} // namespace
+
+void Json::Light::readJson(simdjson::ondemand::object json) {
+    // The SDK mod's lights have their properties as {"name":{"type":...,"data":...}}; a saved scene has the fields.
+    for (auto field : json) {
+        std::string_view key;
+        if (field.unescaped_key().get(key) != simdjson::SUCCESS) {
+            continue;
+        }
+        simdjson::ondemand::value value = field.value();
+        if (key == "id" || key == "name" || key == "tblu") {
+            if (std::string_view text; value.get_string().get(text) == simdjson::SUCCESS) {
+                (key == "id" ? id : key == "name" ? name : tblu) = text;
+            }
+        } else if (key == "transform") {
+            if (simdjson::ondemand::object object; value.get_object().get(object) == simdjson::SUCCESS) {
+                transform.readJson(object);
+            }
+        } else if (key == "lightType") {
+            if (std::string_view text; value.get_string().get(text) == simdjson::SUCCESS) {
+                lightType = text;
+            }
+        } else if (key == "color") {
+            if (const std::optional<Vec3> parsed = jsonColor(value)) {
+                color = *parsed;
+            }
+        } else if (key == "power" || key == "range" || key == "coneAngle" || key == "coneInnerAngle") {
+            if (const std::optional<double> number = jsonNumber(value)) {
+                (key == "power"              ? power
+                        : key == "range"     ? range
+                        : key == "coneAngle" ? coneAngle
+                                             : coneInnerAngle) = static_cast<float>(*number);
+            }
+        } else if (key == "boxSize") {
+            if (simdjson::ondemand::object object; value.get_object().get(object) == simdjson::SUCCESS) {
+                boxSize.readJson(object);
+            }
+        } else if (key == "visible") {
+            if (bool flag; value.get_bool().get(flag) == simdjson::SUCCESS) {
+                visible = flag;
+            }
+        } else if (key == "properties") {
+            simdjson::ondemand::object properties;
+            if (value.get_object().get(properties) != simdjson::SUCCESS) {
+                continue;
+            }
+            for (auto property : properties) {
+                std::string_view propertyName;
+                simdjson::ondemand::object propertyObject;
+                if (property.unescaped_key().get(propertyName) != simdjson::SUCCESS ||
+                    property.value().get_object().get(propertyObject) != simdjson::SUCCESS) {
+                    continue;
+                }
+                simdjson::ondemand::value data;
+                if (propertyObject["data"].get(data) != simdjson::SUCCESS) {
+                    continue;
+                }
+                if (propertyName == "m_eLightType") {
+                    if (std::string_view text; data.get_string().get(text) == simdjson::SUCCESS) {
+                        lightType = text;
+                    }
+                } else if (propertyName == "m_diffuseColor") {
+                    if (const std::optional<Vec3> parsed = jsonColor(data)) {
+                        color = *parsed;
+                    }
+                } else if (propertyName == "m_fDiffusePower") {
+                    if (const std::optional<double> number = jsonNumber(data)) {
+                        power = static_cast<float>(*number);
+                    }
+                } else if (propertyName == "m_vFarAttenuation") {
+                    if (const std::optional<float> farEnd = jsonVectorMax(data)) {
+                        range = *farEnd;
+                    }
+                } else if (propertyName == "m_vAngularAttenuation") {
+                    // The half angles, in radians, where a spot starts to fade (x) and where it ends (y).
+                    simdjson::ondemand::object angles;
+                    if (data.get_object().get(angles) == simdjson::SUCCESS) {
+                        constexpr double degreesPerHalfRadian = 360.0 / 3.14159265358979323846;
+                        for (auto angle : angles) {
+                            std::string_view axis;
+                            const std::optional<double> number = angle.unescaped_key().get(axis) == simdjson::SUCCESS
+                                ? jsonNumber(angle.value())
+                                : std::nullopt;
+                            if (number && axis == "x") {
+                                coneInnerAngle = static_cast<float>(*number * degreesPerHalfRadian);
+                            } else if (number && axis == "y") {
+                                coneAngle = static_cast<float>(*number * degreesPerHalfRadian);
+                            }
+                        }
+                    }
+                } else if (propertyName == "m_vBoxSize") {
+                    simdjson::ondemand::object size;
+                    if (data.get_object().get(size) == simdjson::SUCCESS) {
+                        boxSize.readJson(size);
+                    }
+                } else if (propertyName == "m_bVisible") {
+                    if (bool flag; data.get_bool().get(flag) == simdjson::SUCCESS) {
+                        visible = flag;
+                    }
+                }
+            }
+        }
+    }
+}
+
+void Json::Light::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    transform.writeJson(f);
+    f << R"(,"lightType":")" << escaped(lightType) << R"(",)";
+    color.writeJson(f, "color");
+    f << R"(,"power":)" << power << R"(,"range":)" << range << R"(,"coneAngle":)" << coneAngle
+      << R"(,"coneInnerAngle":)" << coneInnerAngle << ",";
+    boxSize.writeJson(f, "boxSize");
+    f << R"(,"visible":)" << (visible ? "true" : "false") << "}";
+}
+
+Json::Lights::Lights(simdjson::ondemand::array lightsJson) {
+    for (auto lightJsonResult : lightsJson) {
+        Light light;
+        light.readJson(lightJsonResult.get_object().value());
+        lights.push_back(light);
+    }
+}
+
 void Json::CrowdTeleport::readJson(simdjson::ondemand::object json) {
     CrowdEntityIdentity::readJson(json);
     exitZone = readNullableObject<Entity>(json, "exitZone");

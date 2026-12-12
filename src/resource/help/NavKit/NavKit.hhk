@@ -77,6 +77,8 @@
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl"><param name="Local" value="file.htm#open-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl from Rpkg"><param name="Local" value="file.htm#open-voxl-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Orthographic Top View"><param name="Local" value="view.htm#orthographic-top-view"></object>
+<li><object type="text/sitemap"><param name="Name" value="Material Preview"><param name="Local" value="view.htm#material-preview"></object>
+<li><object type="text/sitemap"><param name="Name" value="Rendered"><param name="Local" value="view.htm#rendered"></object>
 <li><object type="text/sitemap"><param name="Name" value="Planner Excluded Area"><param name="Local" value="edit.htm#planner-excluded-area"></object>
 <li><object type="text/sitemap"><param name="Name" value="Projects"><param name="Local" value="voxl.htm#voxl-projects"></object>
 <li><object type="text/sitemap"><param name="Name" value="Purple and other inset squares"><param name="Local" value="crmd.htm#purple-and-other-inset-squares"></object>

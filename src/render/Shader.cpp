@@ -82,8 +82,30 @@ void Shader::setFloat(const std::string& name, const float value) const {
     glUniform1f(glGetUniformLocation(ID, name.c_str()), value);
 }
 
+void Shader::setVec3(const std::string& name, const glm::vec3& value) const {
+    glUniform3fv(glGetUniformLocation(ID, name.c_str()), 1, &value[0]);
+}
+
 void Shader::setVec4(const std::string& name, const glm::vec4& value) const {
     glUniform4fv(glGetUniformLocation(ID, name.c_str()), 1, &value[0]);
+}
+
+void Shader::setVec3Array(const std::string& name, const std::vector<glm::vec3>& values) const {
+    if (!values.empty()) {
+        glUniform3fv(glGetUniformLocation(ID, name.c_str()), static_cast<GLsizei>(values.size()), &values[0][0]);
+    }
+}
+
+void Shader::setFloatArray(const std::string& name, const std::vector<float>& values) const {
+    if (!values.empty()) {
+        glUniform1fv(glGetUniformLocation(ID, name.c_str()), static_cast<GLsizei>(values.size()), values.data());
+    }
+}
+
+void Shader::setIntArray(const std::string& name, const std::vector<int>& values) const {
+    if (!values.empty()) {
+        glUniform1iv(glGetUniformLocation(ID, name.c_str()), static_cast<GLsizei>(values.size()), values.data());
+    }
 }
 
 void Shader::setMat3(const std::string& name, const glm::mat3& mat) const {

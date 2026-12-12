@@ -29,6 +29,9 @@
 #include "../../include/NavKit/module/WxApplication.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/Math.h"
+#include "../../include/NavKit/util/SceneLighting.h"
+#include "../../include/NavKit/UiIds.h"
+#include <wx/menu.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -199,6 +202,13 @@ void Renderer::closeWindow() const {
 void Renderer::loadSettings() {
     const PersistedSettings& persistedSettings = PersistedSettings::getInstance();
     initFrameRate(static_cast<float>(atof(persistedSettings.getValue("Renderer", "frameRate", "-1.0f"))));
+    viewMode = strcmp(persistedSettings.getValue("Renderer", "viewMode", "MATERIAL_PREVIEW"), "RENDERED") == 0
+        ? ViewMode::RENDERED
+        : ViewMode::MATERIAL_PREVIEW;
+    if (wxFrame* frame = getMainFrame(); frame && frame->GetMenuBar()) {
+        frame->GetMenuBar()->Check(
+            viewMode == ViewMode::RENDERED ? IDM_VIEW_RENDERED : IDM_VIEW_MATERIAL_PREVIEW, true);
+    }
 }
 
 void Renderer::handleMoved() {
@@ -271,6 +281,18 @@ void Renderer::handleResize() {
         height = size.GetHeight();
         Logger::log(NK_DEBUG,
             ("Window resized. New dimensions: " + std::to_string(width) + "x" + std::to_string(height)).c_str());
+    }
+}
+
+void Renderer::setViewMode(const ViewMode mode) {
+    viewMode = mode;
+    PersistedSettings::getInstance().setValue(
+        "Renderer", "viewMode", mode == ViewMode::RENDERED ? "RENDERED" : "MATERIAL_PREVIEW");
+    PersistedSettings::getInstance().save();
+    if (mode == ViewMode::RENDERED && Scene::getInstance().lights.empty()) {
+        Logger::log(NK_INFO,
+            "The scene has no lights, so Rendered view lights it like Material Preview. Extract the "
+            "scene again to get its lights.");
     }
 }
 
@@ -399,6 +421,27 @@ void Renderer::renderFrame() {
     shader.setVec4("fogColor", glm::vec4(backgroundColor, backgroundColor, backgroundColor, 1.0f));
     shader.setFloat("fogStart", camr * 0.1f);
     shader.setFloat("fogEnd", camr * 1.25f);
+    const SceneLighting::ShaderLights lights = viewMode == ViewMode::RENDERED
+        ? SceneLighting::select(Scene::getInstance().lights, glm::vec3(cameraPos[0], cameraPos[1], cameraPos[2]))
+        : SceneLighting::ShaderLights{};
+    if (lights.size() > 0) {
+        const float target = SceneLighting::exposureFor(
+            SceneLighting::lightAt(lights, glm::vec3(cameraPos[0], cameraPos[1], cameraPos[2])));
+        // Takes about a second to adapt, as an eye does.
+        lightExposure += (target - lightExposure) * std::min(1.0f, dt * 3.0f);
+    }
+    shader.setFloat("lightExposure", lightExposure);
+    shader.setInt("lightCount", static_cast<int>(lights.size()));
+    shader.setVec3Array("lightPositions", lights.positions);
+    shader.setVec3Array("lightDirections", lights.directions);
+    shader.setVec3Array("lightAxesX", lights.axesX);
+    shader.setVec3Array("lightAxesY", lights.axesY);
+    shader.setVec3Array("lightHalfSizes", lights.halfSizes);
+    shader.setVec3Array("lightColors", lights.colors);
+    shader.setFloatArray("lightRanges", lights.ranges);
+    shader.setFloatArray("lightCosOuter", lights.cosOuter);
+    shader.setFloatArray("lightCosInner", lights.cosInner);
+    shader.setIntArray("lightKinds", lights.kinds);
     glUseProgram(0);
 
     if (const SceneMesh& obj = SceneMesh::getInstance(); obj.state.loaded && obj.showGlb) {

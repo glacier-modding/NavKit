@@ -35,6 +35,8 @@ public:
 class Renderer {
 public:
     enum FullscreenMode { WINDOWED, MAXIMIZED, BORDERLESS_FULLSCREEN };
+    // View > Material Preview lights the scene mesh with one fixed light; View > Rendered with the scene's own lights.
+    enum class ViewMode { MATERIAL_PREVIEW, RENDERED };
 
     Renderer();
 
@@ -72,6 +74,8 @@ public:
 
     void toggleOrthographicTopView();
 
+    void setViewMode(ViewMode mode);
+
     void persistWindowSettings();
 
     void handleFullscreen(FullscreenMode mode) const;
@@ -100,6 +104,9 @@ public:
     float cameraEulers[2];
     float cameraPos[3];
     bool orthographicTopView = false;
+    ViewMode viewMode = ViewMode::MATERIAL_PREVIEW;
+    // Rendered view's exposure, which eases towards the light at the camera.
+    float lightExposure = 1.0f;
     float savedCameraEulers[2]{};
     float savedCameraPos[3]{};
     float camr;

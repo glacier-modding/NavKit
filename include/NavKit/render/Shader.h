@@ -2,6 +2,7 @@
 
 #include <string>
 #include <sstream>
+#include <vector>
 #include <glm/fwd.hpp>
 
 class Shader {
@@ -20,7 +21,15 @@ public:
 
     void setFloat(const std::string& name, float value) const;
 
+    void setVec3(const std::string& name, const glm::vec3& value) const;
+
     void setVec4(const std::string& name, const glm::vec4& value) const;
+
+    void setVec3Array(const std::string& name, const std::vector<glm::vec3>& values) const;
+
+    void setFloatArray(const std::string& name, const std::vector<float>& values) const;
+
+    void setIntArray(const std::string& name, const std::vector<int>& values) const;
 
     void setMat3(const std::string& name, const glm::mat3& mat) const;
 
