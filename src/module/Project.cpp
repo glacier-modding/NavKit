@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Project.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 
 #include <algorithm>
 #include <fstream>
@@ -231,7 +232,9 @@ void Project::handleOpenProjectClicked() {
     if (char* fileName = FileUtil::openNfdLoadDialog(&PROJECT_FILE_FILTER, 1)) {
         const std::string path = fileName;
         NFD_FreePathU8(fileName);
-        openProject(path);
+        if (openProject(path)) {
+            RecentFiles::getInstance().add(RecentFiles::Kind::Project, path);
+        }
     }
 }
 
@@ -258,7 +261,11 @@ bool Project::handleSaveProjectAsClicked() {
     }
     const std::string path = fileName;
     NFD_FreePathU8(fileName);
-    return saveProject(withProjectExtension(path));
+    if (!saveProject(withProjectExtension(path))) {
+        return false;
+    }
+    RecentFiles::getInstance().add(RecentFiles::Kind::Project, projectFile);
+    return true;
 }
 
 void Project::handleExportProjectClicked() {

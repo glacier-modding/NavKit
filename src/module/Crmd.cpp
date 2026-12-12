@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/util/FilteredListPicker.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/model/Json.h"
@@ -671,6 +672,7 @@ void Crmd::loadCrowdMapData(
 void Crmd::handleOpenCrmdClicked() {
     std::vector<CrmdFileToLoad> files;
     for (const std::string& fileName : openLoadCrmdFilesDialog()) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Crmd, fileName);
         files.push_back({fileName, std::filesystem::u8path(fileName).filename().string(), FileSource::disk(fileName)});
     }
     loadCrmdFromFiles(files);

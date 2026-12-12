@@ -16,6 +16,7 @@
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/PersistedSettings.h"
 #include "../../include/NavKit/module/Project.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
@@ -32,48 +33,61 @@
 wxMenuBar* Menu::createMenuBar() {
     auto* bar = new wxMenuBar();
     auto* file = new wxMenu();
-    file->Append(IDM_FILE_NEW_PROJECT, "New &Project");
-    file->Append(IDM_FILE_OPEN_PROJECT, "&Open Project");
-    file->Append(IDM_FILE_SAVE_PROJECT, "Save &Project");
-    file->Append(IDM_FILE_SAVE_PROJECT_AS, "Save Project &As");
-    file->Append(IDM_FILE_EXPORT_PROJECT, "&Export Project");
-    file->Append(IDM_FILE_EXPORT_BRICK, "Export Scene as Glacier &Brick");
+
+    auto* newMenu = new wxMenu();
+    newMenu->Append(IDM_FILE_NEW_PROJECT, "&Project");
+    newMenu->AppendSeparator();
+    newMenu->Append(IDM_FILE_NEW_SCENE, "&Scene");
+    newMenu->Append(IDM_FILE_NEW_SCENE_MESH, "Scene &Mesh");
+    newMenu->Append(IDM_FILE_NEW_NAVP, "&Navmesh");
+    newMenu->Append(IDM_FILE_NEW_AIRG, "&Airg");
+    newMenu->Append(IDM_FILE_NEW_CRMD, "&Crmd");
+    newMenu->Append(IDM_FILE_NEW_GFXF, "&Gfxf");
+    newMenu->Append(IDM_FILE_NEW_VOXL, "&Voxl");
+    file->AppendSubMenu(newMenu, "&New");
+
+    auto* open = new wxMenu();
+    open->Append(IDM_FILE_OPEN_PROJECT, "&Project...");
+    open->AppendSeparator();
+    open->Append(IDM_FILE_OPEN_SCENE, "&Scene...");
+    open->Append(IDM_FILE_OPEN_GLB, "&GLB...");
+    open->Append(IDM_FILE_OPEN_NAVP, "&Navmesh...");
+    open->Append(IDM_FILE_OPEN_AIRG, "&Airg...");
+    open->Append(IDM_FILE_OPEN_CRMD, "&Crmd...");
+    open->Append(IDM_FILE_OPEN_GFXF, "Gf&xf...");
+    open->Append(IDM_FILE_OPEN_GFX, "G&fx...");
+    open->Append(IDM_FILE_OPEN_VOXL, "&Voxl...");
+    open->Append(IDM_FILE_OPEN_SCDA, "Scd&a...");
+    open->AppendSeparator();
+    open->Append(IDM_FILE_OPEN_NAVP_FROM_RPKG, "Navmesh from &Rpkg...");
+    open->Append(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, "Navmesh from A&bsolution...");
+    open->Append(IDM_FILE_OPEN_AIRG_FROM_RPKG, "Airg from Rpkg...");
+    open->Append(IDM_FILE_OPEN_CRMD_FROM_RPKG, "Crmd from Rpkg...");
+    open->Append(IDM_FILE_OPEN_GFXF_FROM_RPKG, "Gfxf from Rpkg...");
+    open->Append(IDM_FILE_OPEN_VOXL_FROM_RPKG, "Voxl from Rpkg...");
+    open->Append(IDM_FILE_OPEN_SCDA_FROM_RPKG, "Scda from Rpkg...");
+    file->AppendSubMenu(open, "&Open");
+    file->Append(IDM_FILE_OPEN_RECENT, "Open &Recent", RecentFiles::getInstance().createMenu());
     file->AppendSeparator();
-    file->Append(IDM_FILE_NEW_SCENE, "New &Scene");
-    file->Append(IDM_FILE_NEW_SCENE_MESH, "New Scene &Mesh");
-    file->Append(IDM_FILE_NEW_NAVP, "New &Navmesh");
-    file->Append(IDM_FILE_NEW_AIRG, "New &Airg");
-    file->Append(IDM_FILE_NEW_CRMD, "New &Crmd");
-    file->Append(IDM_FILE_NEW_GFXF, "New Gfxf");
-    file->Append(IDM_FILE_NEW_VOXL, "New &Voxl");
-    file->AppendSeparator();
-    file->Append(IDM_FILE_OPEN_SCENE, "Open &Scene");
-    file->Append(IDM_FILE_OPEN_GLB, "Open &GLB");
-    file->Append(IDM_FILE_OPEN_NAVP, "Open &Navmesh");
-    file->Append(IDM_FILE_OPEN_NAVP_FROM_RPKG, "Open Navmesh from &Rpkg");
-    file->Append(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, "Open Navmesh from A&bsolution");
-    file->Append(IDM_FILE_OPEN_AIRG, "Open &Airg");
-    file->Append(IDM_FILE_OPEN_AIRG_FROM_RPKG, "Open Airg from &Rpkg");
-    file->Append(IDM_FILE_OPEN_CRMD, "Open &Crmd");
-    file->Append(IDM_FILE_OPEN_CRMD_FROM_RPKG, "Open Crmd from &Rpkg");
-    file->Append(IDM_FILE_OPEN_GFXF, "Open Gfxf");
-    file->Append(IDM_FILE_OPEN_GFXF_FROM_RPKG, "Open Gfxf from &Rpkg");
-    file->Append(IDM_FILE_OPEN_GFX, "Open Gfx");
-    file->Append(IDM_FILE_OPEN_VOXL, "Open &Voxl");
-    file->Append(IDM_FILE_OPEN_VOXL_FROM_RPKG, "Open Voxl from &Rpkg");
-    file->Append(IDM_FILE_OPEN_SCDA, "Open Scda");
-    file->Append(IDM_FILE_OPEN_SCDA_FROM_RPKG, "Open Scda from Rpkg");
-    file->AppendSeparator();
-    file->Append(IDM_FILE_SAVE_SCENE, "Save &Scene");
-    file->Append(IDM_FILE_SAVE_GLB, "Save &GLB");
-    file->Append(IDM_FILE_SAVE_BLEND, "Save &Blend");
-    file->Append(IDM_FILE_SAVE_NAVP, "Save &Navp");
-    file->Append(IDM_FILE_SAVE_NMSH, "Save Nmsh");
-    file->Append(IDM_FILE_SAVE_AIRG, "Save &Airg");
-    file->Append(IDM_FILE_SAVE_CRMD, "Save &Crmd");
-    file->Append(IDM_FILE_SAVE_GFXF, "Save Gfxf");
-    file->Append(IDM_FILE_SAVE_GFX, "Save Gfx");
-    file->Append(IDM_FILE_SAVE_VOXL, "Save &Voxl");
+
+    file->Append(IDM_FILE_SAVE_PROJECT, "&Save Project");
+    file->Append(IDM_FILE_SAVE_PROJECT_AS, "Save Project &As...");
+    auto* save = new wxMenu();
+    save->Append(IDM_FILE_SAVE_SCENE, "&Scene...");
+    save->Append(IDM_FILE_SAVE_GLB, "&GLB...");
+    save->Append(IDM_FILE_SAVE_BLEND, "&Blend...");
+    save->Append(IDM_FILE_SAVE_NAVP, "&Navp...");
+    save->Append(IDM_FILE_SAVE_NMSH, "N&msh...");
+    save->Append(IDM_FILE_SAVE_AIRG, "&Airg...");
+    save->Append(IDM_FILE_SAVE_CRMD, "&Crmd...");
+    save->Append(IDM_FILE_SAVE_GFXF, "Gf&xf...");
+    save->Append(IDM_FILE_SAVE_GFX, "G&fx...");
+    save->Append(IDM_FILE_SAVE_VOXL, "&Voxl...");
+    file->AppendSubMenu(save, "Sa&ve");
+    auto* exportMenu = new wxMenu();
+    exportMenu->Append(IDM_FILE_EXPORT_PROJECT, "&Project...");
+    exportMenu->Append(IDM_FILE_EXPORT_BRICK, "Scene as Glacier &Brick...");
+    file->AppendSubMenu(exportMenu, "&Export");
     file->AppendSeparator();
     file->Append(IDM_FILE_EXIT, "E&xit");
     bar->Append(file, "&File");
@@ -97,38 +111,42 @@ wxMenuBar* Menu::createMenuBar() {
     bar->Append(settings, "&Settings");
 
     auto* view = new wxMenu();
-    view->AppendCheckItem(IDM_VIEW_ORTHOGRAPHIC_TOP_VIEW, "Orthographic Top View");
+    view->AppendCheckItem(IDM_VIEW_ORTHOGRAPHIC_TOP_VIEW, "&Orthographic Top View");
     view->AppendSeparator();
-    view->AppendCheckItem(IDM_VIEW_SCENE_SHOW_BBOX, "Show &Bounding Box")->Check();
-    view->AppendCheckItem(IDM_VIEW_SCENE_SHOW_AXES, "Show &Axes")->Check();
-    view->AppendSeparator();
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_NAVP, "Show &Navmesh")->Check();
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_INDICES, "Show Navmesh &Indices");
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_KD_TREE, "Show &KD Tree");
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_EXCLUDE_BOXES, "Show &Exclusion Boxes")->Check();
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_BRIDGE_BOXES, "Show &Planner Excluded Bridge Boxes")->Check();
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_SEED_POINTS, "Show &Seed Points")->Check();
-    view->AppendCheckItem(IDM_VIEW_NAVP_Z_RENDER_OFFSET, "&Z Render Offset");
-    view->AppendCheckItem(IDM_VIEW_NAVP_SHOW_RECAST_DEBUG_INFO, "Show &Recast Debug Info");
-    view->AppendSeparator();
-    view->AppendCheckItem(IDM_VIEW_AIRG_SHOW_AIRG, "Show &Airg")->Check();
-    view->AppendCheckItem(IDM_VIEW_AIRG_SHOW_INDICES, "Show Airg &Indices");
-    view->AppendCheckItem(IDM_VIEW_AIRG_SHOW_GRID, "Show &Grid");
-    view->AppendCheckItem(IDM_VIEW_AIRG_SHOW_RECAST_DEBUG_INFO, "Show &Recast Debug Info");
-    view->AppendSeparator();
-    view->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_OFF, "Airg Cell: None")->Check();
-    view->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_BITMAP, "Airg Cell: Area Bitmap");
-    view->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_VISION_DATA, "Airg Cell: Vision Data");
-    view->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_LAYER, "Airg Cell: Layer");
-    view->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_DEAD_END, "Airg Cell: Dead End");
+    auto* sceneView = new wxMenu();
+    sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_BBOX, "Show &Bounding Box")->Check();
+    sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_AXES, "Show &Axes")->Check();
+    sceneView->AppendCheckItem(IDM_VIEW_GLB_SHOW_GLB, "Show &GLB")->Check();
+    view->AppendSubMenu(sceneView, "&Scene");
+    auto* navpView = new wxMenu();
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_NAVP, "Show &Navmesh")->Check();
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_INDICES, "Show Navmesh &Indices");
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_KD_TREE, "Show &KD Tree");
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_EXCLUDE_BOXES, "Show &Exclusion Boxes")->Check();
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_BRIDGE_BOXES, "Show &Planner Excluded Bridge Boxes")->Check();
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_PF_SEED_POINTS, "Show &Seed Points")->Check();
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_Z_RENDER_OFFSET, "&Z Render Offset");
+    navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_RECAST_DEBUG_INFO, "Show &Recast Debug Info");
+    view->AppendSubMenu(navpView, "&Navmesh");
+    auto* airgView = new wxMenu();
+    airgView->AppendCheckItem(IDM_VIEW_AIRG_SHOW_AIRG, "Show &Airg")->Check();
+    airgView->AppendCheckItem(IDM_VIEW_AIRG_SHOW_INDICES, "Show Airg &Indices");
+    airgView->AppendCheckItem(IDM_VIEW_AIRG_SHOW_GRID, "Show &Grid");
+    airgView->AppendCheckItem(IDM_VIEW_AIRG_SHOW_RECAST_DEBUG_INFO, "Show &Recast Debug Info");
+    airgView->AppendSeparator();
+    airgView->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_OFF, "Airg Cell: &None")->Check();
+    airgView->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_BITMAP, "Airg Cell: Area &Bitmap");
+    airgView->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_VISION_DATA, "Airg Cell: &Vision Data");
+    airgView->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_LAYER, "Airg Cell: &Layer");
+    airgView->AppendRadioItem(IDM_VIEW_AIRG_CELL_COLOR_DEAD_END, "Airg Cell: &Dead End");
+    view->AppendSubMenu(airgView, "&Airg");
+    auto* voxlView = new wxMenu();
+    voxlView->AppendCheckItem(IDM_VIEW_VOXL_SHOW_VOXL, "Show &Voxl")->Check();
+    voxlView->AppendCheckItem(IDM_VIEW_VOXL_SHOW_LINKS, "Show Voxl &Neighbour Links");
+    view->AppendSubMenu(voxlView, "&Voxl");
     view->AppendSeparator();
     view->AppendCheckItem(IDM_VIEW_CRMD_SHOW_CRMD, "Show &Crmd")->Check();
     view->AppendCheckItem(IDM_VIEW_SCDA_SHOW_SCDA, "Show Scd&a")->Check();
-    view->AppendSeparator();
-    view->AppendCheckItem(IDM_VIEW_VOXL_SHOW_VOXL, "Show &Voxl")->Check();
-    view->AppendCheckItem(IDM_VIEW_VOXL_SHOW_LINKS, "Show Voxl &Neighbour Links");
-    view->AppendSeparator();
-    view->AppendCheckItem(IDM_VIEW_GLB_SHOW_GLB, "Show &GLB")->Check();
     view->AppendCheckItem(IDM_VIEW_GFXF_SHOW_GFXF, "Show GFX&F")->Check();
     view->AppendSeparator();
     view->AppendCheckItem(IDM_VIEW_LOG_SHOW_LOG, "Show &Log")->Check();
@@ -359,6 +377,20 @@ void Menu::updateMenuState() {
             setMenuItemEnabled(menuId, false);
         }
     }
+
+    // A type's recent files can be opened when it can be opened at all; empty lists are greyed out.
+    if (wxFrame* frame = getMainFrame(); frame && frame->GetMenuBar()) {
+        wxMenuBar* bar = frame->GetMenuBar();
+        const RecentFiles& recentFiles = RecentFiles::getInstance();
+        for (std::size_t kind = 0; kind < RecentFiles::kindCount; ++kind) {
+            const auto recentKind = static_cast<RecentFiles::Kind>(kind);
+            const wxMenuItem* openItem = bar->FindItem(RecentFiles::openCommandId(recentKind));
+            setMenuItemEnabled(RecentFiles::submenuId(recentKind),
+                !recentFiles.files(recentKind).empty() && openItem != nullptr && openItem->IsEnabled());
+        }
+        setMenuItemEnabled(IDM_FILE_OPEN_RECENT, !recentFiles.empty() && !projectBusy);
+        setMenuItemEnabled(IDM_FILE_OPEN_RECENT_CLEAR, !recentFiles.empty());
+    }
     Crmd::updateCrmdSettingsDialogList();
     Scda::updateSettingsDialogList();
 }
@@ -374,6 +406,9 @@ int Menu::handleMenuClicked(const int menuId) {
     SceneMesh& obj = SceneMesh::getInstance();
     Airg& airg = Airg::getInstance();
     SceneExtract& sceneExtract = SceneExtract::getInstance();
+    if (RecentFiles::getInstance().handleMenuClicked(menuId)) {
+        return 0;
+    }
     switch (menuId) {
     case IDM_FILE_NEW_PROJECT:
         Project::getInstance().handleNewProjectClicked();

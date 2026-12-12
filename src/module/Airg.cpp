@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Airg.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/util/FilteredListPicker.h"
 #include "../../include/NavKit/module/ProcessFlow.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
@@ -200,6 +201,7 @@ bool Airg::loadAirgFromFile(const std::string& fileName) {
 
 void Airg::handleOpenAirgClicked() {
     if (const char* fileName = openAirgFileDialog()) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Airg, fileName);
         loadedAirgText = fileName;
         loadAirgFromFile(fileName);
     }

@@ -24,6 +24,7 @@
 #include "../include/NavKit/module/NavKitSettings.h"
 #include "../include/NavKit/module/Navp.h"
 #include "../include/NavKit/module/Project.h"
+#include "../include/NavKit/module/RecentFiles.h"
 #include "../include/NavKit/module/ProjectSettings.h"
 #include "../include/NavKit/module/Rpkg.h"
 #include <navkit-rpkg-lib.h>
@@ -92,6 +93,58 @@ namespace {
         T value;
         read(value, document.get_object().value());
         return value;
+    }
+
+    void testRecentFiles() {
+        using Files = std::vector<std::string>;
+        check(RecentFiles::withFirst({}, "C:\\a.navp") == Files{"C:\\a.navp"}, "a first file is listed");
+        check(RecentFiles::withFirst({"C:\\a.navp", "C:\\b.navp"}, "C:\\b.navp") == Files{"C:\\b.navp", "C:\\a.navp"},
+            "a file opened again moves to the top");
+#ifdef _WIN32
+        check(RecentFiles::withFirst({"C:\\Maps\\a.navp"}, "c:/maps/A.navp") == Files{"c:/maps/A.navp"},
+            "a file is listed once whatever case its path is in");
+#endif
+        Files many;
+        for (int file = 0; file < 12; ++file) {
+            many = RecentFiles::withFirst(many, "C:\\" + std::to_string(file) + ".navp");
+        }
+        check(many.size() == RecentFiles::maximumFiles && many.front() == "C:\\11.navp" && many.back() == "C:\\3.navp",
+            "only the newest nine files are kept");
+
+        check(RecentFiles::menuLabel(0, "C:\\a.navp") == "&1 C:\\a.navp", "the first file is numbered 1");
+        check(RecentFiles::menuLabel(8, "C:\\Fish & Chips\\a.navp") == "&9 C:\\Fish && Chips\\a.navp",
+            "an ampersand in a path is doubled so that it shows");
+        const std::string longPath =
+            "C:\\Users\\someone\\AppData\\Local\\Glacier Modding\\NavKit\\output\\missions\\paris\\scene.navp";
+#ifdef _WIN32
+        check(RecentFiles::menuLabel(1, longPath) == "&2 C:\\...\\paris\\scene.navp",
+            "a long path is shortened in the middle: " + RecentFiles::menuLabel(1, longPath));
+#endif
+
+        std::set<int> ids;
+        for (std::size_t kind = 0; kind < RecentFiles::kindCount; ++kind) {
+            const auto recentKind = static_cast<RecentFiles::Kind>(kind);
+            check(ids.insert(RecentFiles::submenuId(recentKind)).second, "two types share a submenu id");
+            for (std::size_t file = 0; file < RecentFiles::maximumFiles; ++file) {
+                check(ids.insert(RecentFiles::fileId(recentKind, file)).second, "two recent files share an id");
+            }
+        }
+
+        // The File menu's commands are in its submenus, and Open Recent has a submenu for each type of file.
+        const std::unique_ptr<wxMenuBar> bar(Menu::createMenuBar());
+        for (const int command : {IDM_FILE_NEW_SCENE, IDM_FILE_OPEN_SCENE, IDM_FILE_SAVE_SCENE, IDM_FILE_EXPORT_BRICK,
+                 IDM_VIEW_NAVP_SHOW_KD_TREE, IDM_VIEW_AIRG_CELL_COLOR_LAYER}) {
+            check(bar->FindItem(command) != nullptr, "a menu command is missing");
+        }
+        const wxMenuItem* openRecent = bar->FindItem(IDM_FILE_OPEN_RECENT);
+        check(openRecent != nullptr && openRecent->GetSubMenu() != nullptr, "File has no Open Recent submenu");
+        for (std::size_t kind = 0; kind < RecentFiles::kindCount; ++kind) {
+            const wxMenuItem* submenu = bar->FindItem(RecentFiles::submenuId(static_cast<RecentFiles::Kind>(kind)));
+            check(submenu != nullptr && submenu->GetSubMenu() != nullptr, "Open Recent lacks a type's submenu");
+            check(bar->FindItem(RecentFiles::openCommandId(static_cast<RecentFiles::Kind>(kind))) != nullptr,
+                "a type's Open command is missing");
+        }
+        check(bar->FindItem(IDM_FILE_OPEN_RECENT_CLEAR) != nullptr, "Open Recent has no Clear Recently Opened");
     }
 
     void testMathFunctions() {
@@ -4790,6 +4843,7 @@ void runDomainTests() {
     const std::filesystem::path vanillaGfxf = "tests/resources/polarbear005 00B7DDECA456B2EE official.gfxf";
     const std::filesystem::path crmdFixture = "tests/resources/yacht.crmd";
     run("Math vector and plane operations", testMathFunctions);
+    run("Recent files and the File menu's submenus", testRecentFiles);
     run("Math ray/AABB intersections", testMathRayAabbIntersection);
     run("Pathfinding segment, neighbor, and intersection helpers", testPathfindingHelpers);
     run("JSON entity serialization and parsing", testJsonSerializationAndParsing);

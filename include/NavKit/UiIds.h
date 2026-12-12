@@ -94,6 +94,11 @@
 #define IDM_BUILD_VOXLS 1542
 #define IDM_TOOLS_OPEN_BULK_GENERATION_TOOL 1550
 #define IDM_HELP_ABOUT 1600
+// File > Open Recent: the submenu, Clear Recently Opened, a submenu per file type, and their files (ten ids a type).
+#define IDM_FILE_OPEN_RECENT 1700
+#define IDM_FILE_OPEN_RECENT_CLEAR 1701
+#define IDM_FILE_OPEN_RECENT_KIND_FIRST 1710
+#define IDM_FILE_OPEN_RECENT_FILE_FIRST 1800
 #define IDM_HELP_CONTENTS 1601
 
 #define IDC_SLIDER_BG_COLOR 30001

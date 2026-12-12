@@ -30,6 +30,7 @@ set(MODULE_SOURCES
         module/Navp.cpp
         module/PersistedSettings.cpp
         module/Project.cpp
+        module/RecentFiles.cpp
         module/ProjectSettings.cpp
         module/Renderer.cpp
         module/Rpkg.cpp

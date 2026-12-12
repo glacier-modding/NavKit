@@ -6,6 +6,7 @@
 <body>
 <h1>File</h1>
 <p>Load source data, save your work, or exit NavKit.</p>
+<p>The File menu groups its commands in submenus: New, Open, Open Recent, Save and Export. A command in a submenu is named here with its submenu, so File &gt; Open &gt; Scene... is Open Scene. Commands whose names end in ... open a dialog first.</p>
 
 <h3><a name="new-project">New Project</a></h3>
 <p>Clears all open files and resets the generation settings.</p>
@@ -138,6 +139,11 @@
 <p>Opens a picker to extract one or more SCDAs from game resource packages and show them in their scatter boxes, like Open Scda.</p>
 <p>The SCDAs of the scene's scatter boxes come first, named after their box; every other SCDA in the game follows by its hash. They are extracted to the output folder's scda\rpkg folder.</p>
 <p><b>Requirement:</b> Set the HITMAN game directory in NavKit Settings, use a recognized game version, and open the scene that has the SCDAs' scatter boxes.</p>
+
+<h3><a name="open-recent">Open Recent</a></h3>
+<p>Opens a file you opened before, without a file dialog.</p>
+<p>Open Recent has a submenu for each type of file: projects, scenes, GLBs, navmeshes, Airgs, Crmds, Gfxfs and Gfxs, Voxls and Scdas. Each lists the last nine files of that type that you opened with File &gt; Open (or saved, for projects), newest first and numbered 1 to 9, so a number key picks one. Long paths are shortened in the middle; the status bar shows the whole path. Opening a file from the list moves it to the top. If the file is no longer there, NavKit says so and offers to take it off the list. Clear Recently Opened empties every list. The lists are kept in NavKit.ini, for every project. Files opened from Rpkg or Absolution are not listed.</p>
+<p><b>Requirement:</b> A type's submenu is available when its list has files and its Open command is available.</p>
 
 <h3><a name="save-scene">Save Scene</a></h3>
 <p>Saves the currently loaded scene.</p>

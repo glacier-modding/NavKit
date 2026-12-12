@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/SceneMesh.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/util/AbsolutionPrim.h"
 
 #include <SDL.h>
@@ -752,6 +753,7 @@ char* SceneMesh::openSaveBlendFileDialog() {
 
 void SceneMesh::handleOpenGlbClicked() {
     if (const char* fileName = openLoadGlbFileDialog()) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Glb, fileName);
         loadGlbFromFile(fileName, FileSource::disk(fileName));
     }
 }

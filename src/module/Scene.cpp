@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Scene.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -525,6 +526,7 @@ bool Scene::saveScene(const std::string& fileName) const {
 
 void Scene::handleOpenSceneClicked() {
     if (const char* fileName = openLoadSceneFileDialog()) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Scene, fileName);
         loadSceneFromFile(fileName, FileSource::disk(fileName));
     }
 }

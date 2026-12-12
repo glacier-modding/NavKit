@@ -39,6 +39,7 @@
 #include "../include/NavKit/module/Navp.h"
 #include "../include/NavKit/module/SceneMesh.h"
 #include "../include/NavKit/module/PersistedSettings.h"
+#include "../include/NavKit/module/RecentFiles.h"
 #include "../include/NavKit/module/Project.h"
 #include "../include/NavKit/module/Renderer.h"
 #include "../include/NavKit/module/SceneExtract.h"
@@ -128,6 +129,8 @@ int SDL_main(const int argc, char** argv) {
         UpdateChecker& updateChecker = UpdateChecker::getInstance();
         updateChecker.startUpdateCheck();
 
+        RecentFiles::getInstance().load();
+        RecentFiles::getInstance().updateMenu();
         Menu::updateMenuState();
         bool isRunning = true;
         Logger::log(NK_INFO, "NavKit initialized.");

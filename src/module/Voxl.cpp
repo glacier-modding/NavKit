@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Voxl.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/model/Json.h"
@@ -379,6 +380,7 @@ void Voxl::handleOpenVoxlClicked() {
     nfdu8filteritem_t filters[1] = {{"Voxl files", "VOXL"}};
     std::vector<VoxlFileToLoad> files;
     for (const std::string& fileName : FileUtil::openNfdLoadMultipleDialog(filters, 1)) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Voxl, fileName);
         files.push_back({fileName, std::filesystem::u8path(fileName).filename().string(), FileSource::disk(fileName)});
     }
     loadVoxlFromFiles(files);

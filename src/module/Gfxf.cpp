@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Gfxf.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/util/FilteredListPicker.h"
 
 #include <algorithm>
@@ -918,7 +919,9 @@ void Gfxf::handleOpenGfxfClicked() {
     if (char* fileName = FileUtil::openNfdLoadDialog(&filter, 1)) {
         const std::string path = fileName;
         NFD_FreePathU8(fileName);
-        loadGfxfFromFile(path);
+        if (loadGfxfFromFile(path)) {
+            RecentFiles::getInstance().add(RecentFiles::Kind::Gfxf, path);
+        }
     }
 }
 
@@ -927,7 +930,9 @@ void Gfxf::handleOpenGfxClicked() {
     if (char* fileName = FileUtil::openNfdLoadDialog(&filter, 1)) {
         const std::string path = fileName;
         NFD_FreePathU8(fileName);
-        loadGfxfFromFile(path);
+        if (loadGfxfFromFile(path)) {
+            RecentFiles::getInstance().add(RecentFiles::Kind::Gfxf, path);
+        }
     }
 }
 

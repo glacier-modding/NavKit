@@ -136,20 +136,33 @@ namespace {
         return viewer;
     }
 
-    void forEachMenuItem(wxMenuBar* bar, const std::function<void(const wxString&, wxMenuItem*)>& visit) {
-        for (size_t menuIndex = 0; menuIndex < bar->GetMenuCount(); ++menuIndex) {
-            const wxString menuTitle = wxMenuItem::GetLabelText(bar->GetMenuLabel(menuIndex));
-            for (wxMenuItem* item : bar->GetMenu(menuIndex)->GetMenuItems()) {
+    /// Visits each command of @p bar's menus with its menu's title, and the submenu it is in ("" at the top). The
+    /// submenus' commands are visited rather than the submenus, except where @p visitWhole says to visit the submenu
+    /// itself, such as for one that lists files.
+    void forEachMenuItem(wxMenuBar* bar,
+        const std::function<void(const wxString&, const wxString&, wxMenuItem*)>& visit,
+        const std::function<bool(const wxMenuItem*)>& visitWhole = {}) {
+        const std::function<void(const wxString&, const wxString&, wxMenu*)> visitMenu =
+            [&](const wxString& menuTitle, const wxString& submenu, wxMenu* menu) {
+                for (wxMenuItem* item : menu->GetMenuItems()) {
 #ifdef __WXOSX__
-                // wxWidgets on macOS renames any Exit item to Quit, the Mac name; the help is written for Exit.
-                if (item->GetId() == wxID_EXIT || item->GetItemLabelText() == "Quit") {
-                    continue;
-                }
+                    // wxWidgets on macOS renames any Exit item to Quit, the Mac name; the help is written for Exit.
+                    if (item->GetId() == wxID_EXIT || item->GetItemLabelText() == "Quit") {
+                        continue;
+                    }
 #endif
-                if (!item->IsSeparator()) {
-                    visit(menuTitle, item);
+                    if (item->IsSeparator()) {
+                        continue;
+                    }
+                    if (item->GetSubMenu() != nullptr && !(visitWhole && visitWhole(item))) {
+                        visitMenu(menuTitle, item->GetItemLabelText(), item->GetSubMenu());
+                    } else {
+                        visit(menuTitle, submenu, item);
+                    }
                 }
-            }
+            };
+        for (size_t menuIndex = 0; menuIndex < bar->GetMenuCount(); ++menuIndex) {
+            visitMenu(wxMenuItem::GetLabelText(bar->GetMenuLabel(menuIndex)), "", bar->GetMenu(menuIndex));
         }
     }
 
@@ -213,15 +226,32 @@ namespace {
         }
         const std::unique_ptr<wxMenuBar> bar(Menu::createMenuBar());
         std::string missing;
-        forEachMenuItem(bar.get(), [&](const wxString& menuTitle, wxMenuItem* item) {
-            const std::string label = lowercase(utf8(item->GetItemLabelText()));
-            for (const std::string& name : indexNames) {
-                if (name == label || name.rfind(label + " (", 0) == 0) {
-                    return;
-                }
+        // A command in a submenu such as File > Open > Scene... is documented as itself or with its submenu's name:
+        // Open Scene. The dots of a command that opens a dialog are not part of its name. File > Open Recent lists
+        // files, so it is documented as a whole.
+        const auto commandName = [](const wxString& label) {
+            std::string name = lowercase(utf8(label));
+            if (name.ends_with("...")) {
+                name.resize(name.size() - 3);
             }
-            missing += "\n  " + utf8(menuTitle) + " > " + utf8(item->GetItemLabelText());
-        });
+            return name;
+        };
+        forEachMenuItem(
+            bar.get(),
+            [&](const wxString& menuTitle, const wxString& submenu, wxMenuItem* item) {
+                const std::string label = commandName(item->GetItemLabelText());
+                const std::string withSubmenu = submenu.empty() ? label : commandName(submenu) + " " + label;
+                for (const std::string& name : indexNames) {
+                    for (const std::string& candidate : {label, withSubmenu}) {
+                        if (name == candidate || name.rfind(candidate + " (", 0) == 0) {
+                            return;
+                        }
+                    }
+                }
+                missing += "\n  " + utf8(menuTitle) + " > " + (submenu.empty() ? "" : utf8(submenu) + " > ") +
+                    utf8(item->GetItemLabelText());
+            },
+            [](const wxMenuItem* item) { return item->GetId() == IDM_FILE_OPEN_RECENT; });
         require(missing.empty(), "NavKit menu commands missing from NavKit.htb's index:" + missing);
     }
 
@@ -232,8 +262,9 @@ namespace {
         const std::string text = unescapeHtml(*page);
         const std::unique_ptr<wxMenuBar> bar(NavKit::BulkToolMenu::create());
         std::string missing;
-        forEachMenuItem(bar.get(), [&](const wxString& menuTitle, wxMenuItem* item) {
-            const std::string name = utf8(menuTitle) + " > " + utf8(item->GetItemLabelText());
+        forEachMenuItem(bar.get(), [&](const wxString& menuTitle, const wxString& submenu, wxMenuItem* item) {
+            const std::string name = utf8(menuTitle) + " > " + (submenu.empty() ? "" : utf8(submenu) + " > ") +
+                utf8(item->GetItemLabelText());
             if (text.find(name) == std::string::npos) {
                 missing += "\n  " + name;
             }

@@ -32,6 +32,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Open Voxl from Rpkg"><param name="Local" value="file.htm#open-voxl-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Scda"><param name="Local" value="file.htm#open-scda"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Scda from Rpkg"><param name="Local" value="file.htm#open-scda-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Recent"><param name="Local" value="file.htm#open-recent"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Scene"><param name="Local" value="file.htm#save-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save GLB"><param name="Local" value="file.htm#save-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Blend"><param name="Local" value="file.htm#save-blend"></object>

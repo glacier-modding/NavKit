@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Scda.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
@@ -545,6 +546,7 @@ void Scda::handleOpenScdaClicked() {
     nfdu8filteritem_t filters[1] = {{"Scda files", "SCDA"}};
     std::vector<std::filesystem::path> files;
     for (const std::string& fileName : FileUtil::openNfdLoadMultipleDialog(filters, 1)) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Scda, fileName);
         files.push_back(std::filesystem::u8path(fileName));
     }
     loadFiles(files, true);

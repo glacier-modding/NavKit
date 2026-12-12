@@ -1,4 +1,5 @@
 #include "../../include/NavKit/module/Navp.h"
+#include "../../include/NavKit/module/RecentFiles.h"
 #include "../../include/NavKit/util/FilteredListPicker.h"
 #include "../../include/NavKit/module/ProcessFlow.h"
 #include <numbers>
@@ -1006,6 +1007,7 @@ void Navp::loadNmsh(const std::string& fileName) {
 
 void Navp::handleOpenNavpClicked() {
     if (const char* fileName = openLoadNavpFileDialog()) {
+        RecentFiles::getInstance().add(RecentFiles::Kind::Navp, fileName);
         loadedNavpText = fileName;
         loadNavpFromFile(fileName);
     }
