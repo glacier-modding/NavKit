@@ -1,10 +1,13 @@
 """Run with blender -b --factory-startup --python-exit-code 1 -P this_file."""
+import contextlib
 import importlib.util
+import io
 import json
 import math
 from pathlib import Path
 import re
 import struct
+import sys
 import tempfile
 import unittest
 
@@ -55,17 +58,20 @@ def write_glb(path, objects):
 
 
 def write_navp(path, rectangles):
-    """A Navp of flat (minimum x, minimum y, maximum x, maximum y, z) areas."""
-    areas = [{"Area": {"Index": index + 1}, "Edges": [
-        {"Position": {"X": x, "Y": y, "Z": z}} for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]}
-        for index, (x0, y0, x1, y1, z) in enumerate(rectangles)]
-    path.write_text(json.dumps({"Sections": [{"NavGraphs": [{"Areas": areas}]}]}), encoding="utf-8")
+    """A Navp of flat (minimum x, minimum y, maximum x, maximum y, z) areas, as NavKit's NKTR triangle file."""
+    triangles = []
+    for x0, y0, x1, y1, z in rectangles:
+        corners = [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
+        triangles += [corners[0] + corners[1] + corners[2], corners[0] + corners[2] + corners[3]]
+    path.write_bytes(struct.pack("<4sII", b"NKTR", 1, len(triangles)) +
+                     b"".join(struct.pack("<9f", *triangle) for triangle in triangles) + bytes(len(triangles)))
 
 
 class GfxMapTests(unittest.TestCase):
     def render(self, objects, rectangles, volumes=None, configs=None, resource_directory=None, background=True,
                style=None, **scene):
-        """The text of every SVG, by file name. The canvas is x and y from -20 to 20, of the background's bounds."""
+        """The SVG of the background and of each layer, by the names of the files GfxMap.py once wrote. The canvas
+        is x and y from -20 to 20, of the background's bounds."""
         data = {"volumeBoxes": volumes or [volume("a", (-20, -20, -1), (20, 20, 4))],
                 "mapSpaceConfigs": (configs or [{"name": "F0", "inclusions": {"data": ["a"]}}]) + ([
                     {"name": "SAT", "inclusions": {"data": []},
@@ -76,10 +82,15 @@ class GfxMapTests(unittest.TestCase):
             write_navp(directory / "navp.json", rectangles)
             write_glb(directory / "scene.glb", objects)
             (directory / "style.json").write_text(json.dumps(style or {}), encoding="utf-8")
-            gfx_map.render_map(str(directory / "nav.json"), str(directory / "navp.json"),
-                               str(directory / "scene.glb"), str(directory / "out"), resource_directory,
-                               str(directory / "style.json"))
-            return {path.name: path.read_text(encoding="utf-8") for path in (directory / "out").iterdir()}
+            scene_map = gfx_map.render_map(str(directory / "nav.json"), str(directory / "navp.json"),
+                                           str(directory / "scene.glb"), resource_directory,
+                                           str(directory / "style.json"))
+        width, height = scene_map["width"], scene_map["height"]
+        svgs = {"output_background.svg": gfx_map.svg_document(width, height, scene_map["background"])}
+        for index, paths in enumerate(scene_map["layers"]):
+            svgs["output_" + str(index).zfill(2) + ".svg"] = gfx_map.svg_document(width, height, paths,
+                                                                                transparent=True)
+        return svgs
 
     def paints(self, svg, x, y, margin=0):
         """The colour a map shows at a world position: of the last path with the point inside (even-odd)."""
@@ -95,6 +106,9 @@ class GfxMapTests(unittest.TestCase):
             if inside:
                 shown = color
         return shown
+
+    # The background shows its empty canvas, or the hairline gaps of its quadrants, where there is no land.
+    NO_LAND = (None, gfx_map.GFX_BACKGROUND_COLOR)
 
     FLOOR = ("floor", box((-10, -10, -0.2), (10, 10, 0)), False)
 
@@ -158,7 +172,7 @@ class GfxMapTests(unittest.TestCase):
         water = ("sea", box((10, -20, -0.3), (20, 20, 0.1))[2:4], True)
         svgs = self.render([self.FLOOR, water], [(-9.7, -9.7, 9.7, 9.7, 0)])
         self.assertEqual(self.paints(svgs["output_background.svg"], 0, 0), gfx_map.GFX_EXTERIOR_FLOOR_COLOR)
-        self.assertIsNone(self.paints(svgs["output_background.svg"], 15, 0))
+        self.assertIn(self.paints(svgs["output_background.svg"], 15, 0), self.NO_LAND)
 
     def test_land_follows_the_height_of_the_floor(self):
         house = ("house", box((10, -10, 0), (20, 0, 6)), False)
@@ -167,7 +181,7 @@ class GfxMapTests(unittest.TestCase):
         svg = self.render([self.FLOOR, house, lawn, pit], [(-9.7, -9.7, 9.7, 9.7, 0)])["output_background.svg"]
         self.assertEqual(self.paints(svg, 15, -5), gfx_map.GFX_WALL_COLOR)
         self.assertEqual(self.paints(svg, 15, 5), gfx_map.GFX_EXTERIOR_FLOOR_COLOR)
-        self.assertIsNone(self.paints(svg, 5, -15.5))
+        self.assertIn(self.paints(svg, 5, -15.5), self.NO_LAND)
 
     def test_tall_grass(self):
         # Grass over x from -8 to 0 and y from 0 to 8, and a lawn right of it, as (x, y, z) from 0 to 1 of their box.
@@ -277,7 +291,7 @@ class GfxMapTests(unittest.TestCase):
         land = svg["output_background.svg"]
         self.assertEqual(self.paints(land, 15, 15), gfx_map.GFX_WALL_COLOR)
         self.assertNotEqual(self.paints(land, -15, 15), gfx_map.GFX_WALL_COLOR)
-        self.assertIsNone(self.paints(land, -15, -15))
+        self.assertIn(self.paints(land, -15, -15), self.NO_LAND)
         self.assertNotEqual(self.paints(land, 15, -15), gfx_map.GFX_WALL_COLOR)
 
     UP_AND_DOWN = dict(volumes=[volume("up", (-20, -20, 3), (20, 20, 8)), volume("down", (-20, -20, -1), (20, 20, 3))],
@@ -442,7 +456,8 @@ class GfxMapTests(unittest.TestCase):
         for key, default in gfx_map.GFX_STYLE.items():
             self.assertEqual(options[key] if isinstance(default, str) else float(options[key]), default, key)
         for tone, color in gfx_map.GFX_TONES.items():
-            self.assertRegex(source, r'\{"%s", "[^"]*\(%s\)"\}' % (tone, color))
+            # The colour options' defaults are the official maps' tones.
+            self.assertRegex(source, r'\{"%s", "[^"]*", "%s",' % (tone, color))
 
     def test_styles_of_the_official_maps(self):
         path = Path(__file__).resolve().parents[1] / "src/resource/gfx_map_styles.json"
@@ -454,6 +469,37 @@ class GfxMapTests(unittest.TestCase):
                 self.assertEqual(isinstance(value, str), isinstance(gfx_map.GFX_STYLE[key], str), key)
                 if isinstance(value, str) and (gfx_map.GFX_STYLE[key] in gfx_map.GFX_TONES or key.endswith("Tone")):
                     self.assertIn(value, list(gfx_map.GFX_TONES) + ["hidden"], key)
+
+    def test_prints_each_layer_for_navkit(self):
+        data = {"volumeBoxes": [volume("a", (-20, -20, -1), (20, 20, 4))],
+                "mapSpaceConfigs": [{"name": "F0", "inclusions": {"data": ["a"]}},
+                                    {"name": "F1", "inclusions": {"data": ["a"]}}]}
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / "nav.json").write_text(json.dumps(data), encoding="utf-8")
+            write_navp(directory / "navp", [(-9.7, -9.7, 9.7, 9.7, 0)])
+            write_glb(directory / "scene.glb", [self.FLOOR])
+            output = io.StringIO()
+            arguments = sys.argv
+            sys.argv = ["blender", "--", str(directory / "nav.json"), str(directory / "navp"),
+                        str(directory / "scene.glb")]
+            try:
+                with contextlib.redirect_stdout(output):
+                    gfx_map.main()
+            finally:
+                sys.argv = arguments
+            # Only the layers are printed, each a line, and nothing is written beside the inputs.
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ["nav.json", "navp", "scene.glb"])
+        lines = [line for line in output.getvalue().splitlines() if line.startswith(gfx_map.GFX_LAYER_PREFIX)]
+        layers = [json.loads(line[len(gfx_map.GFX_LAYER_PREFIX):]) for line in lines]
+        self.assertEqual([layer["layer"] for layer in layers], ["background", 0, 1])
+        for layer in layers:
+            self.assertEqual((layer["layers"], layer["width"], layer["height"]), (2, layers[0]["width"],
+                                                                                 layers[0]["height"]))
+            for tone, path in layer["paths"]:
+                self.assertIn(tone, gfx_map.GFX_TONES)
+                self.assertTrue(path.startswith("M"))
+        self.assertIn("ground", [tone for tone, _ in layers[1]["paths"]])
 
     def test_scene_without_walkable_areas_still_has_every_file(self):
         svgs = self.render([self.FLOOR], [])

@@ -34,10 +34,12 @@
 #include <wx/arrstr.h>
 #include <wx/button.h>
 #include <wx/choice.h>
+#include <wx/clrpicker.h>
 #include <wx/hyperlink.h>
 #include <wx/listbox.h>
 #include <wx/msgdlg.h>
 #include <wx/notebook.h>
+#include <wx/panel.h>
 #include <wx/process.h>
 #include <wx/scrolwin.h>
 #include <wx/sizer.h>
@@ -485,8 +487,11 @@ namespace {
     wxWindow* createStylePage(wxWindow* parent) {
         auto* page = new wxPanel(parent);
         auto* layout = new wxBoxSizer(wxVERTICAL);
-        layout->Add(new wxStaticText(page, wxID_ANY, "Project Settings, for the next map that NavKit builds:"), 0,
-            wxLEFT | wxRIGHT | wxTOP, 10);
+        auto* intro = new wxStaticText(page, wxID_ANY,
+            "Project Settings. The colours recolour the map NavKit built at once; the other options apply to the "
+            "next map it builds.");
+        intro->Wrap(page->FromDIP(560));
+        layout->Add(intro, 0, wxLEFT | wxRIGHT | wxTOP, 10);
 
         wxArrayString presetNames;
         presetNames.Add("(Choose...)");
@@ -512,8 +517,14 @@ namespace {
             presetChoice->SetSelection(0);
             Menu::updateMenuState();
         };
-        // What shows each option's value.
+        // What shows each option's value, and the colour of each tone that an option chooses.
         auto showValues = std::make_shared<std::vector<std::function<void()>>>();
+        auto showSwatches = std::make_shared<std::vector<std::function<void()>>>();
+        const auto showAllSwatches = [showSwatches] {
+            for (const std::function<void()>& show : *showSwatches) {
+                show();
+            }
+        };
         wxFlexGridSizer* grid = nullptr;
         wxWindow* box = nullptr;
         std::string group;
@@ -538,9 +549,10 @@ namespace {
                     names.Add(wxString::FromUTF8(name));
                 }
                 auto* choice = new wxChoice(box, wxID_ANY, wxDefaultPosition, wxDefaultSize, names);
-                choice->Bind(wxEVT_CHOICE, [changed, &option](const wxCommandEvent& event) {
+                choice->Bind(wxEVT_CHOICE, [changed, showAllSwatches, &option](const wxCommandEvent& event) {
                     if (event.GetInt() >= 0 && static_cast<size_t>(event.GetInt()) < option.choices.size()) {
                         changed(option.key, option.choices[static_cast<size_t>(event.GetInt())].first);
+                        showAllSwatches();
                     }
                 });
                 // So that scrolling the page does not change what is under the pointer.
@@ -552,6 +564,41 @@ namespace {
                     choice->SetSelection(static_cast<int>(found - option.choices.begin()));
                 });
                 control = choice;
+                if (GfxMapStyle::choosesTone(option)) {
+                    // A small square of the chosen tone's colour beside the choice.
+                    auto* swatch =
+                        new wxPanel(box, wxID_ANY, wxDefaultPosition, box->FromDIP(wxSize(16, 16)), wxBORDER_SIMPLE);
+                    showSwatches->push_back([swatch, key, box] {
+                        const GfxMapStyle::Style& style = Gfxf::getInstance().mapStyle;
+                        const std::string color = GfxMapStyle::toneColor(style, GfxMapStyle::value(style, key));
+                        swatch->SetBackgroundColour(
+                            color.empty() ? box->GetBackgroundColour() : wxColour(wxString::FromUTF8(color)));
+                        swatch->SetToolTip(
+                            color.empty() ? wxString("No colour of its own") : wxString::FromUTF8(color));
+                        swatch->Refresh();
+                    });
+                    auto* row = new wxBoxSizer(wxHORIZONTAL);
+                    row->Add(choice, 1, wxALIGN_CENTER_VERTICAL);
+                    row->Add(swatch, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+                    choice->SetToolTip(wxString::FromUTF8(option.help));
+                    grid->Add(row, 1, wxEXPAND);
+                    continue;
+                }
+            } else if (option.kind == GfxMapStyle::Kind::Color) {
+                auto* picker = new wxColourPickerCtrl(box, wxID_ANY, *wxBLACK, wxDefaultPosition, wxDefaultSize,
+                    wxCLRP_DEFAULT_STYLE | wxCLRP_USE_TEXTCTRL);
+                picker->Bind(
+                    wxEVT_COLOURPICKER_CHANGED, [changed, showAllSwatches, key](const wxColourPickerEvent& event) {
+                        changed(key, event.GetColour().GetAsString(wxC2S_HTML_SYNTAX).Lower().utf8_string());
+                        showAllSwatches();
+                        // The map NavKit built shows the new colour at once.
+                        Gfxf::getInstance().recolor();
+                    });
+                showValues->push_back([picker, key] {
+                    picker->SetColour(
+                        wxColour(wxString::FromUTF8(GfxMapStyle::value(Gfxf::getInstance().mapStyle, key))));
+                });
+                control = picker;
             } else if (option.kind == GfxMapStyle::Kind::Number) {
                 auto* spin = new wxSpinCtrlDouble(box, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
                     wxSP_ARROW_KEYS, option.minimum, option.maximum, 0.0, option.step);
@@ -578,10 +625,11 @@ namespace {
         scrolled->SetSizer(groups);
         layout->Add(scrolled, 1, wxEXPAND);
         page->SetSizer(layout);
-        const auto showAll = [showValues] {
+        const auto showAll = [showValues, showAllSwatches] {
             for (const std::function<void()>& show : *showValues) {
                 show();
             }
+            showAllSwatches();
         };
         showAll();
         presetChoice->Bind(wxEVT_CHOICE, [showAll](const wxCommandEvent& event) {
@@ -591,9 +639,22 @@ namespace {
                 return;
             }
             Gfxf& gfxf = Gfxf::getInstance();
-            gfxf.mapStyle = selection == 1 ? GfxMapStyle::Style{} : presets[static_cast<size_t>(selection) - 2].style;
+            GfxMapStyle::Style style =
+                selection == 1 ? GfxMapStyle::Style{} : presets[static_cast<size_t>(selection) - 2].style;
+            // The official maps' styles keep NavKit's colours; its defaults are its default colours too.
+            if (selection > 1) {
+                for (const std::string& tone : GfxMapStyle::tones()) {
+                    GfxMapStyle::setValue(style, GfxMapStyle::colorKey(tone),
+                        GfxMapStyle::value(gfxf.mapStyle, GfxMapStyle::colorKey(tone)));
+                }
+            }
+            const bool recolored = GfxMapStyle::palette(style) != GfxMapStyle::palette(gfxf.mapStyle);
+            gfxf.mapStyle = std::move(style);
             gfxf.saveSettings();
             showAll();
+            if (recolored) {
+                gfxf.recolor();
+            }
             Menu::updateMenuState();
         });
         return page;
@@ -613,6 +674,132 @@ namespace {
 
     // FFDec renders map layers at this many pixels per canvas unit (one unit is one metre in the game's maps).
     constexpr float ffdecZoom = 2.0f;
+    // NavKit draws the layers of a map it built from their SVG at up to this many pixels per metre, and at most this
+    // many pixels a layer.
+    constexpr float svgPixelsPerMetre = 8.0f;
+    constexpr size_t maximumSvgPixels = 16u * 1024u * 1024u;
+    // The largest texture side NavKit draws a layer at: the GPU's limit, within reason.
+    int maximumTextureSide() {
+        GLint maxTextureSize = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+        return maxTextureSize > 0 ? std::clamp(static_cast<int>(maxTextureSize), 1024, 8192) : 8192;
+    }
+
+    struct PixelRect {
+        int left = 0;
+        int top = 0;
+        int right = 0; // exclusive
+        int bottom = 0;
+    };
+
+    // What a map layer draws besides its backdrop, with a margin, or the whole image when it draws nothing.
+    PixelRect mapLayerCrop(const unsigned char* rgba, const int width, const int height) {
+        int minX = width;
+        int minY = height;
+        int maxX = -1;
+        int maxY = -1;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                if (!isMapBackdrop(rgba + (static_cast<size_t>(y) * width + x) * 4)) {
+                    minX = std::min(minX, x);
+                    minY = std::min(minY, y);
+                    maxX = std::max(maxX, x);
+                    maxY = std::max(maxY, y);
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) {
+            return {0, 0, width, height};
+        }
+        const int padding = std::max(2, std::max(width, height) / 100);
+        return {std::max(0, minX - padding), std::max(0, minY - padding), std::min(width, maxX + padding + 1),
+            std::min(height, maxY + padding + 1)};
+    }
+
+    std::vector<unsigned char> cropPixels(const unsigned char* rgba, const int width, const PixelRect& rect) {
+        const int cropWidth = rect.right - rect.left;
+        std::vector<unsigned char> cropped(static_cast<size_t>(cropWidth) * (rect.bottom - rect.top) * 4);
+        for (int y = rect.top; y < rect.bottom; ++y) {
+            std::copy_n(rgba + (static_cast<size_t>(y) * width + rect.left) * 4, static_cast<size_t>(cropWidth) * 4,
+                cropped.data() + static_cast<size_t>(y - rect.top) * cropWidth * 4);
+        }
+        return cropped;
+    }
+
+    void clearMapBackdrop(std::vector<unsigned char>& rgba) {
+        for (size_t pixel = 0; pixel < rgba.size(); pixel += 4) {
+            if (isMapBackdrop(rgba.data() + pixel)) {
+                rgba[pixel + 3] = 0;
+            }
+        }
+    }
+
+    // A layer from FFDec's PNG at ffdecZoom: map layers are cropped to what they draw, with the backdrop cleared.
+    Gfxf::PreparedLayer preparePngLayer(
+        const std::string& name, const std::vector<unsigned char>& png, const int maximumSide) {
+        int width = 0;
+        int height = 0;
+        unsigned char* pixels =
+            stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &width, &height, nullptr, STBI_rgb_alpha);
+        if (pixels == nullptr || width <= 0 || height <= 0 || width > maximumSide || height > maximumSide) {
+            if (pixels != nullptr) {
+                stbi_image_free(pixels);
+            }
+            throw std::runtime_error(
+                "Could not decode an FFDec PNG layer or its dimensions exceed the OpenGL texture limit.");
+        }
+        Gfxf::PreparedLayer layer;
+        layer.name = name;
+        layer.placement.slice = GfxMapLayerSwf::layerSliceNumber(name);
+        const PixelRect rect =
+            layer.placement.slice >= 0 ? mapLayerCrop(pixels, width, height) : PixelRect{0, 0, width, height};
+        layer.rgba = cropPixels(pixels, width, rect);
+        stbi_image_free(pixels);
+        if (layer.placement.slice >= 0) {
+            clearMapBackdrop(layer.rgba);
+        }
+        layer.width = rect.right - rect.left;
+        layer.height = rect.bottom - rect.top;
+        layer.placement.cropOffset = glm::vec2(static_cast<float>(rect.left), static_cast<float>(rect.top)) / ffdecZoom;
+        layer.placement.size = glm::vec2(static_cast<float>(layer.width), static_cast<float>(layer.height)) / ffdecZoom;
+        layer.alignmentImage = {layer.width, layer.height, layer.rgba, ffdecZoom};
+        return layer;
+    }
+
+    // A map layer from the SVG FFDec exported: drawn at FFDec's zoom to crop it and place it on the scene, and as
+    // sharp as the GPU and memory allow to show it.
+    Gfxf::PreparedLayer prepareSvgLayer(const std::string& name, const std::string& ffdecSvg, const int maximumSide) {
+        const std::string svg = GfxMapSvg::inlineUses(ffdecSvg);
+        const auto [svgWidth, svgHeight] = GfxMapSvg::size(svg);
+        if (!(svgWidth > 0.0) || !(svgHeight > 0.0)) {
+            throw std::runtime_error("A map layer's SVG has no size.");
+        }
+        const GfxMapSvg::Raster coarse = GfxMapSvg::rasterize(svg, 0.0, 0.0, svgWidth, svgHeight, ffdecZoom, 1 << 15);
+        Gfxf::PreparedLayer layer;
+        layer.name = name;
+        layer.placement.slice = GfxMapLayerSwf::layerSliceNumber(name);
+        const PixelRect rect = mapLayerCrop(coarse.rgba.data(), coarse.width, coarse.height);
+        std::vector<unsigned char> alignment = cropPixels(coarse.rgba.data(), coarse.width, rect);
+        clearMapBackdrop(alignment);
+        layer.alignmentImage = {rect.right - rect.left, rect.bottom - rect.top, std::move(alignment), ffdecZoom};
+
+        const double left = rect.left / ffdecZoom;
+        const double top = rect.top / ffdecZoom;
+        const double width = std::min(svgWidth - left, (rect.right - rect.left) / static_cast<double>(ffdecZoom));
+        const double height = std::min(svgHeight - top, (rect.bottom - rect.top) / static_cast<double>(ffdecZoom));
+        const double scale = std::min({static_cast<double>(svgPixelsPerMetre), maximumSide / std::max(width, height),
+            std::sqrt(static_cast<double>(maximumSvgPixels) / std::max(width * height, 1.0))});
+        GfxMapSvg::Raster sharp = GfxMapSvg::rasterize(svg, left, top, width, height, scale, maximumSide);
+        clearMapBackdrop(sharp.rgba);
+        layer.width = sharp.width;
+        layer.height = sharp.height;
+        layer.rgba = std::move(sharp.rgba);
+        layer.placement.cropOffset = glm::vec2(static_cast<float>(left), static_cast<float>(top));
+        layer.placement.size =
+            glm::vec2(static_cast<float>(layer.width), static_cast<float>(layer.height)) / static_cast<float>(scale);
+        return layer;
+    }
+
     // Walls are matched where they cross this far above a layer's floor, like the GFX builder draws them.
     constexpr float sectionHeight = 1.2f;
     // A geometry placement is used only when it is this much better than a random one.
@@ -778,7 +965,28 @@ bool Gfxf::extractGfxfFromRpkgs(const std::string& hash) {
 }
 
 bool Gfxf::canSave() const {
-    return gfxBuilt && !state.saving;
+    return (gfxBuilt || hasBuiltMap()) && !state.saving;
+}
+
+bool Gfxf::hasBuiltMap() const {
+    std::lock_guard lock(builtMapMutex);
+    return builtMap != nullptr;
+}
+
+std::vector<unsigned char> Gfxf::gfxForSaving() {
+    std::shared_ptr<const BuiltMap> map;
+    GfxMapSvg::Palette palette;
+    {
+        std::lock_guard lock(builtMapMutex);
+        map = builtMap;
+        palette = builtMapPalette;
+    }
+    if (map != nullptr) {
+        Logger::log(NK_INFO, "Building the GFX of the map NavKit built, in the colours it is shown in...");
+        return buildMapGfx(map->map, palette, map->layout);
+    }
+    std::lock_guard lock(gfxDataMutex);
+    return gfxData;
 }
 
 char* Gfxf::openSaveGfxfFileDialog() {
@@ -863,11 +1071,10 @@ bool Gfxf::exportGfxfToGfxfFile(const std::string& fileName) {
     const auto start = std::chrono::high_resolution_clock::now();
     Logger::log(NK_INFO, "Saving Gfxf to file: '%s'...", fileName.c_str());
 
-    {
-        std::lock_guard lock(gfxDataMutex);
-        if (gfxData.empty()) {
+    try {
+        if (const std::vector<unsigned char> gfx = gfxForSaving(); gfx.empty()) {
             Logger::log(NK_ERROR, "No built GFX is available to save as Gfxf.");
-        } else if (!packGfxToGfxfFile(gfxData, fileName)) {
+        } else if (!packGfxToGfxfFile(gfx, fileName)) {
             Logger::log(NK_ERROR, "Error saving Gfxf file '%s'.", fileName.c_str());
         } else {
             const auto end = std::chrono::high_resolution_clock::now();
@@ -875,6 +1082,13 @@ bool Gfxf::exportGfxfToGfxfFile(const std::string& fileName) {
             Logger::log(NK_INFO, "Finished saving Gfxf in %lld ms.", duration.count());
             saved = true;
         }
+    } catch (const JavaMissingError& error) {
+        Logger::log(NK_ERROR, "Could not save the Gfxf: %s", error.what());
+        if (wxTheApp != nullptr) {
+            wxTheApp->CallAfter([] { showJavaRequiredDialog("Gfxf save failed"); });
+        }
+    } catch (const std::exception& error) {
+        Logger::log(NK_ERROR, "Could not save the Gfxf: %s", error.what());
     }
 
     state.saving = false;
@@ -900,13 +1114,12 @@ bool Gfxf::exportGfxToGfxFile(const std::string& fileName) {
     Menu::updateMenuState();
     Logger::log(NK_INFO, "Saving Gfx to file: '%s'...", fileName.c_str());
 
-    {
-        std::lock_guard lock(gfxDataMutex);
-        if (gfxData.empty()) {
+    try {
+        if (const std::vector<unsigned char> gfx = gfxForSaving(); gfx.empty()) {
             Logger::log(NK_ERROR, "No GFX is available to save.");
         } else {
             std::ofstream output(std::filesystem::u8path(fileName), std::ios::binary | std::ios::trunc);
-            output.write(reinterpret_cast<const char*>(gfxData.data()), static_cast<std::streamsize>(gfxData.size()));
+            output.write(reinterpret_cast<const char*>(gfx.data()), static_cast<std::streamsize>(gfx.size()));
             output.close();
             if (output) {
                 Logger::log(NK_INFO, "Finished saving Gfx.");
@@ -915,6 +1128,13 @@ bool Gfxf::exportGfxToGfxFile(const std::string& fileName) {
                 Logger::log(NK_ERROR, "Error saving Gfx file '%s'.", fileName.c_str());
             }
         }
+    } catch (const JavaMissingError& error) {
+        Logger::log(NK_ERROR, "Could not save the Gfx: %s", error.what());
+        if (wxTheApp != nullptr) {
+            wxTheApp->CallAfter([] { showJavaRequiredDialog("Gfx save failed"); });
+        }
+    } catch (const std::exception& error) {
+        Logger::log(NK_ERROR, "Could not save the Gfx: %s", error.what());
     }
 
     state.saving = false;
@@ -940,26 +1160,20 @@ void Gfxf::buildGfx() {
     Logger::log(NK_INFO, "Starting GFX build at %s", std::ctime(&startTime));
     const auto start = std::chrono::high_resolution_clock::now();
     std::string error;
-    std::filesystem::path gfxfPath;
-    bool javaMissing = false;
+    std::shared_ptr<BuiltMap> built;
     try {
         const std::filesystem::path outputDirectory =
             std::filesystem::u8path(NavKitSettings::getInstance().outputFolder);
-        renderMapLayers(outputDirectory);
-        gfxfPath = buildGfxfFiles(outputDirectory);
-        setGfxData(loadGfxFromFile(pathToUtf8(gfxfPath)));
-    } catch (const JavaMissingError& exception) {
-        javaMissing = true;
-        error = "Failed to build output.gfxf: " + std::string(exception.what());
+        GfxMapSvg::Map map = renderMapLayers(outputDirectory);
+        GfxLayout layout = sceneGfxLayout(map.layers.size());
+        built = std::make_shared<BuiltMap>(BuiltMap{std::move(map), std::move(layout)});
     } catch (const std::exception& exception) {
-        error = "Failed to build output.gfxf: " + std::string(exception.what());
+        error = "Failed to build the map: " + std::string(exception.what());
     }
 
     if (!error.empty()) {
         Logger::log(NK_ERROR, "%s", error.c_str());
-        if (wxTheApp != nullptr && javaMissing) {
-            wxTheApp->CallAfter([] { showJavaRequiredDialog("GFX build failed"); });
-        } else if (wxTheApp != nullptr) {
+        if (wxTheApp != nullptr) {
             wxTheApp->CallAfter([error] {
                 wxMessageBox(wxString::FromUTF8(error), "GFX build failed", wxOK | wxICON_ERROR, getMainFrame());
             });
@@ -968,13 +1182,10 @@ void Gfxf::buildGfx() {
 
     const auto end = std::chrono::high_resolution_clock::now();
     const auto duration = std::chrono::duration_cast<std::chrono::seconds>(end - start);
-    Logger::log(NK_INFO, "Finished GFX build in %s seconds", std::to_string(duration.count()).c_str());
-    if (!gfxfPath.empty() && wxTheApp != nullptr) {
-        wxTheApp->CallAfter([gfxfPath] {
-            if (Gfxf& gfxf = getInstance(); gfxf.loadGfxfFromFile(pathToUtf8(gfxfPath))) {
-                gfxf.source = FileSource::generated();
-            }
-        });
+    Logger::log(NK_INFO, "Finished drawing the map in %s seconds. Save it with File > Save Gfxf.",
+        std::to_string(duration.count()).c_str());
+    if (built && wxTheApp != nullptr) {
+        wxTheApp->CallAfter([built] { getInstance().showBuiltMap(std::move(*built)); });
     }
     state.building = false;
     if (wxTheApp != nullptr) {
@@ -1099,11 +1310,10 @@ void Gfxf::extractMapResources(
     extract(surfacePrims, "PRIM", "roads, fields and water");
 }
 
-void Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
+GfxMapSvg::Map Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
     std::filesystem::create_directories(outputDirectory);
     const std::filesystem::path sceneFile = outputDirectory / "outputForGfx.nav.json";
     const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navtris";
-    const std::filesystem::path backgroundFile = outputDirectory / "output_background.svg";
     const std::filesystem::path glbFile = std::filesystem::u8path(SceneMesh::getInstance().loadedGlbFile);
     if (!isRegularFile(glbFile)) {
         throw std::runtime_error("The GLB the map is built from is missing: " + pathToUtf8(glbFile));
@@ -1113,114 +1323,45 @@ void Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
         throw std::runtime_error("Could not save the scene for the map: " + pathToUtf8(sceneFile));
     }
     NavMeshTriangles::write(*Navp::getInstance().navMesh, navpFile);
-    // So that a background left by an earlier build is not taken for this one's.
-    std::error_code removeError;
-    std::filesystem::remove(backgroundFile, removeError);
 
     const NavKitSettings& settings = NavKitSettings::getInstance();
     std::string command = "\"" + settings.blenderPath + "\" -b --factory-startup --python-exit-code 1 -P \"" +
         FileUtil::getApplicationResourcePath("GfxMap.py").string() + "\" --";
     extractMapResources(std::filesystem::u8path(settings.hitmanFolder), outputDirectory);
-    for (const std::filesystem::path& path :
-        {sceneFile, navpFile, glbFile, outputDirectory, outputDirectory / MAP_RESOURCES_FOLDER_NAME,
-            outputDirectory / MAP_RESOURCES_FOLDER_NAME / MAP_STYLE_FILE_NAME}) {
+    for (const std::filesystem::path& path : {sceneFile, navpFile, glbFile, outputDirectory / MAP_RESOURCES_FOLDER_NAME,
+             outputDirectory / MAP_RESOURCES_FOLDER_NAME / MAP_STYLE_FILE_NAME}) {
         command += " \"" + pathToUtf8(path) + "\"";
     }
     Logger::log(NK_INFO, "GFX build: drawing the map layers from the scene, Navp and GLB...");
     bool failed = false;
-    CommandRunner::getInstance().runCommand(command, "GfxMap.log", [] {}, [&failed] { failed = true; });
-    if (failed || !isRegularFile(backgroundFile)) {
+    // GfxMap.py prints the layers rather than writing files.
+    GfxMapSvg::Reader reader;
+    std::string readError;
+    CommandRunner::getInstance().runCommandReadingLines(
+        command, [] {}, [&failed] { failed = true; },
+        [&reader, &readError](const std::string& line) {
+            try {
+                return reader.read(line);
+            } catch (const std::exception& error) {
+                readError = error.what();
+                return true;
+            }
+        });
+    if (!readError.empty()) {
+        throw std::runtime_error(readError);
+    }
+    if (failed) {
         throw std::runtime_error("Blender could not draw the map layers; see the log.");
     }
-}
-
-std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDirectory) {
-    const auto& mapSpaceConfigs = Scene::getInstance().mapSpaceConfigs;
-    std::filesystem::path temporaryDirectory;
-    // Removes the temporary build folder however the build ends.
-    struct TemporaryDirectoryCleanup {
-        const std::filesystem::path& directory;
-        ~TemporaryDirectoryCleanup() {
-            if (directory.empty()) {
-                return;
-            }
-            std::error_code cleanupError;
-            std::filesystem::remove_all(directory, cleanupError);
-            if (cleanupError) {
-                Logger::log(NK_WARN, "Could not remove temporary GFX build files: %s", cleanupError.message().c_str());
-            }
-        }
-    } cleanup{temporaryDirectory};
-
-    // Blender writes one output_NN.svg per map-space config that is not the background, which it writes as
-    // output_background.svg instead.
-    const size_t layerCount = static_cast<size_t>(std::ranges::count_if(
-        mapSpaceConfigs, [](const auto& config) { return !GfxMapLayerSwf::isBackgroundMapSpaceName(config.name); }));
-    if (layerCount == 0) {
+    GfxMapSvg::Map map = reader.finish();
+    if (map.layers.empty()) {
         throw std::runtime_error("The loaded scene has no map-space configurations for map layers.");
     }
+    return map;
+}
 
-    const FfdecCommand ffdecCommand = findFfdecCommand();
-    if (ffdecCommand.prefix.empty()) {
-        throw std::runtime_error(
-            "The bundled FFDec CLI is missing. Repair the NavKit installation or set FFDEC_PATH to an "
-            "FFDec CLI executable.");
-    }
-
-    const std::filesystem::path templatePath = FileUtil::getApplicationResourcePath("map_template.gfx");
-    if (!isRegularFile(templatePath)) {
-        throw std::runtime_error("The GFX template is missing: " + pathToUtf8(templatePath));
-    }
-
-    std::error_code filesystemError;
-    std::filesystem::create_directories(outputDirectory, filesystemError);
-    if (filesystemError) {
-        throw std::runtime_error("Could not create the GFX output folder: " + filesystemError.message());
-    }
-
-    static std::atomic_uint64_t outputCounter = 0;
-    temporaryDirectory = std::filesystem::temp_directory_path() / "NavKit" / "gfx-build" /
-        (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-            std::to_string(++outputCounter));
-    std::filesystem::create_directories(temporaryDirectory, filesystemError);
-    if (filesystemError) {
-        throw std::runtime_error("Could not create the temporary GFX build folder: " + filesystemError.message());
-    }
-
-    const std::filesystem::path templateXml = temporaryDirectory / "template.xml";
-    const auto runFfdec = [&ffdecCommand](std::vector<wxString> arguments, const std::string& action) {
-        arguments.insert(arguments.begin(), ffdecCommand.prefix.begin(), ffdecCommand.prefix.end());
-        Logger::log(NK_INFO, "GFX build: %s...", action.c_str());
-        const auto stepStart = std::chrono::steady_clock::now();
-        const long exitCode = executeFfdec(arguments);
-        const std::chrono::duration<double> stepDuration = std::chrono::steady_clock::now() - stepStart;
-        Logger::log(NK_INFO, "GFX build: finished %s in %.1f seconds.", action.c_str(), stepDuration.count());
-        if (isJavaMissingExit(exitCode)) {
-            throw JavaMissingError("FFDec could not start while " + action + ": Java was not found.");
-        }
-        if (exitCode != 0) {
-            throw std::runtime_error("FFDec failed while " + action + " (exit code " + std::to_string(exitCode) + ").");
-        }
-    };
-    const auto asWxPath = [](const std::filesystem::path& path) { return wxString::FromUTF8(pathToUtf8(path)); };
-    const auto readText = [](const std::filesystem::path& path, const std::string& description) {
-        std::ifstream input(path, std::ios::binary);
-        if (!input) {
-            throw std::runtime_error("FFDec did not write the " + description + ".");
-        }
-        return std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-    };
-    runFfdec({"-swf2xml", asWxPath(templatePath), asWxPath(templateXml)}, "opening the GFX template");
-
-    // Every map SVG shares the background's canvas, at one unit per metre.
-    const std::filesystem::path backgroundPath = outputDirectory / "output_background.svg";
-    if (!isRegularFile(backgroundPath)) {
-        throw std::runtime_error("The Blender map background SVG is missing: " + pathToUtf8(backgroundPath));
-    }
-    const auto canvasSize = GfxMapLayerSwf::svgCanvasSize(readText(backgroundPath, "map background SVG"));
-    if (!canvasSize) {
-        throw std::runtime_error("The map background SVG has no canvas size: " + pathToUtf8(backgroundPath));
-    }
+Gfxf::GfxLayout Gfxf::sceneGfxLayout(const size_t layerCount) {
+    const auto& mapSpaceConfigs = Scene::getInstance().mapSpaceConfigs;
     // The scene's map-layer ZUIControlEntity class names ("<package>.SLICE_NN", or "<package>.F0" and so on in
     // later scenes) give the package that replaces the template's Generated_Map, and the layer names, so the GFX
     // defines the classes the scene's map layers name.
@@ -1279,44 +1420,103 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
                 : GfxMapLayerSwf::Point{});
     }
     layerNames = GfxMapLayerSwf::layerNamesByHeight(layerNames, layerBottoms);
-    const std::string generatedXml = GfxMapLayerSwf::createMapLayerSwfXml(readText(templateXml, "GFX template XML"),
-        layerCount, canvasSize->first, canvasSize->second, mapPackage, layerNames, layerOffsets);
-    const std::filesystem::path generatedXmlPath = temporaryDirectory / "generated.xml";
-    std::ofstream generatedXmlOutput(generatedXmlPath, std::ios::binary | std::ios::trunc);
-    generatedXmlOutput.write(generatedXml.data(), static_cast<std::streamsize>(generatedXml.size()));
-    generatedXmlOutput.close();
-    if (!generatedXmlOutput) {
-        throw std::runtime_error("Could not write the generated GFX shell.");
+    return {mapPackage, layerNames, layerOffsets};
+}
+
+std::vector<unsigned char> Gfxf::buildMapGfx(
+    const GfxMapSvg::Map& map, const GfxMapSvg::Palette& palette, const GfxLayout& layout) {
+    const size_t layerCount = map.layers.size();
+    if (layerCount == 0) {
+        throw std::runtime_error("The map has no layers.");
+    }
+    std::filesystem::path temporaryDirectory;
+    // Removes the temporary build folder however the build ends.
+    struct TemporaryDirectoryCleanup {
+        const std::filesystem::path& directory;
+        ~TemporaryDirectoryCleanup() {
+            if (directory.empty()) {
+                return;
+            }
+            std::error_code cleanupError;
+            std::filesystem::remove_all(directory, cleanupError);
+            if (cleanupError) {
+                Logger::log(NK_WARN, "Could not remove temporary GFX build files: %s", cleanupError.message().c_str());
+            }
+        }
+    } cleanup{temporaryDirectory};
+
+    const FfdecCommand ffdecCommand = findFfdecCommand();
+    if (ffdecCommand.prefix.empty()) {
+        throw std::runtime_error(
+            "The bundled FFDec CLI is missing. Repair the NavKit installation or set FFDEC_PATH to an "
+            "FFDec CLI executable.");
     }
 
+    const std::filesystem::path templatePath = FileUtil::getApplicationResourcePath("map_template.gfx");
+    if (!isRegularFile(templatePath)) {
+        throw std::runtime_error("The GFX template is missing: " + pathToUtf8(templatePath));
+    }
+
+    std::error_code filesystemError;
+    static std::atomic_uint64_t outputCounter = 0;
+    temporaryDirectory = std::filesystem::temp_directory_path() / "NavKit" / "gfx-build" /
+        (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+            std::to_string(++outputCounter));
+    std::filesystem::create_directories(temporaryDirectory, filesystemError);
+    if (filesystemError) {
+        throw std::runtime_error("Could not create the temporary GFX build folder: " + filesystemError.message());
+    }
+
+    const std::filesystem::path templateXml = temporaryDirectory / "template.xml";
+    const auto runFfdec = [&ffdecCommand](std::vector<wxString> arguments, const std::string& action) {
+        arguments.insert(arguments.begin(), ffdecCommand.prefix.begin(), ffdecCommand.prefix.end());
+        Logger::log(NK_INFO, "GFX build: %s...", action.c_str());
+        const auto stepStart = std::chrono::steady_clock::now();
+        const long exitCode = executeFfdec(arguments);
+        const std::chrono::duration<double> stepDuration = std::chrono::steady_clock::now() - stepStart;
+        Logger::log(NK_INFO, "GFX build: finished %s in %.1f seconds.", action.c_str(), stepDuration.count());
+        if (isJavaMissingExit(exitCode)) {
+            throw JavaMissingError("FFDec could not start while " + action + ": Java was not found.");
+        }
+        if (exitCode != 0) {
+            throw std::runtime_error("FFDec failed while " + action + " (exit code " + std::to_string(exitCode) + ").");
+        }
+    };
+    const auto asWxPath = [](const std::filesystem::path& path) { return wxString::FromUTF8(pathToUtf8(path)); };
+    const auto readText = [](const std::filesystem::path& path, const std::string& description) {
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            throw std::runtime_error("FFDec did not write the " + description + ".");
+        }
+        return std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    };
+    runFfdec({"-swf2xml", asWxPath(templatePath), asWxPath(templateXml)}, "opening the GFX template");
+
+    const std::string generatedXml = GfxMapLayerSwf::createMapLayerSwfXml(readText(templateXml, "GFX template XML"),
+        layerCount, map.width, map.height, layout.package, layout.layerNames, layout.layerOffsets);
+    const std::filesystem::path generatedXmlPath = temporaryDirectory / "generated.xml";
+    const auto writeText = [](const std::filesystem::path& path, const std::string& text, const std::string& what) {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(text.data(), static_cast<std::streamsize>(text.size()));
+        output.close();
+        if (!output) {
+            throw std::runtime_error("Could not write the " + what + ".");
+        }
+    };
+    writeText(generatedXmlPath, generatedXml, "generated GFX shell");
+
+    // FFDec fills each shape from <shape id>.svg: every layer's sprite has the background and the layer's own shape.
     const std::filesystem::path shapeDirectory = temporaryDirectory / "shapes";
     std::filesystem::create_directories(shapeDirectory, filesystemError);
     if (filesystemError) {
         throw std::runtime_error("Could not create the temporary GFX shape folder: " + filesystemError.message());
     }
-    const auto stageShape = [&](const std::filesystem::path& svgPath, const unsigned int shapeId) {
-        const std::filesystem::path shapePath = shapeDirectory / (std::to_string(shapeId) + ".svg");
-        std::filesystem::copy_file(
-            svgPath, shapePath, std::filesystem::copy_options::overwrite_existing, filesystemError);
-        if (filesystemError) {
-            throw std::runtime_error(
-                "Could not stage map-layer SVG " + pathToUtf8(svgPath) + ": " + filesystemError.message());
-        }
-    };
+    const std::string backgroundSvg = GfxMapSvg::backgroundDocument(map, palette);
     for (size_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
-        const std::string layerNumber = layerIndex < 10 ? "0" + std::to_string(layerIndex) : std::to_string(layerIndex);
-        const std::filesystem::path svgPath = outputDirectory / ("output_" + layerNumber + ".svg");
-        if (!isRegularFile(svgPath)) {
-            throw std::runtime_error("The Blender map-layer SVG is missing: " + pathToUtf8(svgPath));
-        }
-        if (const auto layerSize = GfxMapLayerSwf::svgCanvasSize(readText(svgPath, "map-layer SVG")); !layerSize ||
-            std::abs(layerSize->first - canvasSize->first) > 0.01 ||
-            std::abs(layerSize->second - canvasSize->second) > 0.01) {
-            throw std::runtime_error("The map-layer SVG " + pathToUtf8(svgPath) +
-                " is not the size of the map background; rebuild the map from the scene.");
-        }
-        stageShape(backgroundPath, GfxMapLayerSwf::backgroundShapeId(layerIndex));
-        stageShape(svgPath, GfxMapLayerSwf::layerShapeId(layerIndex));
+        writeText(shapeDirectory / (std::to_string(GfxMapLayerSwf::backgroundShapeId(layerIndex)) + ".svg"),
+            backgroundSvg, "map background SVG");
+        writeText(shapeDirectory / (std::to_string(GfxMapLayerSwf::layerShapeId(layerIndex)) + ".svg"),
+            GfxMapSvg::layerDocument(map, layerIndex, palette), "map-layer SVG");
     }
 
     const std::filesystem::path baseGfx = temporaryDirectory / "base.gfx";
@@ -1327,26 +1527,39 @@ std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDi
 
     const std::filesystem::path importedXml = temporaryDirectory / "imported.xml";
     runFfdec({"-swf2xml", asWxPath(importedGfx), asWxPath(importedXml)}, "validating map-layer sprites");
-    if (const std::string validationError =
-            GfxMapLayerSwf::validateMapLayerSwfXml(readText(importedXml, "generated GFX XML"), layerCount, layerNames);
+    if (const std::string validationError = GfxMapLayerSwf::validateMapLayerSwfXml(
+            readText(importedXml, "generated GFX XML"), layerCount, layout.layerNames);
         !validationError.empty()) {
         throw std::runtime_error("FFDec produced an invalid map GFX: " + validationError);
     }
 
     std::vector<unsigned char> builtGfx = readFileBytes(importedGfx);
     if (builtGfx.size() < 21 || !std::equal(builtGfx.begin(), builtGfx.begin() + 3, "GFX")) {
-        throw std::runtime_error("FFDec did not produce a valid output.gfx file.");
+        throw std::runtime_error("FFDec did not produce a valid GFX file.");
     }
-    const std::filesystem::path outputPath = outputDirectory / "output.gfx";
-    std::filesystem::copy_file(
-        importedGfx, outputPath, std::filesystem::copy_options::overwrite_existing, filesystemError);
-    if (filesystemError) {
-        throw std::runtime_error("Could not save output.gfx: " + filesystemError.message());
-    }
-    Logger::log(NK_INFO, "Built GFX with %zu map layers at %s", layerCount, pathToUtf8(outputPath).c_str());
+    Logger::log(NK_INFO, "Built GFX with %zu map layers.", layerCount);
+    return builtGfx;
+}
 
+std::filesystem::path Gfxf::buildGfxfFiles(const std::filesystem::path& outputDirectory, const GfxMapSvg::Map& map) {
+    std::error_code filesystemError;
+    std::filesystem::create_directories(outputDirectory, filesystemError);
+    if (filesystemError) {
+        throw std::runtime_error("Could not create the GFX output folder: " + filesystemError.message());
+    }
+    const std::vector<unsigned char> builtGfx =
+        buildMapGfx(map, GfxMapStyle::palette(mapStyle), sceneGfxLayout(map.layers.size()));
+    const std::filesystem::path outputPath = outputDirectory / "output.gfx";
+    {
+        std::ofstream output(outputPath, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(builtGfx.data()), static_cast<std::streamsize>(builtGfx.size()));
+        output.close();
+        if (!output) {
+            throw std::runtime_error("Could not save output.gfx.");
+        }
+    }
     Logger::log(NK_INFO, "GFX build: packing the GFXF...");
-    // Pack the GFX into output.gfxf and make sure it reads back to the same GFX before loading it.
+    // Pack the GFX into output.gfxf and make sure it reads back to the same GFX.
     const std::filesystem::path outputGfxfPath = outputDirectory / "output.gfxf";
     if (!packGfxToGfxfFile(builtGfx, pathToUtf8(outputGfxfPath))) {
         throw std::runtime_error("Could not save output.gfxf.");
@@ -1383,10 +1596,16 @@ bool Gfxf::startLoad(const std::string& fileName) {
     state.loading = true;
     // Saving must only ever write the map on screen, so the previous GFX goes until this one has loaded.
     setGfxData({});
+    {
+        std::lock_guard lock(builtMapMutex);
+        builtMap.reset();
+    }
+    rasterPending = false;
 
     static std::atomic_uint64_t outputCounter = 0;
     const std::string inputFile = fileName;
-    backgroundWorker.emplace([this, generation, ffdecCommand, inputFile](std::stop_token) {
+    const int maximumSide = maximumTextureSide();
+    backgroundWorker.emplace([this, generation, ffdecCommand, inputFile, maximumSide](std::stop_token) {
         ExportResult result{generation, inputFile, {}, {}};
         std::filesystem::path outputDirectory;
         try {
@@ -1413,53 +1632,84 @@ bool Gfxf::startLoad(const std::string& fileName) {
 
             std::filesystem::path ffdecInput;
             if (prepareFfdecInput(gfxInput, outputDirectory, ffdecInput, result.error)) {
-                std::vector<wxString> arguments = ffdecCommand.prefix;
-                arguments.insert(arguments.end(),
-                    {"-zoom", "2", "-format", "frame:png,sprite:png", "-export", "frame,sprite",
-                        pathToWx(outputDirectory), pathToWx(ffdecInput)});
-                const long exitCode = executeFfdec(arguments);
+                // The sprites FFDec exported to @p directory as files with @p extension, by layer name.
+                const auto spriteFiles = [](const std::filesystem::path& directory, const std::string& extension) {
+                    std::vector<std::pair<std::string, std::filesystem::path>> files;
+                    if (std::filesystem::exists(directory)) {
+                        for (const auto& entry : std::filesystem::recursive_directory_iterator(directory)) {
+                            if (!entry.is_regular_file() || entry.path().extension() != extension) {
+                                continue;
+                            }
+                            if (std::string layerName = spriteLayerName(entry.path()); !layerName.empty()) {
+                                files.emplace_back(std::move(layerName), entry.path());
+                            }
+                        }
+                    }
+                    std::ranges::sort(files, [](const auto& left, const auto& right) {
+                        return left.first != right.first ? left.first < right.first : left.second < right.second;
+                    });
+                    return files;
+                };
+                const auto runFfdec = [&ffdecCommand, &ffdecInput](std::vector<wxString> arguments,
+                                          const std::filesystem::path& exportDirectory) {
+                    arguments.insert(arguments.begin(), ffdecCommand.prefix.begin(), ffdecCommand.prefix.end());
+                    arguments.push_back(pathToWx(exportDirectory));
+                    arguments.push_back(pathToWx(ffdecInput));
+                    return executeFfdec(arguments);
+                };
+
+                // The map layers are drawn from their vector shapes when NavKit can draw all of them.
+                const std::filesystem::path svgDirectory = outputDirectory / "svg";
+                long exitCode = runFfdec({"-format", "sprite:svg", "-export", "sprite"}, svgDirectory);
                 if (isJavaMissingExit(exitCode)) {
                     result.javaMissing = true;
                     result.error = "FFDec CLI could not start: Java was not found (exit code -1).";
-                } else if (exitCode != 0) {
-                    result.error =
-                        "FFDec CLI failed to export SWF map layers (exit code " + std::to_string(exitCode) + ").";
-                } else {
-                    std::vector<std::pair<std::string, std::filesystem::path>> spriteFiles;
-                    const std::filesystem::path spritesDirectory = outputDirectory / "sprites";
-                    if (std::filesystem::exists(spritesDirectory)) {
-                        for (const auto& entry : std::filesystem::recursive_directory_iterator(spritesDirectory)) {
-                            if (!entry.is_regular_file() || entry.path().extension() != ".png") {
-                                continue;
-                            }
-                            const std::string layerName = spriteLayerName(entry.path());
-                            if (!layerName.empty()) {
-                                spriteFiles.emplace_back(layerName, entry.path());
-                            }
+                } else if (exitCode == 0) {
+                    try {
+                        for (const auto& [layerName, svgFile] : spriteFiles(svgDirectory / "sprites", ".svg")) {
+                            const std::vector<unsigned char> bytes = readFileBytes(svgFile);
+                            result.layers.push_back(
+                                prepareSvgLayer(layerName, std::string(bytes.begin(), bytes.end()), maximumSide));
                         }
+                        result.fromSvg = !result.layers.empty();
+                    } catch (const std::exception& error) {
+                        Logger::log(
+                            NK_INFO, "Showing the map from FFDec's images instead of its SVG: %s", error.what());
+                        result.layers.clear();
                     }
-                    std::ranges::sort(spriteFiles, [](const auto& left, const auto& right) {
-                        return left.first != right.first ? left.first < right.first : left.second < right.second;
-                    });
-                    for (const auto& [layerName, spriteFile] : spriteFiles) {
-                        std::vector<unsigned char> bytes = readFileBytes(spriteFile);
-                        if (bytes.empty()) {
-                            result.error = "FFDec produced an empty or oversized image for " + layerName + ".";
-                            break;
-                        }
-                        result.layers.emplace_back(layerName, std::move(bytes));
-                    }
+                }
 
-                    if (result.layers.empty() && result.error.empty()) {
-                        std::filesystem::path frameFile = outputDirectory / "frames" / "1.png";
-                        if (!isRegularFile(frameFile)) {
-                            frameFile = outputDirectory / "1.png";
+                if (result.layers.empty() && !result.javaMissing) {
+                    exitCode = runFfdec(
+                        {"-zoom", "2", "-format", "frame:png,sprite:png", "-export", "frame,sprite"}, outputDirectory);
+                    if (isJavaMissingExit(exitCode)) {
+                        result.javaMissing = true;
+                        result.error = "FFDec CLI could not start: Java was not found (exit code -1).";
+                    } else if (exitCode != 0) {
+                        result.error =
+                            "FFDec CLI failed to export SWF map layers (exit code " + std::to_string(exitCode) + ").";
+                    } else {
+                        for (const auto& [layerName, spriteFile] : spriteFiles(outputDirectory / "sprites", ".png")) {
+                            std::vector<unsigned char> bytes = readFileBytes(spriteFile);
+                            if (bytes.empty()) {
+                                result.error = "FFDec produced an empty or oversized image for " + layerName + ".";
+                                break;
+                            }
+                            result.layers.push_back(preparePngLayer(layerName, bytes, maximumSide));
                         }
-                        std::vector<unsigned char> bytes = readFileBytes(frameFile);
-                        if (bytes.empty()) {
-                            result.error = "FFDec completed without producing a usable map layer or first SWF frame.";
-                        } else {
-                            result.layers.emplace_back("Frame 1", std::move(bytes));
+
+                        if (result.layers.empty() && result.error.empty()) {
+                            std::filesystem::path frameFile = outputDirectory / "frames" / "1.png";
+                            if (!isRegularFile(frameFile)) {
+                                frameFile = outputDirectory / "1.png";
+                            }
+                            std::vector<unsigned char> bytes = readFileBytes(frameFile);
+                            if (bytes.empty()) {
+                                result.error =
+                                    "FFDec completed without producing a usable map layer or first SWF frame.";
+                            } else {
+                                result.layers.push_back(preparePngLayer("Frame 1", bytes, maximumSide));
+                            }
                         }
                     }
                 }
@@ -1737,6 +1987,7 @@ void Gfxf::resetDefaults() {
 
 void Gfxf::finalizeLoad() {
     finalizeAlignment();
+    finalizeRaster();
     std::optional<ExportResult> result;
     {
         std::lock_guard lock(resultMutex);
@@ -1766,119 +2017,192 @@ void Gfxf::finalizeLoad() {
         return;
     }
 
-    GLint maxTextureSize = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
     layerImages.clear();
     layerPlacements.clear();
     for (size_t layerIndex = 0; layerIndex < result->layers.size(); ++layerIndex) {
-        const auto& [layerName, pngBytes] = result->layers[layerIndex];
-        int width = 0;
-        int height = 0;
-        unsigned char* pixels = stbi_load_from_memory(
-            pngBytes.data(), static_cast<int>(pngBytes.size()), &width, &height, nullptr, STBI_rgb_alpha);
-        if (pixels == nullptr || width <= 0 || height <= 0 || width > maxTextureSize || height > maxTextureSize) {
-            if (pixels != nullptr) {
-                stbi_image_free(pixels);
-            }
-            model.cleanup();
-            layerNames.clear();
-            layerImages.clear();
-            layerPlacements.clear();
-            selectedLayerIndex = 0;
-            showGfxfError("Could not decode an FFDec PNG layer or its dimensions exceed the OpenGL texture limit.");
-            Menu::updateMenuState();
-            return;
-        }
-
-        Texture texture{};
-        texture.type = "texture_diffuse";
-        const std::string textureName = "gfxf-layer-" + std::to_string(layerIndex) + ".png";
-        texture.path.Set(textureName.c_str());
-        texture.bpp = 32;
-        texture.internalFormat = GL_RGBA8;
-        texture.uploadFormat = GL_RGBA;
-        texture.loaded = true;
-        LayerPlacement placement;
-        placement.slice = GfxMapLayerSwf::layerSliceNumber(layerName);
-        const bool mapLayer = placement.slice >= 0;
-        texture.width = width;
-        texture.height = height;
-        if (mapLayer) {
-            int minX = width;
-            int minY = height;
-            int maxX = -1;
-            int maxY = -1;
-            for (int y = 0; y < height; ++y) {
-                for (int x = 0; x < width; ++x) {
-                    const size_t pixel = (static_cast<size_t>(y) * width + x) * 4;
-                    if (!isMapBackdrop(pixels + pixel)) {
-                        minX = std::min(minX, x);
-                        minY = std::min(minY, y);
-                        maxX = std::max(maxX, x);
-                        maxY = std::max(maxY, y);
-                    }
-                }
-            }
-            if (maxX >= minX && maxY >= minY) {
-                const int padding = std::max(2, std::max(width, height) / 100);
-                minX = std::max(0, minX - padding);
-                minY = std::max(0, minY - padding);
-                maxX = std::min(width - 1, maxX + padding);
-                maxY = std::min(height - 1, maxY + padding);
-            } else {
-                minX = 0;
-                minY = 0;
-                maxX = width - 1;
-                maxY = height - 1;
-            }
-            texture.width = maxX - minX + 1;
-            texture.height = maxY - minY + 1;
-            placement.cropOffset = glm::vec2(static_cast<float>(minX), static_cast<float>(minY)) / ffdecZoom;
-            texture.data.resize(static_cast<size_t>(texture.width) * texture.height * 4);
-            for (int y = 0; y < texture.height; ++y) {
-                const size_t sourceOffset = (static_cast<size_t>(minY + y) * width + minX) * 4;
-                const size_t destinationOffset = static_cast<size_t>(y) * texture.width * 4;
-                std::copy_n(pixels + sourceOffset, static_cast<size_t>(texture.width) * 4,
-                    texture.data.data() + destinationOffset);
-            }
-            for (size_t pixel = 0; pixel < texture.data.size(); pixel += 4) {
-                if (isMapBackdrop(texture.data.data() + pixel)) {
-                    texture.data[pixel + 3] = 0;
-                }
-            }
-        } else {
-            const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
-            texture.data.assign(pixels, pixels + pixelCount * 4);
-        }
-        for (size_t alphaIndex = 3; alphaIndex < texture.data.size(); alphaIndex += 4) {
-            if (texture.data[alphaIndex] > 25 && texture.data[alphaIndex] < 255) {
-                texture.hasBlendedAlpha = true;
-                break;
-            }
-        }
-        stbi_image_free(pixels);
-        placement.size = glm::vec2(static_cast<float>(texture.width), static_cast<float>(texture.height)) / ffdecZoom;
-        layerPlacements.push_back(placement);
-        // The pixels go to the GPU below; keep a copy for placing the map on the scene's geometry.
-        layerImages.push_back({texture.width, texture.height, texture.data, ffdecZoom});
-        const float scale = 5.0f;
-        const std::vector<Vertex> vertices = {
-            {{-scale, 0.0f, scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 0.0f}},
-            {{scale, 0.0f, scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
-            {{scale, 0.0f, -scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
-            {{-scale, 0.0f, -scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f}},
-        };
-        const std::vector<unsigned int> indices = {0, 1, 2, 0, 2, 3};
-        model.texturesLoaded.push_back(texture);
-        model.meshes.emplace_back(vertices, indices, std::vector<Texture>{texture});
-        layerNames.push_back(layerName);
+        PreparedLayer& layer = result->layers[layerIndex];
+        layerPlacements.push_back(layer.placement);
+        // The pixels go to the GPU; keep a copy for placing the map on the scene's geometry.
+        layerImages.push_back(std::move(layer.alignmentImage));
+        addLayerMesh(layerIndex, layer.width, layer.height, std::move(layer.rgba));
+        layerNames.push_back(layer.name);
     }
     model.initGl();
     selectedLayerIndex = 0;
     loadedFile = std::move(result->sourceFile);
     state.loaded = true;
     setGfxData(std::move(result->gfx));
-    Logger::log(NK_INFO, "GFXF load complete: %s (%zu map layers)", loadedFile.c_str(), layerNames.size());
+    Logger::log(NK_INFO, "GFXF load complete: %s (%zu map layers, drawn from %s)", loadedFile.c_str(),
+        layerNames.size(), result->fromSvg ? "SVG" : "FFDec's images");
+    alignToScene();
+}
+
+void Gfxf::addLayerMesh(const size_t layerIndex, const int width, const int height, std::vector<unsigned char> rgba) {
+    Texture texture{};
+    texture.type = "texture_diffuse";
+    const std::string textureName = "gfxf-layer-" + std::to_string(layerIndex) + ".png";
+    texture.path.Set(textureName.c_str());
+    texture.bpp = 32;
+    texture.internalFormat = GL_RGBA8;
+    texture.uploadFormat = GL_RGBA;
+    texture.loaded = true;
+    texture.width = width;
+    texture.height = height;
+    texture.data = std::move(rgba);
+    for (size_t alphaIndex = 3; alphaIndex < texture.data.size(); alphaIndex += 4) {
+        if (texture.data[alphaIndex] > 25 && texture.data[alphaIndex] < 255) {
+            texture.hasBlendedAlpha = true;
+            break;
+        }
+    }
+    const float scale = 5.0f;
+    const std::vector<Vertex> vertices = {
+        {{-scale, 0.0f, scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 0.0f}},
+        {{scale, 0.0f, scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
+        {{scale, 0.0f, -scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+        {{-scale, 0.0f, -scale}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f}},
+    };
+    const std::vector<unsigned int> indices = {0, 1, 2, 0, 2, 3};
+    model.texturesLoaded.push_back(texture);
+    model.meshes.emplace_back(vertices, indices, std::vector<Texture>{texture});
+}
+
+void Gfxf::showBuiltMap(BuiltMap map) {
+    closeGfxfSettingsDialog();
+    ++loadGeneration;
+    model.cleanup();
+    state.loaded = false;
+    loadedFile.clear();
+    layerNames.clear();
+    layerImages.clear();
+    layerPlacements.clear();
+    selectedLayerIndex = 0;
+    setGfxData({});
+    {
+        std::lock_guard lock(builtMapMutex);
+        builtMap = std::make_shared<const BuiltMap>(std::move(map));
+    }
+    source = FileSource::generated();
+    state.loading = true;
+    Menu::updateMenuState();
+    startRaster(true);
+}
+
+void Gfxf::recolor() {
+    if (hasBuiltMap()) {
+        startRaster(false);
+    }
+}
+
+void Gfxf::startRaster(const bool fresh) {
+    if (rasterRunning) {
+        // Drawn again with the latest colours once the running one is done.
+        rasterPending = true;
+        rasterPendingFresh = rasterPendingFresh || fresh;
+        return;
+    }
+    std::shared_ptr<const BuiltMap> map;
+    GfxMapSvg::Palette palette = GfxMapStyle::palette(mapStyle);
+    {
+        std::lock_guard lock(builtMapMutex);
+        map = builtMap;
+        builtMapPalette = palette;
+    }
+    if (map == nullptr) {
+        return;
+    }
+    // Sharper than FFDec draws a GFX for NavKit, within the GPU's and memory's limits.
+    const int maximumSide = maximumTextureSide();
+    rasterRunning = true;
+    rasterWorker.reset();
+    rasterWorker.emplace(
+        [this, map, palette = std::move(palette), fresh, generation = loadGeneration, maximumSide](std::stop_token) {
+            RasterResult result{generation, fresh, {}, {}};
+            const auto start = std::chrono::steady_clock::now();
+            try {
+                std::vector<std::future<GfxMapSvg::Raster>> layers;
+                for (size_t layer = 0; layer < map->map.layers.size(); ++layer) {
+                    layers.push_back(std::async(std::launch::async, [&map, &palette, layer, maximumSide] {
+                        return GfxMapSvg::rasterizeLayer(
+                            map->map, layer, palette, svgPixelsPerMetre, maximumSide, maximumSvgPixels);
+                    }));
+                }
+                for (std::future<GfxMapSvg::Raster>& layer : layers) {
+                    result.layers.push_back(layer.get());
+                }
+            } catch (const std::exception& error) {
+                result.error = "Could not draw the map: " + std::string(error.what());
+            }
+            const std::chrono::duration<double> duration = std::chrono::steady_clock::now() - start;
+            Logger::log(NK_DEBUG, "Drew the map's %zu layers from their SVG in %.2f seconds.", result.layers.size(),
+                duration.count());
+            std::lock_guard lock(resultMutex);
+            completedRaster = std::move(result);
+        });
+}
+
+void Gfxf::finalizeRaster() {
+    std::optional<RasterResult> result;
+    {
+        std::lock_guard lock(resultMutex);
+        result.swap(completedRaster);
+    }
+    if (!result) {
+        return;
+    }
+    rasterWorker.reset();
+    rasterRunning = false;
+    if (rasterPending) {
+        rasterPending = false;
+        const bool fresh = rasterPendingFresh || (result->fresh && result->generation == loadGeneration);
+        rasterPendingFresh = false;
+        startRaster(fresh);
+        return;
+    }
+    if (result->generation != loadGeneration) {
+        return;
+    }
+    if (!result->error.empty()) {
+        state.loading = false;
+        Logger::log(NK_ERROR, "%s", result->error.c_str());
+        Menu::updateMenuState();
+        return;
+    }
+    const std::shared_ptr<const BuiltMap> map = [this] {
+        std::lock_guard lock(builtMapMutex);
+        return builtMap;
+    }();
+    model.cleanup();
+    std::vector<LayerPlacement> placements;
+    for (size_t layer = 0; layer < result->layers.size(); ++layer) {
+        GfxMapSvg::Raster& raster = result->layers[layer];
+        LayerPlacement placement =
+            !result->fresh && layer < layerPlacements.size() ? layerPlacements[layer] : LayerPlacement{};
+        placement.slice = static_cast<int>(layer);
+        placement.cropOffset = glm::vec2(static_cast<float>(raster.left), static_cast<float>(raster.top));
+        placement.size =
+            glm::vec2(static_cast<float>(raster.width), static_cast<float>(raster.height)) / raster.pixelsPerMetre;
+        placements.push_back(placement);
+        addLayerMesh(layer, raster.width, raster.height, std::move(raster.rgba));
+    }
+    model.initGl();
+    layerPlacements = std::move(placements);
+    if (!result->fresh) {
+        Logger::log(NK_INFO, "Recoloured the map.");
+        return;
+    }
+    layerNames.clear();
+    for (size_t layer = 0; layer < layerPlacements.size(); ++layer) {
+        const std::string level = "Level " + std::string(layer < 10 ? "0" : "") + std::to_string(layer);
+        const std::vector<std::string>& names = map != nullptr ? map->layout.layerNames : std::vector<std::string>{};
+        layerNames.push_back(layer < names.size() && !names[layer].empty() ? names[layer] : level);
+    }
+    selectedLayerIndex = 0;
+    state.loading = false;
+    state.loaded = true;
+    Logger::log(NK_INFO, "The map NavKit built is shown (%zu map layers). It is saved as a GFXF with File > Save Gfxf.",
+        layerNames.size());
+    Menu::updateMenuState();
     alignToScene();
 }
 
@@ -1895,7 +2219,7 @@ void Gfxf::placeFromScene() {
 }
 
 void Gfxf::alignToScene() {
-    if (!state.loaded || aligning || layerImages.empty()) {
+    if (!state.loaded || aligning || layerPlacements.empty()) {
         return;
     }
     placeFromScene();
@@ -1927,11 +2251,12 @@ void Gfxf::alignToScene() {
     alignWorker.reset();
     alignWorker.emplace([this, generation = loadGeneration, images = layerImages, placements = layerPlacements,
                             triangles = std::move(triangles), sliceHeights = std::move(sliceHeights)](std::stop_token) {
-        AlignmentResult result{generation, std::nullopt, 0.0f, {}};
+        // A map NavKit built has no images to match: the scene's volumes place it exactly.
+        AlignmentResult result{generation, std::nullopt, 0.0f, {}, !images.empty()};
         // Each layer's floor: the main floor level inside its slice, or else the slice-th level of the scene.
         const std::vector<float> sceneLevels = GfxMapAlignment::floorLevels(
             triangles, std::numeric_limits<float>::lowest(), std::numeric_limits<float>::max(), 2.5f);
-        for (size_t layer = 0; layer < images.size(); ++layer) {
+        for (size_t layer = 0; layer < placements.size(); ++layer) {
             float elevation = 0.0f;
             if (sliceHeights[layer]) {
                 const auto [bottom, top] = *sliceHeights[layer];
@@ -1942,6 +2267,9 @@ void Gfxf::alignToScene() {
                 elevation = sceneLevels[std::min(level, sceneLevels.size() - 1)];
             }
             result.elevations.push_back(elevation);
+            if (layer >= images.size()) {
+                continue;
+            }
             const auto placement = GfxMapAlignment::placeLayer(
                 images[layer], GfxMapAlignment::sectionSegments(triangles, elevation + sectionHeight));
             if (placement && placement->confidence > result.confidence) {
@@ -1975,7 +2303,9 @@ void Gfxf::finalizeAlignment() {
     for (size_t layer = 0; layer < layerPlacements.size(); ++layer) {
         layerPlacements[layer].elevation = result->elevations[layer];
     }
-    if (result->canvasOrigin) {
+    if (!result->matchedImages) {
+        Logger::log(NK_INFO, "Placed the map on the scene's map space volumes, at the heights of the GLB's floors.");
+    } else if (result->canvasOrigin) {
         canvasOrigin = *result->canvasOrigin;
         Logger::log(NK_INFO, "Aligned the GFXF map with the GLB geometry (canvas origin %.1f, %.1f; match %.1fx).",
             canvasOrigin.x, -canvasOrigin.y, result->confidence);
@@ -2071,6 +2401,11 @@ void Gfxf::clear() {
     selectedLayerIndex = 0;
     model.cleanup();
     setGfxData({});
+    {
+        std::lock_guard lock(builtMapMutex);
+        builtMap.reset();
+    }
+    rasterPending = false;
     if (backgroundWorker) {
         state.loading = true;
     } else {

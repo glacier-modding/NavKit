@@ -1,6 +1,6 @@
 """Draws a scene's map layers as SVG floor plans for NavKit's GFX builder.
 
-usage: blender -b --factory-startup --python-exit-code 1 -P GfxMap.py -- <nav.json> <navtris> <glb> <output folder>
+usage: blender -b --factory-startup --python-exit-code 1 -P GfxMap.py -- <nav.json> <navtris> <glb>
     [resource folder [style file]]
 
 The resource folder has the scatters' <hash>.SCDA files, the names of the scene's materials (materials.json) and the
@@ -12,8 +12,11 @@ built from, so this runs beside the Airg build. Where one can walk comes from th
 where one can walk; what stands between the walkable areas comes from the geometry, the tall grass one can hide in from
 the scene's scatters, and roads, fields and water from the materials. The style is that of the official maps.
 
-It writes output_background.svg and one output_NN.svg per map-space config that is not the background, in their order.
-One SVG unit is one metre.
+It writes no files: it prints the background and one layer per map-space config that is not the background, in their
+order, each on a line of its own that starts with GFX_LAYER_PREFIX, followed by JSON: {"layer": "background" or the
+layer's number, "layers": the number of layers, "width": ..., "height": ..., "paths": [[tone, SVG path data], ...]}.
+The paths are in painting order, filled even-odd, and the tones are names of GFX_TONES, so that NavKit can colour them
+as its settings say. One unit is one metre.
 """
 import concurrent.futures
 import json
@@ -258,6 +261,9 @@ OPENING, HALL, COVERED, ROOF, FAR, UPPER_ROOM, UPPER_HIGH = range(60, 67)
 KINDS = 67
 
 START = timer()
+
+# What starts the lines with the map's layers; NavKit's GfxMapSvg.h has the same.
+GFX_LAYER_PREFIX = "NAVKIT_GFX_LAYER "
 
 
 def progress(message):
@@ -1770,7 +1776,7 @@ class Map:
         for tone, outline in outlines.items():
             path = outline.path(directions)
             if path:
-                result.append((GFX_TONES[tone], path))
+                result.append((tone, path))
         return result
 
     def land_paths(self):
@@ -1850,7 +1856,7 @@ class Map:
         # The ground continues under what is raised, so that no seam shows between their outlines.
         masks += [(style["landGround"], land), (style["roadTone"], road & land), (style["landRaised"], raised & land),
                   (self.natural_tones["landNatural"], rock)]
-        return [(GFX_TONES[tone], mask_path(mask, np.zeros(2), resolution, resolution / 2)) for tone, mask in masks
+        return [(tone, mask_path(mask, np.zeros(2), resolution, resolution / 2)) for tone, mask in masks
                 if tone in GFX_TONES]
 
     def fill_kind(self, nothing, dry, above, walkable):
@@ -1866,37 +1872,44 @@ class Map:
         return WALL if (rim & (above > GFX_LAND_HEIGHT)).sum() / count >= GFX_LAND_RIM_RAISED else NONE
 
 
-def write_svg(path, width, height, body):
-    with open(path, "w", encoding="utf-8") as svg:
-        svg.write('<?xml version="1.0" encoding="UTF-8"?>\n')
-        svg.write('<svg xmlns="http://www.w3.org/2000/svg" width="{0:g}" height="{1:g}" viewBox="0 0 {0:g} {1:g}">\n'
-                  .format(width, height))
-        svg.write(body)
-        svg.write("</svg>\n")
+def svg_document(width, height, paths, palette=None, transparent=False):
+    """An SVG of tone and path pairs, in the colours of @p palette (GFX_TONES by default). A transparent
+    canvas-sized rectangle keeps an empty layer importable and pins the shape's bounds."""
+    palette = palette or GFX_TONES
+    text = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<svg xmlns="http://www.w3.org/2000/svg" width="{0:g}" height="{1:g}" viewBox="0 0 {0:g} {1:g}">\n'
+            .format(width, height))
+    if transparent:
+        text += '<rect width="{:g}" height="{:g}" fill="#000000" fill-opacity="0"/>\n'.format(width, height)
+    text += "".join('<path fill="' + palette[tone] + '" fill-rule="evenodd" d="' + path + '"/>\n'
+                    for tone, path in paths)
+    return text + "</svg>\n"
 
 
-def path_element(color, path):
-    return '<path fill="' + color + '" fill-rule="evenodd" d="' + path + '"/>\n'
+def rectangle_path(left, top, right, bottom):
+    return "M{:g} {:g} {:g} {:g} {:g} {:g} {:g} {:g}Z".format(left, top, right, top, right, bottom, left, bottom)
 
 
-def render_map(scene_path, navp_path, glb_path, output_directory, resource_directory=None, style_path=None):
-    os.makedirs(output_directory, exist_ok=True)
+def render_map(scene_path, navp_path, glb_path, resource_directory=None, style_path=None):
+    """Draws the map in memory: {"width", "height", "background": paths, "layers": [paths, ...]}, where paths are
+    (tone, SVG path data) pairs in painting order."""
     scene_map = Map(scene_path, navp_path, glb_path, resource_directory, read_style(style_path))
     width, height = scene_map.width, scene_map.height
+    count = len(scene_map.layers)
+    result = {"width": width, "height": height, "background": [], "layers": [[] for _ in range(count)]}
 
     def draw_background():
+        # Like the official map GFX files, the background is drawn as four quadrants with hairline gaps between them.
         centre_x, centre_y, half_gap = width / 2, height / 2, GFX_CROSSHAIR_GAP / 2
-        body = "".join('<rect x="{:g}" y="{:g}" width="{:g}" height="{:g}" fill="{}"/>\n'.format(
-            left, top, right - left, bottom - top, GFX_BACKGROUND_COLOR)
-            for left, top, right, bottom in ((0.0, 0.0, centre_x - half_gap, centre_y - half_gap),
-                                             (centre_x + half_gap, 0.0, width, centre_y - half_gap),
-                                             (0.0, centre_y + half_gap, centre_x - half_gap, height),
-                                             (centre_x + half_gap, centre_y + half_gap, width, height)))
-        body += "".join(path_element(color, path) for color, path in scene_map.land_paths() if path)
-        write_svg(os.path.join(output_directory, "output_background.svg"), width, height, body)
+        paths = [("empty", rectangle_path(left, top, right, bottom))
+                 for left, top, right, bottom in ((0.0, 0.0, centre_x - half_gap, centre_y - half_gap),
+                                                  (centre_x + half_gap, 0.0, width, centre_y - half_gap),
+                                                  (0.0, centre_y + half_gap, centre_x - half_gap, height),
+                                                  (centre_x + half_gap, centre_y + half_gap, width, height))]
+        paths += [(tone, path) for tone, path in scene_map.land_paths() if path]
+        result["background"] = paths
         progress("drew the background.")
 
-    count = len(scene_map.layers)
     # From the lowest level up, whatever the order of the configs.
     order = sorted(range(count), key=lambda index: (
         scene_map.layers[index] is None, 0.0 if scene_map.layers[index] is None else scene_map.layers[index][0][2]))
@@ -1911,27 +1924,28 @@ def render_map(scene_path, navp_path, glb_path, output_directory, resource_direc
         background = pool.submit(draw_background)
         drawn = list(pool.map(draw, range(count)))
 
-        def write(index):
-            # A transparent canvas-sized rectangle keeps empty layers importable and pins the shape bounds.
-            body = '<rect width="{:g}" height="{:g}" fill="#000000" fill-opacity="0"/>\n'.format(width, height)
-            if any(layer is not None for layer in drawn):
-                body += "".join(path_element(color, path)
-                                for color, path in scene_map.paths(*scene_map.compose(drawn, index, order)))
-            path = os.path.join(output_directory, "output_" + str(index).zfill(2) + ".svg")
-            write_svg(path, width, height, body)
-            progress("layer {} of {}: written to {}.".format(index + 1, count, path))
+        def outline(index):
+            paths = scene_map.paths(*scene_map.compose(drawn, index, order)) \
+                if any(layer is not None for layer in drawn) else []
+            result["layers"][index] = paths
+            progress("layer {} of {}: done.".format(index + 1, count))
 
-        list(pool.map(write, range(count)))
+        list(pool.map(outline, range(count)))
         background.result()
     progress("all map layers done.")
+    return result
 
 
 def main():
     arguments = sys.argv[sys.argv.index("--") + 1:]
-    if len(arguments) < 4:
-        raise SystemExit("usage: GfxMap.py -- <nav.json> <navtris> <glb> <output folder> "
-                         "[resource folder [style file]]")
-    render_map(*arguments[:6])
+    if len(arguments) < 3:
+        raise SystemExit("usage: GfxMap.py -- <nav.json> <navtris> <glb> [resource folder [style file]]")
+    scene_map = render_map(*arguments[:5])
+    count = len(scene_map["layers"])
+    for name, paths in [("background", scene_map["background"])] + list(enumerate(scene_map["layers"])):
+        print(GFX_LAYER_PREFIX + json.dumps(
+            {"layer": name, "layers": count, "width": scene_map["width"], "height": scene_map["height"],
+             "paths": [list(pair) for pair in paths]}, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":

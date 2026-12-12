@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -15,7 +16,9 @@
 #include "../model/FileSource.h"
 #include "../render/Model.h"
 #include "../util/GfxMapAlignment.h"
+#include "../util/GfxMapLayerSwf.h"
 #include "../util/GfxMapStyle.h"
+#include "../util/GfxMapSvg.h"
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <wx/dialog.h>
@@ -23,15 +26,31 @@
 class Gfxf {
     explicit Gfxf() = default;
 
-    struct ExportResult {
-        std::uint64_t generation;
-        std::string sourceFile;
-        std::vector<std::pair<std::string, std::vector<unsigned char>>> layers;
-        std::vector<unsigned char> gfx; // the GFX that was loaded; empty for a SWF, which cannot be saved
-        std::string error;
-        bool javaMissing = false; // FFDec could not start because Java is missing
+public:
+    // What names a map's GFX besides its drawing: the package of its classes (empty for the template's), its layers'
+    // names (empty for SLICE_NN) and where the canvas lies in each layer's sprite (see
+    // GfxMapLayerSwf::layerCanvasOffset). It comes from the scene the map is built from.
+    struct GfxLayout {
+        std::string package;
+        std::vector<std::string> layerNames;
+        std::vector<GfxMapLayerSwf::Point> layerOffsets;
     };
 
+private:
+    // The map NavKit built, in tones, until it is saved: its GFX is only built then, in the colours of that time.
+    struct BuiltMap {
+        GfxMapSvg::Map map;
+        GfxLayout layout;
+    };
+
+    struct RasterResult {
+        std::uint64_t generation;
+        bool fresh; // a new map rather than new colours
+        std::vector<GfxMapSvg::Raster> layers;
+        std::string error;
+    };
+
+public:
     // Where a layer image lies: its map plane position comes from the canvas origin (the position of the uncropped
     // image's top-left corner) plus the crop, at one canvas unit per metre; its height is its floor level.
     struct LayerPlacement {
@@ -41,11 +60,33 @@ class Gfxf {
         float elevation = 0.0f; // game z
     };
 
+    // A layer of a loaded map, ready to show.
+    struct PreparedLayer {
+        std::string name;
+        LayerPlacement placement;
+        GfxMapAlignment::LayerImage alignmentImage; // the cropped layer at FFDec's zoom, for placing it on the scene
+        int width = 0;
+        int height = 0;
+        std::vector<unsigned char> rgba; // what is shown, sharper when drawn from SVG
+    };
+
+private:
+    struct ExportResult {
+        std::uint64_t generation;
+        std::string sourceFile;
+        std::vector<PreparedLayer> layers;
+        std::vector<unsigned char> gfx; // the GFX that was loaded; empty for a SWF, which cannot be saved
+        std::string error;
+        bool javaMissing = false; // FFDec could not start because Java is missing
+        bool fromSvg = false; // whether the layers were drawn from FFDec's SVG rather than its PNG
+    };
+
     struct AlignmentResult {
         std::uint64_t generation;
         std::optional<glm::vec2> canvasOrigin;
         float confidence = 0.0f;
         std::vector<float> elevations;
+        bool matchedImages = false; // whether the layer images were matched to the geometry, rather than only heights
     };
 
     std::mutex resultMutex;
@@ -62,7 +103,31 @@ class Gfxf {
     std::vector<unsigned char> gfxData;
     std::uint64_t loadGeneration = 0;
     Model model;
+    // The built map and the palette it is shown in, which saving uses.
+    mutable std::mutex builtMapMutex;
+    std::shared_ptr<const BuiltMap> builtMap;
+    GfxMapSvg::Palette builtMapPalette;
+    std::optional<std::jthread> rasterWorker;
+    std::optional<RasterResult> completedRaster;
+    bool rasterRunning = false;
+    bool rasterPending = false;
+    bool rasterPendingFresh = false;
     void buildGfx();
+
+    // Shows a map NavKit built, drawing its layers from their SVG.
+    void showBuiltMap(BuiltMap map);
+
+    // Draws the built map's layers in the background, in the style's colours; a new map when @p fresh, else the same
+    // map in new colours.
+    void startRaster(bool fresh);
+
+    void finalizeRaster();
+
+    // Adds a layer's image to the model that is drawn.
+    void addLayerMesh(size_t layerIndex, int width, int height, std::vector<unsigned char> rgba);
+
+    // The GFX to save: the loaded one, or that of the built map in the colours it is shown in. Throws on failure.
+    std::vector<unsigned char> gfxForSaving();
 
     bool startLoad(const std::string& fileName);
 
@@ -100,6 +165,12 @@ public:
 
     [[nodiscard]] bool canLoad() const;
     [[nodiscard]] bool canSave() const;
+
+    // Whether the map on screen is one NavKit built, whose colours follow the map style.
+    [[nodiscard]] bool hasBuiltMap() const;
+
+    // Draws the built map again in the map style's colours, in the background.
+    void recolor();
 
     void handleOpenGfxfClicked();
     void handleOpenGfxClicked();
@@ -156,14 +227,21 @@ public:
     static void extractMapResources(
         const std::filesystem::path& hitmanDirectory, const std::filesystem::path& outputDirectory);
 
-    // Draws the map layers of the loaded scene, Navp and GLB (output_background.svg and output_NN.svg) in
-    // @p outputDirectory with Blender. Throws on failure.
-    static void renderMapLayers(const std::filesystem::path& outputDirectory);
+    // Draws the map layers of the loaded scene, Navp and GLB with Blender, in memory; the files Blender reads are
+    // written to @p outputDirectory. Throws on failure.
+    static GfxMapSvg::Map renderMapLayers(const std::filesystem::path& outputDirectory);
 
-    // Builds output.gfx and output.gfxf in @p outputDirectory from the loaded scene and the map-layer SVGs Blender
-    // wrote there (output_background.svg and output_NN.svg), and returns the GFXF's path. Throws on failure; does not
-    // show dialogs or load the result.
-    std::filesystem::path buildGfxfFiles(const std::filesystem::path& outputDirectory);
+    // How the loaded scene names the GFX of a map with @p layerCount layers.
+    static GfxLayout sceneGfxLayout(size_t layerCount);
+
+    // Builds the GFX of @p map in the colours of @p palette with FFDec. Throws on failure; JavaMissingError when FFDec
+    // could not start for want of Java.
+    static std::vector<unsigned char> buildMapGfx(
+        const GfxMapSvg::Map& map, const GfxMapSvg::Palette& palette, const GfxLayout& layout);
+
+    // Builds output.gfx and output.gfxf in @p outputDirectory from @p map and the loaded scene, in the map style's
+    // colours, and returns the GFXF's path. Throws on failure; does not show dialogs or load the result.
+    std::filesystem::path buildGfxfFiles(const std::filesystem::path& outputDirectory, const GfxMapSvg::Map& map);
 
     // Places the loaded map on the loaded scene: on its geometry when a GLB is loaded (in the background), else
     // where the scene's map space volumes put a generated map's canvas.

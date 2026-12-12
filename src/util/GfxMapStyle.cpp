@@ -1,6 +1,7 @@
 #include "../../include/NavKit/util/GfxMapStyle.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <optional>
@@ -10,13 +11,34 @@
 
 namespace GfxMapStyle {
     namespace {
-        const std::vector<Choice> tones = {{"ground", "Ground (#bec3c6)"}, {"indoor", "Indoor floor (#a7adb2)"},
-            {"stairs", "Stairs (#d5d8da)"}, {"middle", "Middle (#9ba2a7)"}, {"solid", "Solid (#767f86)"},
-            {"rock", "Rock (#555c61)"}, {"dark", "Dark (#363a3d)"}, {"empty", "Empty (#1c1e20)"}};
+        struct Tone {
+            std::string name;
+            std::string label;
+            std::string color; // of the official maps, as GfxMap.py's GFX_TONES has it
+            std::string help;
+        };
+
+        const std::vector<Tone> toneList = {{"ground", "Ground", "#bec3c6", "Outdoor floor and the land around it."},
+            {"indoor", "Indoor floor", "#a7adb2", "Floor under a roof, tall grass, roads and fields."},
+            {"stairs", "Stairs", "#d5d8da", "Stairs."},
+            {"middle", "Middle", "#9ba2a7", "A tone between indoor floor and solid, which some maps use."},
+            {"solid", "Solid", "#767f86", "Walls, closed-off areas and buildings."},
+            {"rock", "Rock", "#555c61", "Rocks and cliffs."},
+            {"dark", "Dark", "#363a3d", "A dark tone, such as of shores."},
+            {"empty", "Empty", "#1c1e20",
+                "The map's canvas, and water. NavKit shows the scene through it rather than this colour."}};
+
+        const std::vector<Choice> toneChoices = [] {
+            std::vector<Choice> choices;
+            for (const Tone& tone : toneList) {
+                choices.emplace_back(tone.name, tone.label);
+            }
+            return choices;
+        }();
 
         // The tones, and what comes before and after them.
         std::vector<Choice> tonesWith(std::vector<Choice> before, const std::vector<Choice>& after = {}) {
-            before.insert(before.end(), tones.begin(), tones.end());
+            before.insert(before.end(), toneChoices.begin(), toneChoices.end());
             before.insert(before.end(), after.begin(), after.end());
             return before;
         }
@@ -47,7 +69,32 @@ namespace GfxMapStyle {
                 std::move(defaultValue), {}, minimum, maximum, step};
         }
 
+        bool isColor(const std::string_view text) {
+            return text.size() == 7 && text[0] == '#' && std::all_of(text.begin() + 1, text.end(), [](const char c) {
+                return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+            });
+        }
+
+        std::string lowerCase(std::string text) {
+            std::ranges::transform(
+                text, text.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return text;
+        }
+
+        std::vector<Option> makeStyleOptions();
+
         std::vector<Option> makeOptions() {
+            std::vector<Option> colors;
+            for (const Tone& tone : toneList) {
+                colors.push_back({colorKey(tone.name), "Colours", tone.label,
+                    tone.help + " Changing it recolours the map NavKit built at once.", Kind::Color, tone.color});
+            }
+            std::vector<Option> all = makeStyleOptions();
+            all.insert(all.begin(), colors.begin(), colors.end());
+            return all;
+        }
+
+        std::vector<Option> makeStyleOptions() {
             const std::string level = "This level";
             const std::string details = "Details";
             const std::string lower = "Levels below";
@@ -169,6 +216,9 @@ namespace GfxMapStyle {
         }
 
         bool isSame(const Option& option, const std::string_view left, const std::string_view right) {
+            if (option.kind == Kind::Color) {
+                return lowerCase(std::string(left)) == lowerCase(std::string(right));
+            }
             return option.kind == Kind::Number ? parseNumber(left) == parseNumber(right) : left == right;
         }
 
@@ -197,6 +247,26 @@ namespace GfxMapStyle {
         return found == options().end() ? nullptr : &*found;
     }
 
+    const std::vector<std::string>& tones() {
+        static const std::vector<std::string> names = [] {
+            std::vector<std::string> result;
+            for (const Tone& tone : toneList) {
+                result.push_back(tone.name);
+            }
+            return result;
+        }();
+        return names;
+    }
+
+    std::string colorKey(const std::string_view tone) {
+        return std::string(tone) + "Color";
+    }
+
+    bool choosesTone(const Option& option) {
+        return option.kind == Kind::Choice &&
+            std::ranges::find(option.choices, "ground", &Choice::first) != option.choices.end();
+    }
+
     bool isValidValue(const Option& option, const std::string_view value) {
         if (option.kind == Kind::Choice) {
             return std::ranges::find(option.choices, value, &Choice::first) != option.choices.end();
@@ -204,6 +274,9 @@ namespace GfxMapStyle {
         if (option.kind == Kind::Number) {
             const std::optional<double> number = parseNumber(value);
             return number && *number >= option.minimum && *number <= option.maximum;
+        }
+        if (option.kind == Kind::Color) {
+            return isColor(value);
         }
         return true;
     }
@@ -220,6 +293,18 @@ namespace GfxMapStyle {
         return parseNumber(value(style, key)).value_or(0.0);
     }
 
+    std::string toneColor(const Style& style, const std::string_view tone) {
+        return std::ranges::find(tones(), tone) == tones().end() ? std::string() : value(style, colorKey(tone));
+    }
+
+    std::map<std::string, std::string, std::less<>> palette(const Style& style) {
+        std::map<std::string, std::string, std::less<>> result;
+        for (const std::string& tone : tones()) {
+            result[tone] = toneColor(style, tone);
+        }
+        return result;
+    }
+
     bool setValue(Style& style, const std::string_view key, const std::string_view newValue) {
         const Option* option = findOption(key);
         if (option == nullptr || !isValidValue(*option, newValue)) {
@@ -228,7 +313,7 @@ namespace GfxMapStyle {
         if (isSame(*option, newValue, option->defaultValue)) {
             style.erase(option->key);
         } else {
-            style[option->key] = newValue;
+            style[option->key] = option->kind == Kind::Color ? lowerCase(std::string(newValue)) : std::string(newValue);
         }
         return true;
     }
@@ -236,6 +321,9 @@ namespace GfxMapStyle {
     std::string toJson(const Style& style) {
         std::string json = "{";
         for (const Option& option : options()) {
+            if (option.kind == Kind::Color) {
+                continue;
+            }
             if (const auto found = style.find(option.key); found != style.end()) {
                 json += json.size() > 1 ? ", " : "";
                 json += jsonString(option.key) + ": " +

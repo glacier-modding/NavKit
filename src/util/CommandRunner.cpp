@@ -8,6 +8,7 @@
 #include <wx/utils.h>
 
 #include <array>
+#include <cstddef>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -64,6 +65,11 @@ CommandRunner::~CommandRunner() {
 void CommandRunner::runCommand(const std::string& command, const std::string& logFileName,
     const std::function<void()>& callback, const std::function<void()>& errorCallback) {
     (void)logFileName;
+    runCommandReadingLines(command, callback, errorCallback, {});
+}
+
+void CommandRunner::runCommandReadingLines(const std::string& command, const std::function<void()>& callback,
+    const std::function<void()>& errorCallback, const std::function<bool(const std::string& line)>& lineHandler) {
     const int commandIndex = commandsRun++;
     childPids.emplace(commandIndex, 0);
 
@@ -117,35 +123,44 @@ void CommandRunner::runCommand(const std::string& command, const std::string& lo
 
     std::vector<char> output;
     std::vector<char> previousOutput;
+    // How much of output has been searched for the end of a line, so that a long line is not searched again with
+    // each read.
+    size_t searched = 0;
     CommandError commandError = CommandError::None;
 
-    const auto processOutput = [&] {
-        if (output.empty()) {
-            return;
+    const auto handleLine = [&](const std::string& line) {
+        if (lineHandler && lineHandler(line)) {
+            return false;
         }
-
-        const std::string outputString(output.begin(), output.end());
-        size_t start = 0;
-        size_t pos = 0;
-        while ((pos = outputString.find_first_of("\r\n", pos)) != std::string::npos) {
-            Logger::log(NK_INFO, outputString.substr(start, pos - start).c_str());
-            start = ++pos;
-        }
-
-        if (commandError == CommandError::None && outputString.find("panic") != std::string::npos) {
+        Logger::log(NK_INFO, line.c_str());
+        if (commandError == CommandError::None && line.find("panic") != std::string::npos) {
             Logger::log(NK_ERROR, "Error extracting resources from Rpkg files. Please report this to AtomicForce.");
             commandError = CommandError::ResourceExtraction;
-        } else if (commandError == CommandError::None && outputString.find("Error") != std::string::npos) {
+        } else if (commandError == CommandError::None && line.find("Error") != std::string::npos) {
             Logger::log(NK_ERROR, BLENDER_ERROR);
             commandError = CommandError::Blender;
         }
+        return true;
+    };
 
-        if (start > 0) {
-            previousOutput.assign(output.begin(), output.begin() + start);
-            output.erase(output.begin(), output.begin() + start);
-        } else {
-            previousOutput.clear();
+    const auto processOutput = [&] {
+        size_t start = 0;
+        bool logged = false;
+        for (size_t pos = searched; pos < output.size(); ++pos) {
+            if (output[pos] == '\r' || output[pos] == '\n') {
+                logged = handleLine(std::string(output.begin() + static_cast<std::ptrdiff_t>(start),
+                             output.begin() + static_cast<std::ptrdiff_t>(pos))) ||
+                    logged;
+                start = pos + 1;
+            }
         }
+        if (start > 0) {
+            if (logged) {
+                previousOutput.assign(output.begin(), output.begin() + static_cast<std::ptrdiff_t>(start));
+            }
+            output.erase(output.begin(), output.begin() + static_cast<std::ptrdiff_t>(start));
+        }
+        searched = output.size();
     };
 
     while (wxProcess::Exists(static_cast<int>(pid))) {
@@ -185,7 +200,7 @@ void CommandRunner::runCommand(const std::string& command, const std::string& lo
     processOutput();
 
     if (!output.empty()) {
-        Logger::log(NK_INFO, std::string(output.begin(), output.end()).c_str());
+        handleLine(std::string(output.begin(), output.end()));
     }
 
     if (runOnMainThread) {

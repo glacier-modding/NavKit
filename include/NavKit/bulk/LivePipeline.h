@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../util/GfxMapSvg.h"
+
 /// The live-game steps shared by the end-to-end integration test and the demo mod generator: launching HITMAN on a
 /// scene, extracting the scene through the NavKitSDKMod connection, and building the GLB, NAVP and AIRG from it.
 namespace NavKit::LivePipeline {
@@ -181,10 +183,10 @@ namespace NavKit::LivePipeline {
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory,
         bool alsoWriteGlb = false);
 
-    /// Draws the map layers (output_background.svg and output_NN.svg) in outputDirectory from the scene, GLB and NAVP
-    /// JSON there, and what Gfxf::extractMapResources extracted, with GfxMap.py. It does not touch the loaded scene or
-    /// NAVP, so on Windows it can run beside buildAirg. Returns Blender's log, outputDirectory/blender_map.log.
-    std::filesystem::path renderMapLayers(
+    /// Draws the map layers in memory from the scene, GLB and NAVP triangles in outputDirectory, and what
+    /// Gfxf::extractMapResources extracted, with GfxMap.py. It does not touch the loaded scene or NAVP, so on Windows
+    /// it can run beside buildAirg. Blender's log is outputDirectory/blender_map.log.
+    GfxMapSvg::Map renderMapLayers(
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory);
 
     /// Writes outputDirectory/output.blend from the scene and ALOCs already there. This is a separate Blender run

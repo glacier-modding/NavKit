@@ -1376,16 +1376,31 @@ namespace NavKit::LivePipeline {
         }
     } // namespace
 
-    std::filesystem::path renderMapLayers(
+    GfxMapSvg::Map renderMapLayers(
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
         const std::filesystem::path blenderLog = outputDirectory / "blender_map.log";
         runBlenderScript(blenderExecutable, outputDirectory, "GfxMap.py",
             {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputDirectory / "output.navtris",
-                outputDirectory / "output.glb", outputDirectory, outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME,
+                outputDirectory / "output.glb", outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME,
                 outputDirectory / Gfxf::MAP_RESOURCES_FOLDER_NAME / Gfxf::MAP_STYLE_FILE_NAME},
             {}, blenderLog);
-        requireNonEmptyFile(outputDirectory / "output_background.svg", "Map background");
-        return blenderLog;
+        // GfxMap.py prints the layers among its log lines; the log keeps the rest.
+        GfxMapSvg::Reader reader;
+        std::string log;
+        {
+            std::ifstream input(blenderLog, std::ios::binary);
+            require(static_cast<bool>(input), "Could not read " + blenderLog.string() + ".");
+            for (std::string line; std::getline(input, line);) {
+                const std::string text = !line.empty() && line.back() == '\r' ? line.substr(0, line.size() - 1) : line;
+                if (!reader.read(text)) {
+                    log += line + '\n';
+                }
+            }
+        }
+        std::ofstream(blenderLog, std::ios::binary | std::ios::trunc) << log;
+        GfxMapSvg::Map map = reader.finish();
+        require(!map.layers.empty(), "The scene has no map-space configurations for map layers.");
+        return map;
     }
 
     std::filesystem::path buildBlendFile(

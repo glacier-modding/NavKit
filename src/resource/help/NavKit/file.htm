@@ -109,7 +109,7 @@
 
 <h3><a name="open-gfxf">Open Gfxf</a></h3>
 <p>Loads a Gfxf/GFX/SWF file and displays its map layer.</p>
-<p>FFDec CLI exports named ZMapView sprites when available, otherwise the first SWF frame.</p>
+<p>FFDec CLI exports named ZMapView sprites when available, otherwise the first SWF frame. NavKit draws the sprites from their vector shapes (SVG), as sharply as the graphics card allows; a map with images, text or clipping is shown from FFDec's images instead.</p>
 <p><b>Requirement:</b> FFDec is bundled with NavKit. Java 8 or newer is required at runtime, from JAVA_HOME, the PATH or a Java installer; set FFDEC_PATH to override.</p>
 
 <h3><a name="open-gfxf-from-rpkg">Open Gfxf from Rpkg</a></h3>
@@ -176,12 +176,12 @@
 
 <h3><a name="save-gfxf">Save Gfxf</a></h3>
 <p>Packs the current GFX into a Gfxf file.</p>
-<p>Creates a Gfxf map resource for use in game.</p>
+<p>Creates a Gfxf map resource for use in game. A map NavKit built gets its GFX now, in the colours it is shown in; this needs FFDec and Java.</p>
 <p><b>Requirement:</b> Build a GFX from a scene or open a Gfx or Gfxf, and make sure no save is in progress.</p>
 
 <h3><a name="save-gfx">Save Gfx</a></h3>
 <p>Saves the current map as a raw GFX file.</p>
-<p>Writes the GFX without its Gfxf container, for inspection or editing in other tools.</p>
+<p>Writes the GFX without its Gfxf container, for inspection or editing in other tools. A map NavKit built gets its GFX now, in the colours it is shown in.</p>
 <p><b>Requirement:</b> Build a GFX from a scene or open a Gfx or Gfxf, and make sure no save is in progress.</p>
 
 <h3><a name="save-voxl">Save Voxl</a></h3>

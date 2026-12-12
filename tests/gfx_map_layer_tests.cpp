@@ -1,6 +1,7 @@
 #include "../include/NavKit/util/GfxMapAlignment.h"
 #include "../include/NavKit/util/GfxMapLayerSwf.h"
 #include "../include/NavKit/util/GfxMapStyle.h"
+#include "../include/NavKit/util/GfxMapSvg.h"
 
 #include <algorithm>
 #include <array>
@@ -649,6 +650,136 @@ void testMapStyles() {
         "a style was found for an unknown scene");
 }
 
+void testMapColors() {
+    GfxMapStyle::Style style;
+    const GfxMapSvg::Palette palette = GfxMapStyle::palette(style);
+    check(palette.size() == GfxMapStyle::tones().size(), "every tone has a colour");
+    check(palette.at("empty") == "#1c1e20" && palette.at("ground") == "#bec3c6", "the default colours are wrong");
+    check(GfxMapStyle::setValue(style, GfxMapStyle::colorKey("ground"), "#FF8000"), "a colour was not accepted");
+    check(GfxMapStyle::value(style, "groundColor") == "#ff8000", "the colour is not kept in lower case");
+    check(GfxMapStyle::palette(style).at("ground") == "#ff8000", "the palette does not have the new colour");
+    check(!GfxMapStyle::setValue(style, "groundColor", "orange"), "a colour name was accepted");
+    check(!GfxMapStyle::setValue(style, "groundColor", "#ff80"), "a short colour was accepted");
+    check(GfxMapStyle::toJson(style) == "{}", "the colours went to GfxMap.py's style file");
+    check(GfxMapStyle::toneColor(style, "ground") == "#ff8000", "the tone's colour is wrong");
+    check(GfxMapStyle::toneColor(style, "auto").empty() && GfxMapStyle::toneColor(style, "hidden").empty(),
+        "a choice that is not a tone has a colour");
+    bool choosesTones = false;
+    for (const GfxMapStyle::Option& option : GfxMapStyle::options()) {
+        if (option.kind == GfxMapStyle::Kind::Color) {
+            check(!GfxMapStyle::choosesTone(option), option.key + " is a colour, not a tone choice");
+        }
+        choosesTones = choosesTones || GfxMapStyle::choosesTone(option);
+    }
+    check(choosesTones, "no option chooses a tone");
+    check(GfxMapStyle::choosesTone(
+              *std::ranges::find(GfxMapStyle::options(), std::string("lowerOutdoor"), &GfxMapStyle::Option::key)),
+        "lowerOutdoor does not choose a tone");
+}
+
+void testMapSvg() {
+    const auto line = [](const std::string& layer, const std::string& paths) {
+        return std::string(GfxMapSvg::LINE_PREFIX) + R"({"layer":)" + layer +
+            R"(,"layers":2,"width":100,"height":50,"paths":)" + paths + "}";
+    };
+    GfxMapSvg::Reader reader;
+    check(!reader.read("Blender 5.1 (hash 123)"), "a log line was read as a layer");
+    check(reader.read(line("1", R"([["solid","M60 10H70V20H60Z"]])")), "layer 1 was not read");
+    check(reader.read(line(R"("background")", R"([["empty","M0 0H100V50H0Z"],["ground","M0 0H10V10H0Z"]])")),
+        "the background was not read");
+    bool threw = false;
+    try {
+        static_cast<void>(GfxMapSvg::Reader(reader).finish());
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    check(threw, "a map without layer 0 was finished");
+    check(reader.read(line("0", R"([["ground","M20 20H40V40H20Z"]])")), "layer 0 was not read");
+    threw = false;
+    try {
+        static_cast<void>(reader.read(line("0", R"([["ground"]])")));
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    check(threw, "a path without data was read");
+    const GfxMapSvg::Map map = reader.finish();
+    check(map.width == 100.0 && map.height == 50.0 && map.layers.size() == 2, "the map's size is wrong");
+    check(map.background.size() == 2 && map.layers[1].front().tone == "solid", "the map's paths are wrong");
+
+    GfxMapStyle::Style style;
+    GfxMapStyle::setValue(style, "groundColor", "#ff0000");
+    const GfxMapSvg::Palette palette = GfxMapStyle::palette(style);
+    const std::string layerSvg = GfxMapSvg::layerDocument(map, 0, palette);
+    check(layerSvg.find(R"(viewBox="0 0 100 50")") != std::string::npos, "the SVG is not the canvas's size");
+    check(layerSvg.find(R"(fill-opacity="0")") != std::string::npos, "a layer's SVG does not fill the canvas");
+    check(layerSvg.find(R"(<path fill="#ff0000" fill-rule="evenodd" d="M20 20H40V40H20Z"/>)") != std::string::npos,
+        "the layer is not in its tone's colour");
+    check(GfxMapSvg::backgroundDocument(map, palette).find("fill-opacity") == std::string::npos,
+        "the background's SVG has a transparent canvas");
+    check(GfxMapSvg::document(map, {{"sparkle", "M0 0H1V1Z"}}, palette, false).find("<path") == std::string::npos,
+        "a path of an unknown tone was drawn");
+
+    // Layer 0 draws 20..40 m with a 1 m margin, at 4 pixels a metre.
+    const GfxMapSvg::Raster raster = GfxMapSvg::rasterizeLayer(map, 0, palette, 4.0f, 4096, 1u << 20);
+    check(raster.left == 19.0 && raster.top == 19.0, "the layer is not cropped to what it draws");
+    check(raster.pixelsPerMetre == 4.0f && raster.width == 88 && raster.height == 88, "the raster's size is wrong");
+    const auto pixel = [&raster](const double x, const double y) {
+        const size_t offset = (static_cast<size_t>((y - raster.top) * raster.pixelsPerMetre) * raster.width +
+                                  static_cast<size_t>((x - raster.left) * raster.pixelsPerMetre)) *
+            4;
+        return std::array<int, 4>{
+            raster.rgba[offset], raster.rgba[offset + 1], raster.rgba[offset + 2], raster.rgba[offset + 3]};
+    };
+    check(pixel(30, 30) == std::array<int, 4>{255, 0, 0, 255}, "the layer is not drawn in its colour");
+    check(pixel(19.5, 19.5)[3] == 0, "the empty canvas is not transparent");
+
+    // A layer that draws nothing shows the whole canvas, within the limits.
+    GfxMapSvg::Map emptyLayer = map;
+    emptyLayer.layers[1].clear();
+    const GfxMapSvg::Raster small = GfxMapSvg::rasterizeLayer(emptyLayer, 1, palette, 100.0f, 50, 1u << 20);
+    check(small.left == 0.0 && small.top == 0.0, "an empty layer is not the whole canvas");
+    check(small.width == 50 && small.height == 25 && small.pixelsPerMetre == 0.5f, "the side limit is not kept");
+    const GfxMapSvg::Raster budget = GfxMapSvg::rasterizeLayer(emptyLayer, 1, palette, 100.0f, 4096, 400);
+    check(static_cast<size_t>(budget.width) * budget.height <= 450, "the pixel limit is not kept");
+}
+
+void testFfdecSvg() {
+    // As FFDec exports a sprite: shapes in <defs>, placed with <use>, one inside another.
+    const std::string ffdecSvg =
+        R"svg(<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns:ffdec="https://www.free-decompiler.com/flash" xmlns:xlink="http://www.w3.org/1999/xlink" height="20.0px" width="40.0px" xmlns="http://www.w3.org/2000/svg">
+  <g transform="matrix(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)">
+    <use ffdec:characterId="1" height="20.0" width="40.0" xlink:href="#shape0"/>
+    <use ffdec:characterId="2" transform="matrix(1.0, 0.0, 0.0, 1.0, 20.0, 0.0)" xlink:href="#sprite1"/>
+  </g>
+  <defs>
+    <g id="shape0"><path d="M0.0 20.0 L40.0 20.0 40.0 0.0 0.0 0.0 0.0 20.0" fill="#1c1e20" fill-rule="evenodd" stroke="none"/></g>
+    <g id="shape1"><path d="M0.0 0.0 L10.0 0.0 10.0 10.0 0.0 10.0 0.0 0.0" fill="#bec3c6" fill-rule="evenodd" stroke="none"/></g>
+    <g id="sprite1"><use transform="matrix(1.0, 0.0, 0.0, 1.0, 5.0, 5.0)" xlink:href="#shape1"/></g>
+  </defs>
+</svg>)svg";
+    const std::string svg = GfxMapSvg::inlineUses(ffdecSvg);
+    check(svg.find("<use") == std::string::npos && svg.find("<defs") == std::string::npos, "a <use> was kept");
+    const auto [width, height] = GfxMapSvg::size(svg);
+    check(width == 40.0 && height == 20.0, "the SVG's size is wrong");
+    const GfxMapSvg::Raster raster = GfxMapSvg::rasterize(svg, 0.0, 0.0, width, height, 2.0, 4096);
+    check(raster.width == 80 && raster.height == 40, "the raster's size is wrong");
+    const auto red = [&raster](const int x, const int y) { return raster.rgba[(static_cast<size_t>(y) * 80 + x) * 4]; };
+    // The nested shape is at 20 + 5 = 25 .. 35 m across and 5 .. 15 m down.
+    check(red(60, 20) == 0xbe, "the nested shape is not where its transforms put it");
+    check(red(45, 20) == 0x1c && red(72, 20) == 0x1c, "the nested shape is too large");
+    check(red(10, 10) == 0x1c, "the background shape is missing");
+
+    bool threw = false;
+    try {
+        static_cast<void>(GfxMapSvg::inlineUses(
+            R"(<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><image href="a.png"/></svg>)"));
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    check(threw, "an SVG with an image was accepted");
+}
+
 int main(const int argc, char** argv) {
     try {
         // --generate <template XML> <output XML> <layer count> [<canvas width> <canvas height> [<package>]]
@@ -677,6 +808,20 @@ int main(const int argc, char** argv) {
                 throw std::runtime_error(error);
             }
             std::cout << "GFX map layers are valid\n";
+            return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--rasterize-svg") {
+            // --rasterize-svg <FFDec SVG> <pixels per unit> <raw RGBA output>: prints the width and height
+            std::ifstream input(argv[2], std::ios::binary);
+            const std::string svg = GfxMapSvg::inlineUses(
+                std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()});
+            const auto [width, height] = GfxMapSvg::size(svg);
+            const GfxMapSvg::Raster raster =
+                GfxMapSvg::rasterize(svg, 0.0, 0.0, width, height, std::stod(argv[3]), 1 << 15);
+            std::ofstream output(argv[4], std::ios::binary | std::ios::trunc);
+            output.write(
+                reinterpret_cast<const char*>(raster.rgba.data()), static_cast<std::streamsize>(raster.rgba.size()));
+            std::cout << raster.width << ' ' << raster.height << '\n';
             return 0;
         }
         if (argc == 6 && std::string_view(argv[1]) == "--place") {
@@ -709,6 +854,9 @@ int main(const int argc, char** argv) {
         testFloorNamedLayers();
         testLayerOrigins();
         testMapStyles();
+        testMapColors();
+        testMapSvg();
+        testFfdecSvg();
         testSpriteLayerNames();
         testShippedTemplateIsWellFormed();
         testCanvasSizedShapes();

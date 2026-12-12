@@ -59,9 +59,11 @@ add_executable(GfxBuilderTests
         ../src/util/GfxMapAlignment.cpp
         ../src/util/GfxMapLayerSwf.cpp
         ../src/util/GfxMapStyle.cpp
+        ../src/util/GfxMapSvg.cpp
 )
 target_include_directories(GfxBuilderTests PRIVATE "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(GfxBuilderTests PRIVATE pugixml::pugixml glm::glm simdjson::simdjson)
+target_link_libraries(GfxBuilderTests PRIVATE pugixml::pugixml glm::glm simdjson::simdjson NanoSVG::nanosvg
+        NanoSVG::nanosvgrast)
 target_compile_definitions(GfxBuilderTests PRIVATE
         NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )

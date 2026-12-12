@@ -47,7 +47,7 @@
 
 <h3><a name="build-gfx-from-scene-navp-and-glb">Build GFX from Scene, Navp and GLB</a></h3>
 <p>Draws a layered GFX map from the loaded scene, Navp and GLB.</p>
-<p>Draws one transparent map layer per map-space configuration (the background configuration becomes every layer's background) in the style chosen in Settings &gt; Gfxf Settings, Map Style, then combines them into output.gfx in the game's map GFX format, packs it into output.gfxf in the output folder, and loads output.gfxf. SVG layers are also saved as output_00.svg, output_01.svg, and so on.</p>
+<p>Draws one transparent map layer per map-space configuration (the background configuration becomes every layer's background) in the style chosen in Settings &gt; Gfxf Settings, Map Style, and shows the map, drawn sharply from its vector layers. Nothing is written yet: File &gt; Save Gfxf (or Save Gfx, or exporting the project) combines the layers into the game's map GFX format in the colours shown at that time. Changing the colours on the Map Style page recolours the shown map at once.</p>
 <p><b>Requirement:</b> Load a scene, a Navp and the GLB, set Blender and the output folder in NavKit Settings, and make sure FFDec is available. Map layers use the configured map-level volume boxes.</p>
 
 <h3><a name="build-scdas-from-scene-and-glb">Build SCDAs from Scene and GLB</a></h3>

@@ -1344,7 +1344,7 @@ namespace NavKit::Bulk {
         // The map layers are drawn by a process of their own while the AIRG, which takes far longer, is built. A
         // problem with the map costs only the GFXF. Elsewhere than on Windows, wxWidgets runs processes from the main
         // thread only, so they are drawn afterwards.
-        std::future<std::filesystem::path> mapLayers;
+        std::future<GfxMapSvg::Map> mapLayers;
         if (!gfxfs.empty()) {
             // In the style of the mission's official map, when that is known.
             const GfxMapStyle::Preset* preset = GfxMapStyle::findPreset(Gfxf::stylePresets(), mission.scene);
@@ -1372,8 +1372,7 @@ namespace NavKit::Bulk {
         if (mapLayers.valid()) {
             phase(Phase::BuildingGfxf, "Building the GFXF");
             try {
-                mapLayers.get();
-                gfxfFile = Gfxf::getInstance().buildGfxfFiles(workDirectory);
+                gfxfFile = Gfxf::getInstance().buildGfxfFiles(workDirectory, mapLayers.get());
             } catch (const std::exception& error) {
                 result.warnings.push_back(
                     std::string("Could not build the GFXF: ") + error.what() + " The mission keeps its official GFXF.");

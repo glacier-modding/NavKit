@@ -40,6 +40,10 @@
       "version>=": "1.6.59"
     },
     {
+      "name": "nanosvg",
+      "version>=": "2023-12-29"
+    },
+    {
       "name": "nativefiledialog-extended",
       "version>=": "1.4.1"
     },

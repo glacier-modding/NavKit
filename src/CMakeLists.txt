@@ -62,6 +62,7 @@ set(UTIL_SOURCES
         util/GfxMapAlignment.cpp
         util/GfxMapLayerSwf.cpp
         util/GfxMapStyle.cpp
+        util/GfxMapSvg.cpp
         util/GridGenerator.cpp
         util/Math.cpp
         util/NavpDetour.cpp
@@ -124,6 +125,8 @@ target_link_libraries(NavKitLib PUBLIC
         cpptrace::cpptrace
         glm::glm
         httplib::httplib
+        NanoSVG::nanosvg
+        NanoSVG::nanosvgrast
         nfd::nfd
         OpenSSL::Crypto
         pugixml::pugixml
