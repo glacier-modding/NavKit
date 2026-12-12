@@ -2820,6 +2820,208 @@ def load_lights(lights):
     log("INFO", "Added the scene's " + str(len(lights)) + " lights.", "glacier2glb")
 
 
+# 007 First Light's landscapes are ZTerrainEntitys rather than meshes. A terrain is a grid of square chunks, centred on
+# its entity. Its TDAT lists, for each chunk, the TDPK of each node of a quadtree, level by level and row by row (y, then
+# x), and a node in a TDPK has TERRAIN_NODE_QUADS squares to a side. Both are BIN1 files.
+TERRAIN_NODE_QUADS = 128
+TERRAIN_HOLE_FLAG = 127  # PhysX's material for a hole, in the flags of a square's first point
+TERRAIN_TOLERANCE = 0.05  # metres that the simplified terrain may be off at the points it leaves out
+TERRAIN_TILE_SIZE = 256  # metres to a side of the objects a terrain is split into
+
+
+def bin1_array(data, offset):
+    """The start and end in the file of the TArray at offset."""
+    start, end = struct.unpack_from("<QQ", data, offset)
+    return 16 + start, 16 + end
+
+
+def read_terrain_packages(data):
+    """The TDPK hashes of the nodes of each chunk of a TDAT."""
+    chunks = []
+    for chunk in range(*bin1_array(data, 16), 24):
+        start, end = bin1_array(data, chunk)
+        chunks.append(["%08X%08X" % ids for ids in struct.iter_unpack("<II", data[start:end])])
+    return chunks
+
+
+def read_terrain_nodes(data):
+    """Yields the chunk, node index, heights and flags of each node of a TDPK."""
+    points = TERRAIN_NODE_QUADS + 1
+    for node in range(*bin1_array(data, 16), 0xA8):
+        chunk, index = struct.unpack_from("<II", data, node)
+        heights_start, heights_end = bin1_array(data, node + 0x18)
+        flags_start, flags_end = bin1_array(data, node + 0x48)
+        heights = np.frombuffer(data[heights_start:heights_end], dtype="<f4")
+        flags = np.frombuffer(data[flags_start:flags_end], dtype=np.uint8)
+        if len(heights) == points * points and len(flags) == points * points:
+            yield chunk, index, heights.reshape(points, points), flags.reshape(points, points)
+
+
+def terrain_level(node_count, point_distance, wanted_distance):
+    """The level of a chunk's quadtree whose points are wanted_distance apart, its first node and the metres between its
+    points. point_distance is the distance in the last level."""
+    levels = 1
+    while (4 ** (levels + 1) - 1) // 3 <= node_count:
+        levels += 1
+    level = levels - 1
+    distance = point_distance
+    while level > 0 and distance < wanted_distance:
+        level -= 1
+        distance *= 2
+    return level, (4 ** level - 1) // 3, distance
+
+
+def simplify_terrain(heights, holes, tolerance):
+    """The triangles (points as row and column) of a square height grid of 2^n squares to a side, as a right-triangulated
+    irregular network: a triangle is split at the middle of its longest side while the height there is off by more than
+    tolerance, or while it is partly over a hole. A split carries over to the triangle at the other side, so there are no
+    cracks. The triangles in holes are left out."""
+    size = holes.shape[0]
+    error = np.zeros((size + 1, size + 1), dtype=np.float32)
+    has_hole, has_ground = holes, ~holes
+    half = 1
+    while half < size:
+        count = size // half
+
+        def around(cells, combine):
+            """Combines the four cells around each point of the grid of cells."""
+            padded = np.pad(cells, 1)
+            return combine(combine(padded[:-1, :-1], padded[1:, :-1]), combine(padded[:-1, 1:], padded[1:, 1:]))
+
+        hole_at, ground_at = around(has_hole, np.logical_or), around(has_ground, np.logical_or)
+        below = around(error[half // 2::half, half // 2::half] if half > 1 else
+                       np.zeros((count, count), dtype=np.float32), np.maximum)
+        points, errors = heights[::half, ::half], error[::half, ::half]
+        # The middles of the sides of the cells twice the size, along x and along y, then the cells' centres.
+        for rows, cols, first, second in (
+                (slice(0, None, 2), slice(1, None, 2), points[::2, :-2:2], points[::2, 2::2]),
+                (slice(1, None, 2), slice(0, None, 2), points[:-2:2, ::2], points[2::2, ::2])):
+            own = np.abs((first + second) / 2 - points[rows, cols])
+            own = np.where(ground_at[rows, cols], np.where(hole_at[rows, cols], np.inf, own), 0)
+            errors[rows, cols] = np.maximum(own, below[rows, cols])
+        has_hole, has_ground = (
+            cells[::2, ::2] | cells[1::2, ::2] | cells[::2, 1::2] | cells[1::2, 1::2] for cells in (has_hole, has_ground))
+        corners = points[::2, ::2]
+        rising = np.add.outer(np.arange(count // 2), np.arange(count // 2)) % 2 == 0
+        own = np.abs(np.where(rising, corners[:-1, :-1] + corners[1:, 1:], corners[:-1, 1:] + corners[1:, :-1]) / 2 -
+                     points[1::2, 1::2])
+        own = np.where(has_ground, np.where(has_hole, np.inf, own), 0)
+        errors[1::2, 1::2] = np.maximum.reduce(
+            [own, errors[:-1:2, 1::2], errors[2::2, 1::2], errors[1::2, :-1:2], errors[1::2, 2::2]])
+        half *= 2
+    # Each triangle's last point is the one at its right angle.
+    triangles = np.array([[[0, 0], [size, size], [size, 0]], [[size, size], [0, 0], [0, size]]], dtype=np.int32)
+    done = []
+    while len(triangles):
+        ends = triangles[:, 0] + triangles[:, 1]
+        middles = ends // 2
+        split = ~(ends % 2).any(axis=1) & (error[middles[:, 0], middles[:, 1]] > tolerance)
+        done.append(triangles[~split])
+        first, second, corner = triangles[split].transpose(1, 0, 2)
+        middle = middles[split]
+        triangles = np.concatenate([np.stack([corner, first, middle], 1), np.stack([second, corner, middle], 1)])
+    triangles = np.concatenate(done)
+    quads = triangles.sum(axis=1) // 3
+    return triangles[~holes[quads[:, 0], quads[:, 1]]]
+
+
+def load_terrain(terrain, terrain_dir, for_collision, include_sphere=None):
+    """Adds the objects of a terrain of the scene. include_sphere is the centre and radius to leave the rest out of.
+    Returns the number of triangles."""
+    data_hash = terrain["terrainData"]
+    with open(os.path.join(terrain_dir, data_hash + ".TDAT"), "rb") as tdat:
+        packages = read_terrain_packages(tdat.read())
+    chunks_x, chunks_y = int(terrain["chunksX"]), int(terrain["chunksY"])
+    if not packages or len(packages) != chunks_x * chunks_y:
+        raise ValueError("it has %d chunks rather than %d by %d" % (len(packages), chunks_x, chunks_y))
+    wanted = terrain.get("collisionPointDistance", 0) if for_collision else 0
+    level, first_node, distance = terrain_level(
+        len(packages[0]), terrain["pointDistance"], wanted or terrain["pointDistance"])
+    nodes_to_side = 2 ** level
+    chunk_quads = nodes_to_side * TERRAIN_NODE_QUADS
+    size = 1
+    while size < max(chunks_x, chunks_y) * chunk_quads:
+        size *= 2
+    heights = np.zeros((size + 1, size + 1), dtype=np.float32)
+    holes = np.ones((size, size), dtype=bool)
+    missing = set()
+    for package in sorted({package for nodes in packages for package in
+                           nodes[first_node:first_node + nodes_to_side ** 2]}):
+        path = os.path.join(terrain_dir, package + ".TDPK")
+        if not os.path.isfile(path):
+            missing.add(package)
+            continue
+        with open(path, "rb") as tdpk:
+            package_data = tdpk.read()
+        for chunk, index, node_heights, node_flags in read_terrain_nodes(package_data):
+            if not first_node <= index < first_node + nodes_to_side ** 2 or chunk >= len(packages):
+                continue
+            node_row, node_column = divmod(index - first_node, nodes_to_side)
+            row = (chunk // chunks_x * nodes_to_side + node_row) * TERRAIN_NODE_QUADS
+            column = (chunk % chunks_x * nodes_to_side + node_column) * TERRAIN_NODE_QUADS
+            heights[row:row + TERRAIN_NODE_QUADS + 1, column:column + TERRAIN_NODE_QUADS + 1] = node_heights
+            holes[row:row + TERRAIN_NODE_QUADS, column:column + TERRAIN_NODE_QUADS] = \
+                node_flags[:-1, :-1] == TERRAIN_HOLE_FLAG
+    if missing:
+        log("ERROR", "Missing TDPKs of terrain " + data_hash + ", so parts of it are missing: " +
+            ", ".join(sorted(missing)), "glacier2glb")
+
+    origin_x, origin_y = -chunks_x * chunk_quads * distance / 2, -chunks_y * chunk_quads * distance / 2
+    axes = terrain["transform"]
+    matrix = mathutils.Matrix([[axes[axis][row] for axis in "xyzt"] for row in "xyz"] + [[0, 0, 0, 1]])
+    tile_quads = max(1, int(TERRAIN_TILE_SIZE / distance))
+    if include_sphere is not None:
+        # What is far from the include box is left out in squares, as holes are.
+        centre, radius = matrix.inverted() @ include_sphere[0], include_sphere[1]
+        block = min(size, 32)
+        middles = (np.arange(size // block) + 0.5) * block * distance
+        away = np.hypot((middles + origin_y - centre.y)[:, None], (middles + origin_x - centre.x)[None, :])
+        holes |= np.repeat(np.repeat(away > radius + block * distance, block, axis=0), block, axis=1)
+    if holes.all():
+        return 0
+    triangles = simplify_terrain(heights, holes, TERRAIN_TOLERANCE)
+
+    collection = bpy.data.collections.get("Terrain")
+    if collection is None:
+        collection = bpy.data.collections.new("Terrain")
+        (bpy.data.collections.get("Environment") or bpy.context.scene.collection).children.link(collection)
+    material = bpy.data.materials.get("Terrain") or bpy.data.materials.new("Terrain")
+    quads = triangles.sum(axis=1) // 3 // tile_quads
+    tiles = quads[:, 0] * (size // tile_quads + 1) + quads[:, 1]
+    order = np.argsort(tiles, kind="stable")
+    for tile_triangles in np.split(triangles[order], np.flatnonzero(np.diff(tiles[order])) + 1):
+        point_ids = tile_triangles[:, :, 0].astype(np.int64) * (size + 1) + tile_triangles[:, :, 1]
+        points, indices = np.unique(point_ids, return_inverse=True)
+        rows, columns = np.divmod(points, size + 1)
+        vertices = np.stack([columns * distance + origin_x, rows * distance + origin_y, heights[rows, columns]], 1)
+        mesh = bpy.data.meshes.new(data_hash)
+        mesh.from_pydata(vertices.tolist(), [], indices.reshape(-1, 3).tolist())
+        # With smooth shading the GLB shares the points between the triangles.
+        mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), dtype=bool))
+        mesh.materials.append(material)
+        mesh.update()
+        obj = bpy.data.objects.new(data_hash + "_" + terrain["id"], mesh)
+        obj.matrix_world = matrix
+        collection.objects.link(obj)
+    return len(triangles)
+
+
+def load_terrains(terrains, terrain_dir, for_collision, include_sphere=None):
+    for terrain in terrains:
+        if not terrain.get("terrainData") or not terrain.get("transform") or not terrain.get("pointDistance"):
+            log("WARNING", "Terrain " + terrain.get("name", "") + " has no height data.", "glacier2glb")
+            continue
+        if for_collision and not terrain.get("hasCollision"):
+            log("INFO", "Terrain " + terrain["name"] + " has no collision, so it is not in the ALOC scene mesh.",
+                "glacier2glb")
+            continue
+        try:
+            count = load_terrain(terrain, terrain_dir, for_collision, include_sphere)
+            log("INFO", "Added terrain " + terrain["name"] + " with " + str(count) + " triangles.", "glacier2glb")
+        except (OSError, ValueError, struct.error) as err:
+            log("ERROR", "Could not add terrain " + terrain["name"] + ": " + str(err), "glacier2glb")
+
+
 def get_local_space_bbox_center(obj):
     return 0.125 * sum((mathutils.Vector(ls_corner) for ls_corner in obj.bound_box), mathutils.Vector())
 
@@ -3448,6 +3650,11 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     for room_folder_coll in room_folder_collections.values():
         if not room_folder_coll.objects and not room_folder_coll.children:
             bpy.data.collections.remove(room_folder_coll)
+
+    if data.get("terrains"):
+        load_terrains(data["terrains"], os.path.join(output_dir, "terrain"), mesh_type == "ALOC",
+                      (pf_box_bounding_sphere_center, pf_box_bounding_sphere_radius)
+                      if filter_to_include_box and pf_box_bounding_sphere_center is not None else None)
 
     missing_mesh_hashes = transforms.keys() - processed_mesh_hashes
     if len(missing_mesh_hashes) > 0:

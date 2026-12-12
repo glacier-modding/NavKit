@@ -17,6 +17,7 @@
 #include "../../include/NavKit/util/AbsolutionPrim.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GridGenerator.h"
+#include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/navkit-rpkg-lib/navkit-rpkg-lib.h"
 
 #include <algorithm>
@@ -1475,6 +1476,9 @@ namespace NavKit::LivePipeline {
             extract_resources_from_rpkg(runtimeDirectory.string().c_str(), hashes.data(), hashes.size(),
                 Rpkg::partitionManager, primDirectory.string().c_str(), "PRIM", Logger::rustLogCallback);
         }
+
+        require(TerrainData::extract(Scene::getInstance().terrains, true, outputDirectory / TerrainData::FOLDER_NAME),
+            "Could not extract the scene's terrain.");
 
         // Recast reads the GLB itself, so it is always written; alsoWriteGlb only says the caller keeps it.
         (void)alsoWriteGlb;

@@ -44,6 +44,7 @@
 #include "../../include/NavKit/module/SceneExtract.h"
 #include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavWeakness/NavPower.h"
 
 SceneMesh::SceneMesh() :
@@ -471,6 +472,10 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
                 }
             }
         }
+    }
+    if (!skipExtractingAlocsOrPrims && !scene.terrains.empty()) {
+        TerrainData::extract(scene.terrains, meshTypeForBuild == ALOC,
+            std::filesystem::u8path(navKitSettings.outputFolder) / TerrainData::FOLDER_NAME);
     }
     std::set<std::string> neededTextHashes{};
     if (shouldExtractTextures()) {

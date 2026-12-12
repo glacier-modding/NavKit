@@ -1173,6 +1173,46 @@ Json::Lights::Lights(simdjson::ondemand::array lightsJson) {
     }
 }
 
+void Json::Terrain::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    readObject(json, "transform", transform);
+    if (std::string_view value; json["terrainData"].get_string().get(value) == simdjson::SUCCESS) {
+        terrainData = value;
+    }
+    if (uint64_t value; json["chunksX"].get_uint64().get(value) == simdjson::SUCCESS) {
+        chunksX = static_cast<unsigned int>(value);
+    }
+    if (uint64_t value; json["chunksY"].get_uint64().get(value) == simdjson::SUCCESS) {
+        chunksY = static_cast<unsigned int>(value);
+    }
+    if (double value; json["pointDistance"].get_double().get(value) == simdjson::SUCCESS) {
+        pointDistance = static_cast<float>(value);
+    }
+    if (double value; json["collisionPointDistance"].get_double().get(value) == simdjson::SUCCESS) {
+        collisionPointDistance = static_cast<float>(value);
+    }
+    if (bool value; json["hasCollision"].get_bool().get(value) == simdjson::SUCCESS) {
+        hasCollision = value;
+    }
+}
+
+void Json::Terrain::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    transform.writeJson(f);
+    f << R"(,"terrainData":")" << escaped(terrainData) << R"(","chunksX":)" << chunksX << R"(,"chunksY":)" << chunksY
+      << R"(,"pointDistance":)" << pointDistance << R"(,"collisionPointDistance":)" << collisionPointDistance
+      << R"(,"hasCollision":)" << (hasCollision ? "true" : "false") << "}";
+}
+
+Json::Terrains::Terrains(simdjson::ondemand::array terrainsJson) {
+    for (auto terrainJsonResult : terrainsJson) {
+        Terrain terrain;
+        terrain.readJson(terrainJsonResult.get_object().value());
+        terrains.push_back(terrain);
+    }
+}
+
 void Json::CrowdTeleport::readJson(simdjson::ondemand::object json) {
     CrowdEntityIdentity::readJson(json);
     exitZone = readNullableObject<Entity>(json, "exitZone");

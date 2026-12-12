@@ -153,6 +153,7 @@ void Scene::loadRoomsAndVolumes(
     scatters.clear();
     voxelSpaces.clear();
     lights.clear();
+    terrains.clear();
     backdrops.clear();
     std::string section = "Gates";
     try {
@@ -217,6 +218,16 @@ void Scene::loadRoomsAndVolumes(
             lights = Json::Lights(lightsJson).lights;
         } else {
             Logger::log(NK_INFO, "No Lights found in scene file.");
+        }
+        section = "Terrains";
+        // Optional: only 007 First Light has them, and scenes extracted before this field existed don't.
+        if (simdjson::ondemand::array terrainsJson;
+            jsonDocument["terrains"].get_array().get(terrainsJson) == simdjson::SUCCESS) {
+            terrains = Json::Terrains(terrainsJson).terrains;
+        } else if (game == GAME_KNT) {
+            Logger::log(NK_WARN,
+                "The scene was extracted without its terrain, so the ground outdoors may be missing. Extract the scene "
+                "again to get it.");
         }
         section = "Backdrops";
         Logger::log(NK_INFO, "Loading Backdrops.");
@@ -518,6 +529,14 @@ bool Scene::saveScene(const std::string& fileName) const {
         separator = ",";
     }
 
+    ss << R"(],"terrains":[)";
+    separator = "";
+    for (const auto& terrain : terrains) {
+        ss << separator;
+        terrain.writeJson(ss);
+        separator = ",";
+    }
+
     ss << R"(],"backdrops":[)";
     separator = "";
     for (const auto& backdrop : backdrops) {
@@ -623,6 +642,7 @@ void Scene::clear() {
     scatters.clear();
     voxelSpaces.clear();
     lights.clear();
+    terrains.clear();
     backdrops.clear();
     meshes.clear();
     prims.clear();

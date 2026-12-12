@@ -8,6 +8,7 @@ import unittest
 
 import bpy
 import mathutils
+import numpy as np
 
 
 spec = importlib.util.spec_from_file_location(
@@ -220,8 +221,85 @@ class InstanceBuildCullingTests(unittest.TestCase):
         self.assertNotIn("No_Room", bpy.data.collections)
 
 
+class TerrainTests(unittest.TestCase):
+    setUp = CollectionHierarchyTests.setUp
+
+    @staticmethod
+    def up_area(triangles):
+        """Twice the signed area of each triangle of rows and columns, positive when it faces up."""
+        first, second, third = (triangles[:, point].astype(float) for point in range(3))
+        a, b = second - first, third - first
+        return a[:, 1] * b[:, 0] - a[:, 0] * b[:, 1]
+
+    def test_simplified_terrain_covers_the_ground_without_the_holes(self):
+        size = 32
+        rows, columns = np.mgrid[0:size + 1, 0:size + 1]
+        heights = np.where(columns > 16, np.sin(rows / 3) * (columns - 16) / 4, 0).astype(np.float32)
+        holes = np.zeros((size, size), dtype=bool)
+        holes[3:5, 7] = True
+        holes[20:, :6] = True
+        triangles = glacier.simplify_terrain(heights, holes, 0.05)
+        areas = self.up_area(triangles)
+        self.assertTrue((areas > 0).all())
+        self.assertEqual(areas.sum() / 2, (~holes).sum())
+        self.assertLess(len(triangles), 2 * (~holes).sum())
+        # Without cracks, the sides that only one triangle has are those around the ground and its holes.
+        sides = {}
+        for triangle in triangles.tolist():
+            for index in range(3):
+                side = tuple(sorted((tuple(triangle[index]), tuple(triangle[(index + 1) % 3]))))
+                sides[side] = sides.get(side, 0) + 1
+        self.assertLessEqual(max(sides.values()), 2)
+        padded = np.pad(~holes, 1)
+        outline = (padded[1:] != padded[:-1]).sum() + (padded[:, 1:] != padded[:, :-1]).sum()
+        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for (a, b), count in sides.items() if count == 1)
+        self.assertEqual(length, outline)
+
+    def test_flat_terrain_is_two_triangles(self):
+        self.assertEqual(len(glacier.simplify_terrain(
+            np.ones((65, 65), dtype=np.float32), np.zeros((64, 64), dtype=bool), 0.05)), 2)
+
+    def test_terrain_levels(self):
+        self.assertEqual(glacier.terrain_level(341, 0.5, 0.5), (4, 85, 0.5))
+        self.assertEqual(glacier.terrain_level(341, 0.5, 1), (3, 21, 1))
+        self.assertEqual(glacier.terrain_level(21, 2, 100), (0, 0, 8))
+
+    def test_terrain_is_placed_around_its_entity(self):
+        """A terrain of two chunks of one node each, whose second chunk is a hole."""
+        def bin1(payload):
+            return b"BIN1" + bytes(12) + payload
+
+        def array(start, length):
+            return struct.pack("<QQQ", start, start + length, start + length)
+
+        points = glacier.TERRAIN_NODE_QUADS + 1
+        nodes, arrays = b"", b""
+        for chunk in range(2):
+            heights = np.full(points * points, 3, dtype="<f4").tobytes()
+            flags = np.full(points * points, glacier.TERRAIN_HOLE_FLAG if chunk else 0, dtype=np.uint8).tobytes()
+            start = 24 + 2 * 0xA8 + len(arrays)
+            node = struct.pack("<II", chunk, 0) + bytes(16) + array(start, len(heights)) + bytes(24) + \
+                array(start + len(heights), len(flags))
+            nodes += node.ljust(0xA8, b"\0")
+            arrays += heights + flags
+        tdat = array(24, 48) + array(72, 8) + array(80, 8) + struct.pack("<IIII", 1, 2, 1, 2)
+        with tempfile.TemporaryDirectory() as terrain_dir:
+            (Path(terrain_dir) / "00000000000000AA.TDAT").write_bytes(bin1(tdat))
+            (Path(terrain_dir) / "0000000100000002.TDPK").write_bytes(bin1(array(24, 2 * 0xA8) + nodes + arrays))
+            glacier.load_terrains([{
+                "id": "b1", "name": "Terrain", "terrainData": "00000000000000AA", "chunksX": 2, "chunksY": 1,
+                "pointDistance": 1, "collisionPointDistance": 1, "hasCollision": True,
+                "transform": {"x": {"x": 1, "y": 0, "z": 0}, "y": {"x": 0, "y": 1, "z": 0},
+                              "z": {"x": 0, "y": 0, "z": 1}, "t": {"x": 1000, "y": 0, "z": 10}}}], terrain_dir, True)
+        bpy.context.view_layer.update()
+        obj, = bpy.data.collections["Terrain"].objects
+        corners = [obj.matrix_world @ vertex.co for vertex in obj.data.vertices]
+        self.assertEqual([(min(corner[axis] for corner in corners), max(corner[axis] for corner in corners))
+                          for axis in range(3)], [(872, 1000), (-64, 64), (13, 13)])
+
+
 suite = unittest.TestSuite()
-for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests):
+for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests, TerrainTests):
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(test_case))
 if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     raise RuntimeError("Blender collection regression tests failed")

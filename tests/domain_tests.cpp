@@ -2,6 +2,7 @@
 #include "../include/NavKit/util/ScatterData.h"
 #include "../include/NavKit/util/GlacierBrick.h"
 #include "../include/NavKit/util/SceneLighting.h"
+#include "../include/NavKit/util/TerrainData.h"
 #include "../include/NavKit/util/Threading.h"
 #include "../include/NavKit/UiIds.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
@@ -621,6 +622,60 @@ namespace {
                 written.find("00000000000000c3") == std::string::npos &&
                 written.ends_with(R"(],"pfBoxes":[],"pfSeedPoints":[]})"),
             "the ALOC extraction scene should have only the mesh with an ALOC: " + written.substr(0, 400));
+    }
+
+    void testSceneTerrains() {
+        const std::string sent =
+            R"({"id":"00000000000000b1","name":"_Terrain","tblu":"00ABCDEF01234567",)"
+            R"("transform":{"x":{"x":1,"y":0,"z":0},"y":{"x":0,"y":1,"z":0},"z":{"x":0,"y":0,"z":1},)"
+            R"("t":{"x":750,"y":100,"z":0}},"terrainData":"01EB057F903D4483","chunksX":4,"chunksY":3,)"
+            R"("pointDistance":0.5,"collisionPointDistance":1,"hasCollision":true})";
+        const auto read = [](const std::string& json) {
+            return readJsonObject<Json::Terrain>(
+                json, [](Json::Terrain& value, auto object) { value.readJson(object); });
+        };
+        std::ostringstream saved;
+        read(sent).writeJson(saved);
+        const Json::Terrain terrain = read(saved.str());
+        check(terrain.name == "_Terrain" && terrain.terrainData == "01EB057F903D4483" && terrain.chunksX == 4 &&
+                terrain.chunksY == 3 && terrain.hasCollision,
+            "a terrain should be read from what the SDK mod sends and from a saved scene");
+        checkNear(terrain.transform.t.x, 750.0f);
+        checkNear(terrain.pointDistance, 0.5f);
+        checkNear(terrain.collisionPointDistance, 1.0f);
+
+        // A TDAT with one chunk of three levels: 1 + 4 + 16 nodes, the first four nodes of the last in one package.
+        std::vector<uint8_t> tdat = {'B', 'I', 'N', '1', 0, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const auto append = [&tdat](const auto value) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+            tdat.insert(tdat.end(), bytes, bytes + sizeof(value));
+        };
+        for (const uint64_t pointer : {24, 48, 48, 48, 48 + 21 * 8, 48 + 21 * 8}) {
+            append(pointer);
+        }
+        for (uint32_t node = 0; node < 21; ++node) {
+            append(uint32_t{0x01234567});
+            append(node >= 5 && node < 9 ? uint32_t{0xAB} : node);
+        }
+        const auto chunks = TerrainData::packages(tdat);
+        check(chunks.size() == 1 && chunks[0].size() == 21 && chunks[0][5] == "01234567000000AB",
+            "a TDAT's packages should be read chunk by chunk");
+        check(TerrainData::packagesOfLevel(chunks, 0.5f, 0.0f).size() == 13 &&
+                TerrainData::packagesOfLevel(chunks, 0.5f, 0.5f).size() == 13,
+            "a terrain's finest level should have the last nodes");
+        check(TerrainData::packagesOfLevel(chunks, 0.5f, 1.0f) ==
+                std::set<std::string>{"0123456700000001", "0123456700000002", "0123456700000003", "0123456700000004"},
+            "a coarser level should have the nodes before");
+        check(TerrainData::packagesOfLevel(chunks, 0.5f, 8.0f) == std::set<std::string>{"0123456700000000"},
+            "the coarsest level should be used when no level is coarse enough");
+        tdat.resize(tdat.size() - 8);
+        bool threw = false;
+        try {
+            (void)TerrainData::packages(tdat);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "a TDAT that ends too early should be rejected");
     }
 
     void testSceneLights() {
@@ -5056,6 +5111,7 @@ void runDomainTests() {
     run("Glacier brick of converted PRIMs", testGlacierBrickConvertedPrims);
     run("Meshes without collision", testMeshesWithoutCollision);
     run("Scene lights", testSceneLights);
+    run("Scene terrains", testSceneTerrains);
     run("JSON material-record round trips", testJsonMaterialRecords);
     run("Pathfinding box aggregation and fallback", testPathfindingBoxAggregation);
     run("Rooms and volumes load without map space configs", testRoomsAndVolumesLoadWithoutMapSpaceConfigs);

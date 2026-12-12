@@ -72,6 +72,7 @@ set(UTIL_SOURCES
         util/Pathfinding.cpp
         util/ScatterData.cpp
         util/SceneLighting.cpp
+        util/TerrainData.cpp
         util/UpdateChecker.cpp
 )
 add_library(NavKitLib STATIC

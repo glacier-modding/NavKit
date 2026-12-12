@@ -676,6 +676,32 @@ namespace Json {
         std::vector<Light> lights{};
     };
 
+    // A ZTerrainEntity of 007 First Light: a landscape that is no mesh but a grid of heights, centred on the entity.
+    class Terrain : public CrowdEntityIdentity {
+    public:
+        Transform transform{};
+        std::string terrainData; // TDAT hash, empty when it has none
+        unsigned int chunksX = 1;
+        unsigned int chunksY = 1;
+        // Metres between the terrain's points, as drawn and for collision; 0 when unknown.
+        float pointDistance = 0.0f;
+        float collisionPointDistance = 0.0f;
+        bool hasCollision = false;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class Terrains {
+    public:
+        Terrains() = default;
+
+        explicit Terrains(simdjson::ondemand::array terrainsJson);
+
+        std::vector<Terrain> terrains{};
+    };
+
     class CrowdTeleport : public CrowdEntityIdentity {
     public:
         std::optional<Entity> exitZone{};
