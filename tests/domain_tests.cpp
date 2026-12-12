@@ -68,6 +68,8 @@
 #include <fstream>
 #include <iostream>
 #include <cstdio>
+#include <wx/app.h>
+#include <wx/init.h>
 #include <iterator>
 #include <map>
 #include <numbers>
@@ -138,6 +140,10 @@ namespace {
         }
 
         // The File menu's commands are in its submenus, and Open Recent has a submenu for each type of file.
+        // GTK aborts when menus are made before an app has initialized it. wxInitializer deletes the app.
+        wxApp::SetInstance(new wxApp);
+        const wxInitializer wx;
+        check(wx.IsOk(), "wxWidgets didn't start");
         const std::unique_ptr<wxMenuBar> bar(Menu::createMenuBar());
         for (const int command : {IDM_FILE_NEW_SCENE, IDM_FILE_OPEN_SCENE, IDM_FILE_SAVE_SCENE, IDM_FILE_EXPORT_BRICK,
                  IDM_VIEW_NAVP_SHOW_KD_TREE, IDM_VIEW_AIRG_CELL_COLOR_LAYER}) {
