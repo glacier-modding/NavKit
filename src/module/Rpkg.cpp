@@ -358,7 +358,7 @@ void Rpkg::checkHitmanVersion() {
             std::pair("feab6885268f174e57688f86f6fb9ac6", "epic"), // ansel unlock
             std::pair("440c835b019ab026dbb0aee48aa9552a", "steam"), // base game
             std::pair("fe1867aa38e373ef0592611416129c67", "steam"), // ansel unlock
-            std::pair("f746ca34f200d67711aac6530c43b4ff", "microsoft")});
+            std::pair("52bce2e92012649190be408d51380492", "microsoft")});
     const std::filesystem::path hitmanPath = std::filesystem::u8path(hitmanFolder);
     const std::filesystem::path retailPath = hitmanPath / "Retail";
     const std::filesystem::path exePath = retailPath / "HITMAN3.exe";
