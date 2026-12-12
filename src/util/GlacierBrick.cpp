@@ -134,6 +134,11 @@ namespace {
         return path + "." + extension;
     }
 
+    // The geometry template without collision that a mesh showing a PRIM NavKit converted is made from. Its TEMP is
+    // in base (chunk1), its TBLU in super (chunk0).
+    constexpr const char* GEOMETRY_TEMPLATE =
+        "[assembly:/templates/geometrytemplatenocoll.template?/geomentity01.entitytemplate]";
+
     constexpr const char* AGENT47_TEMPLATE =
         "[assembly:/_pro/characters/templates/hero/agent47/agent47.template?/agent47_default.entitytemplate]";
     constexpr const char* HERO_SPAWN_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/herospawn.entitytemplate]";
@@ -447,6 +452,34 @@ namespace GlacierBrick {
         return json.str();
     }
 
+    std::string primMetaJson(const std::string& ioiPath, const size_t size, const std::vector<std::string>& materials) {
+        // The reference table is the count, then a flag byte and a hash for each reference.
+        const size_t referenceTableSize = materials.empty() ? 0 : 4 + 9 * materials.size();
+        std::ostringstream json;
+        json << R"({"hash_value":")" << pathHash(ioiPath, GAME_HM3) << R"(","hash_path":")" << ioiPath
+             << R"(","hash_offset":0,"hash_size":)" << 0x80000000u + static_cast<uint32_t>(size)
+             << R"(,"hash_resource_type":"PRIM","hash_reference_table_size":)" << referenceTableSize
+             << R"(,"hash_reference_table_dummy":0,"hash_size_final":)" << size
+             << R"(,"hash_size_in_memory":4294967295,"hash_size_in_video_memory":4294967295,"hash_reference_data":[)";
+        for (size_t index = 0; index < materials.size(); ++index) {
+            json << (index == 0 ? "" : ",") << R"({"hash":)" << quoted(materials[index]) << R"(,"flag":"5F"})";
+        }
+        json << "]}";
+        return json.str();
+    }
+
+    std::string convertedPrimPath(const std::string& sourceGame, const std::string& primHash) {
+        return "[assembly:/_pro/scenes/navkit/" + lower(sourceGame) + "/prims/" + lower(primHash) + ".prim].pc_prim";
+    }
+
+    std::string smfManifestJson(const std::string& id, const std::string& name, const std::string& description,
+        const std::string& partition, const std::string& sceneLoadPath) {
+        return R"({"id":)" + quoted(id) + R"(,"name":)" + quoted(name) + R"(,"description":)" + quoted(description) +
+            R"(,"authors":["NavKit"],"version":"1.0.0","frameworkVersion":"2.33.6","contentFolders":["content"],)" +
+            R"("packagedefinition":[{"type":"entity","partition":)" + quoted(partition) + R"(,"path":)" +
+            quoted("[" + sceneLoadPath + "].entitytemplate") + "}]}";
+    }
+
     std::string metadataJson(const std::string& ioiPath, const std::string& resourceType) {
         return R"({"id":")" + ioiPath + R"(","type":")" + resourceType + R"(","references":[]})";
     }
@@ -539,18 +572,34 @@ namespace GlacierBrick {
             entities.push_back(std::move(entity));
         }
 
-        // Meshes, as the entities of the templates that the scene's are made from.
+        // Meshes, as the entities of the templates that the scene's are made from, or, for PRIMs NavKit converted, as
+        // geometry entities that show them.
+        const bool convertedMeshes = !resources.prims.empty();
         size_t meshesWithoutTemplate = 0;
+        size_t meshesWithoutPrim = 0;
         std::set<std::string> meshesSeen;
         for (size_t index = 0; index < scene.meshes.size(); ++index) {
             const Json::Mesh& mesh = scene.meshes[index];
-            if (mesh.factory.empty() || mesh.blueprint.empty()) {
+            std::string factory = mesh.factory;
+            std::string blueprint = mesh.blueprint;
+            const std::string* convertedPrim = nullptr;
+            if (convertedMeshes) {
+                const auto found = resources.prims.find(mesh.primHash);
+                if (found == resources.prims.end()) {
+                    ++meshesWithoutPrim;
+                    continue;
+                }
+                convertedPrim = &found->second;
+                factory = assemblyTemplate(GEOMETRY_TEMPLATE, "pc_entitytype");
+                blueprint = assemblyTemplate(GEOMETRY_TEMPLATE, "pc_entityblueprint");
+            } else if (mesh.factory.empty() || mesh.blueprint.empty()) {
                 ++meshesWithoutTemplate;
                 continue;
             }
             const Placement world = placementOf(mesh.entity.position, mesh.entity.rotation);
             // The same entity can be sent twice: as a mesh and as a backdrop.
-            const std::string key = lower(mesh.entity.id) + "|" + mesh.factory + "|" + vector3(world.position);
+            const std::string key = lower(mesh.entity.id) + "|" + (convertedPrim ? *convertedPrim : factory) + "|" +
+                vector3(world.position);
             if (!meshesSeen.insert(key).second) {
                 continue;
             }
@@ -559,8 +608,11 @@ namespace GlacierBrick {
             const bool inRoom = room != nullptr;
             BrickEntity entity{ids.take(mesh.entity.id, "mesh:" + std::to_string(index)),
                 found != rooms.end() ? room->geometryFolder : OUTSIDE_FOLDER,
-                displayName(mesh.entity.name, "Mesh " + std::to_string(index + 1)), mesh.factory, mesh.blueprint};
+                displayName(mesh.entity.name, "Mesh " + std::to_string(index + 1)), factory, blueprint};
             entity.properties.push_back(transformProperty(inRoom ? relativeTo(room->placement, world) : world));
+            if (convertedPrim) {
+                entity.properties.push_back(resourceProperty("m_ResourceID", *convertedPrim));
+            }
             const Json::Vec3& scale = mesh.entity.scale.data;
             if (!mesh.entity.scale.type.empty() &&
                 (std::abs(scale.x - 1.0f) > 1e-5f || std::abs(scale.y - 1.0f) > 1e-5f ||
@@ -570,6 +622,11 @@ namespace GlacierBrick {
             entity.properties.push_back(referenceProperty("m_eidParent", inRoom ? room->id : ROOT_ID));
             entities.push_back(std::move(entity));
             ++result.meshCount;
+        }
+        if (meshesWithoutPrim > 0) {
+            result.warnings.push_back(std::to_string(meshesWithoutPrim) + " of the scene's " +
+                std::to_string(scene.meshes.size()) +
+                " meshes have a PRIM that NavKit didn't convert, so they are not in the brick.");
         }
         if (meshesWithoutTemplate > 0) {
             result.warnings.push_back(std::to_string(meshesWithoutTemplate) + " of the scene's " +
@@ -886,6 +943,35 @@ namespace GlacierBrick {
                 floatProperty("m_fDiffusePower", 500.0f), boolProperty("m_bVisible", true),
                 {"m_diffuseColor", "SColorRGB", quoted("#ffffff")}, referenceProperty("m_eidParent", lightRoom)};
             entities.push_back(std::move(sun));
+            if (scene.fillLight) {
+                for (const auto& [sceneRoomId, room] : rooms) {
+                    if (room.id == lightRoom) {
+                        continue;
+                    }
+                    BrickEntity fillAmbient{ids.take({}, "fillambient:" + sceneRoomId), LIGHTING_FOLDER,
+                        "GlobalLight_Fill", moduleFactory("zgloballightentity", scene.game),
+                        moduleBlueprint("zgloballightentity", scene.game)};
+                    fillAmbient.properties = {transformProperty({}),
+                        floatProperty("m_fGlobalLightFrontIntensity", 200.0f),
+                        floatProperty("m_fGlobalLightBackIntensity", 100.0f),
+                        {"m_GlobalLightFrontColor", "SColorRGB", quoted("#fff4e6")},
+                        {"m_GlobalLightBackColor", "SColorRGB", quoted("#e6f0ff")},
+                        floatProperty("m_fGlobalLightPhong", 3.0f), referenceProperty("m_eidParent", room.id)};
+                    entities.push_back(std::move(fillAmbient));
+                    // From high in the south-west like the sun, but through the room's walls and ceiling.
+                    BrickEntity fill{ids.take({}, "filllight:" + sceneRoomId), LIGHTING_FOLDER, "Light_Fill",
+                        moduleFactory("zlightentity", scene.game), moduleBlueprint("zlightentity", scene.game)};
+                    fill.properties = {{"m_mTransform", "SMatrix43",
+                                           R"({"rotation":{"x":55.27362,"y":6.20367,"z":-128.45647},"position":)" +
+                                               vector3(0.0f, 0.0f, 0.0f) + "}"},
+                        {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
+                        vectorProperty("m_vBoxSize", glm::max(high - low, glm::vec3(1000.0f)) * 2.0f),
+                        boolProperty("m_bCastCSMShadows", false), boolProperty("m_bCastShadows", false),
+                        floatProperty("m_fDiffusePower", 150.0f), boolProperty("m_bVisible", true),
+                        {"m_diffuseColor", "SColorRGB", quoted("#fff4e6")}, referenceProperty("m_eidParent", room.id)};
+                    entities.push_back(std::move(fill));
+                }
+            }
             BrickEntity sky{ids.take({}, "sky"), LIGHTING_FOLDER, "Sky_Clear_B",
                 assemblyTemplate(SKY_TEMPLATE, "pc_entitytype"), assemblyTemplate(SKY_TEMPLATE, "pc_entityblueprint")};
             sky.properties = {

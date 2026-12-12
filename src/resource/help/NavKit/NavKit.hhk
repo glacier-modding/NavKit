@@ -31,6 +31,8 @@
 <li><object type="text/sitemap"><param name="Name" value="Exit"><param name="Local" value="file.htm#exit"></object>
 <li><object type="text/sitemap"><param name="Name" value="Export Project"><param name="Local" value="file.htm#export-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="Export Scene as Glacier Brick"><param name="Local" value="file.htm#export-scene-as-glacier-brick"></object>
+<li><object type="text/sitemap"><param name="Name" value="Export Scene as HITMAN 3 Mod"><param name="Local" value="file.htm#export-scene-as-hitman-3-mod"></object>
+<li><object type="text/sitemap"><param name="Name" value="Export HITMAN 3 Mod Resources for Scene"><param name="Local" value="file.htm#export-hitman-3-mod-resources-for-scene"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract"><param name="Local" value="extract.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game"><param name="Local" value="extract.htm#extract-scene-from-game"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game and build GLB"><param name="Local" value="extract.htm#extract-scene-from-game-and-build-glb"></object>

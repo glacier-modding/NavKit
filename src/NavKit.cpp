@@ -27,16 +27,21 @@
 #include <charconv>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
+#include "../include/NavKit/bulk/LivePipeline.h"
 #include "../include/NavKit/module/Airg.h"
+#include "../include/NavKit/module/BrickModExport.h"
 #include "../include/NavKit/module/Gui.h"
 #include "../include/NavKit/module/Gfxf.h"
 #include "../include/NavKit/module/InputHandler.h"
 #include "../include/NavKit/module/Logger.h"
 #include "../include/NavKit/module/Menu.h"
 #include "../include/NavKit/module/Navp.h"
+#include "../include/NavKit/module/Scene.h"
 #include "../include/NavKit/module/SceneMesh.h"
 #include "../include/NavKit/module/PersistedSettings.h"
 #include "../include/NavKit/module/RecentFiles.h"
@@ -129,6 +134,32 @@ int SDL_main(const int argc, char** argv) {
         UpdateChecker& updateChecker = UpdateChecker::getInstance();
         updateChecker.startUpdateCheck();
 
+        // Deploying an exported mod and starting its scene uses the Bulk Generation Tool's game pipeline, which starts
+        // HITMAN 3.
+        BrickModExport::getInstance().deployAndPlay = [](const BrickModExport::Exported& exported) {
+            if (exported.targetGame != Scene::GAME_HM3) {
+                Logger::log(NK_ERROR, "NavKit can only start HITMAN 3 mods.");
+                return;
+            }
+            static std::optional<std::jthread> player;
+            if (player && player->joinable()) {
+                player->join();
+            }
+            Gui::getInstance().showLog = true;
+            player.emplace([exported] {
+                try {
+                    const std::filesystem::path hitman =
+                        std::filesystem::u8path(NavKitSettings::getInstance().hitmanFolder);
+                    NavKit::LivePipeline::deploySmfModAndStartScene(hitman, exported.modId, exported.modName,
+                        exported.sceneLoadPath,
+                        std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "brick-mods" /
+                            "Deploy.log",
+                        std::chrono::steady_clock::now() + std::chrono::minutes(10));
+                } catch (const std::exception& error) {
+                    Logger::log(NK_ERROR, "Could not start the mod's scene in HITMAN 3: %s", error.what());
+                }
+            });
+        };
         RecentFiles::getInstance().load();
         RecentFiles::getInstance().updateMenu();
         Menu::updateMenuState();

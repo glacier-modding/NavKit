@@ -20,6 +20,7 @@ set(MODULE_SOURCES
         module/Crmd.cpp
         module/GameConnection.cpp
         module/Gfxf.cpp
+        module/BrickModExport.cpp
         module/Grid.cpp
         module/Gui.cpp
         module/HelpViewer.cpp
@@ -210,7 +211,7 @@ elseif (APPLE)
     )
 endif ()
 target_compile_definitions(NavKit PRIVATE NOMINMAX)
-target_link_libraries(NavKit PRIVATE NavKitLib)
+target_link_libraries(NavKit PRIVATE NavKitLib NavKitBulk)
 set(RUNTIME_TARGET_DEPENDENCIES
         navkit-rpkg-lib
 )

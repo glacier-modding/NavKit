@@ -9,15 +9,25 @@ import sys
 import urllib.parse
 from timeit import default_timer as timer
 
-import bmesh
-import bpy
 import contextlib
+import copy
 import logging
-import mathutils
+import subprocess
+import threading
+
 import numpy as np
-from bpy.types import (
-    Context,
-)
+
+# Blender's modules. Without them, as in the workers that convert PRIMs in Blender's own Python, only the PRIM and
+# ALOC readers and writers work.
+try:
+    import bmesh
+    import bpy
+    import mathutils
+    from bpy.types import (
+        Context,
+    )
+except ImportError:
+    bmesh = bpy = mathutils = Context = None
 
 glacier2glb_enabled_log_levels = ["ERROR", "WARNING", "INFO"]  # Log levels are "TRACE", "DEBUG", "INFO", "WARNING", "ERROR"
 glb_logger = logging.getLogger("gltf2")
@@ -641,7 +651,9 @@ class PrimMesh:
         self.pos_bias[0] = (bb_max[0] + bb_min[0]) * 0.5
         self.pos_bias[1] = (bb_max[1] + bb_min[1]) * 0.5
         self.pos_bias[2] = (bb_max[2] + bb_min[2]) * 0.5
-        self.pos_bias[3] = 1
+        # HITMAN 3's PRIMs quantize W, which is always 1, with a scale and bias of 0.5, so it is stored as the largest
+        # short. With a bias of 1, as 007 First Light's have, it is stored as 0, and HITMAN 3 draws the mesh black.
+        self.pos_bias[3] = 0.5
 
         bb_uv = self.sub_mesh.calc_UVbb()
         bb_uv_min = bb_uv[0]
@@ -890,7 +902,9 @@ class PrimSubMesh:
     def read_knt(self, br, mesh: PrimMesh, flags: PrimObjectHeaderPropertyFlags, num_vertices, vertices_offset,
                  num_indices, num_additional_indices, indices_offset, collision_offset, num_uvchannels):
         """Reads the mesh of a 007 First Light PRIM object, whose record @p mesh has read."""
-        self.prim_object = mesh.prim_object
+        # The record holds one object header for the mesh and its sub mesh. The sub mesh gets its own copy, as writing
+        # it as HITMAN 3's clears its LOD mask, which the mesh keeps.
+        self.prim_object = copy.copy(mesh.prim_object)
         self.num_uvchannels = num_uvchannels
         br.seek(vertices_offset)
         self.vertexBuffer.read(br, num_vertices, num_uvchannels, mesh, self.prim_object.color1,
@@ -2534,6 +2548,12 @@ def load_aloc(filepath, temp_coll):
 texture_to_material_map = {}
 
 
+def has_aloc(mesh):
+    """Whether a mesh of the scene has collision: NavKitSDKMod sends an empty or "null" ALOC hash for one without."""
+    aloc_hash = mesh.get('alocHash') or ""
+    return aloc_hash != "" and aloc_hash.lower() != "null"
+
+
 # Water surfaces (meshes the Editor SDK mod flags with "isWater") get this material in the scene mesh. NavKit reads it
 # to keep water out of the navmesh and to draw it blue, and the GFX map builder reads it to find the water.
 NAVKIT_WATER_MATERIAL = "NavKitWater"
@@ -2976,9 +2996,15 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     # water seldom has collision; ZPrimitiveProxyEntity meshes have a <TBLU> reference instead of a PRIM hash.
     water_hashes = set()
     water_prim_hashes = set()
+    meshes_without_aloc = 0
     for hash_and_entity in data['meshes']:
         is_water = bool(hash_and_entity.get('isWater'))
         prim_hash = hash_and_entity.get('primHash') or ""
+        # The scene has the meshes without collision too, for the brick export and PRIM scene meshes. An ALOC scene
+        # mesh is the scene's collision, so it leaves them out, but for water.
+        if mesh_type == "ALOC" and not is_water and not has_aloc(hash_and_entity):
+            meshes_without_aloc += 1
+            continue
         if is_water and mesh_type == "ALOC" and prim_hash and not prim_hash.startswith("<"):
             mesh_hash = prim_hash
             water_prim_hashes.add(mesh_hash)
@@ -3019,6 +3045,9 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
             mesh_room_collections[mesh_hash] = []
         transforms[mesh_hash].append(transform)
         mesh_room_collections[mesh_hash].append(room_collections[room_collection_key])
+    if meshes_without_aloc:
+        log("INFO", str(meshes_without_aloc) + " meshes have no ALOC, so they are not in the ALOC scene mesh.",
+            "glacier2glb")
     output_dir = os.path.abspath(os.path.dirname(output_path))
     path_to_aloc_or_prim_dir = os.path.join(output_dir, mesh_type.lower())
     log("INFO", "Path to " + mesh_type.lower() + " dir:" + path_to_aloc_or_prim_dir, "glacier2glb")
@@ -3348,7 +3377,164 @@ def add_textures(obj, matis, mesh_hash, output_dir, prim_matis, submesh_i, mater
     add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash)
 
 
+# The PRIM conversions NavKit can make, as (source game, target game), by NavKit's game names: HM3 (HITMAN World of
+# Assassination), KNT (007 First Light) and HMA (Hitman: Absolution).
+PRIM_CONVERSIONS = {("KNT", "HM3")}
+
+
+def convert_prim(source_game, target_game, source_path, output_path):
+    """Writes the @p source_game PRIM at @p source_path as a @p target_game PRIM at @p output_path, with the same
+    objects, LODs and material slots. Returns how many material slots its objects use: the PRIM's first references are
+    its materials, one for each slot."""
+    if (source_game, target_game) not in PRIM_CONVERSIONS:
+        raise ValueError("NavKit can't convert %s PRIMs to %s's" % (source_game, target_game))
+    with open(os.fsencode(source_path), "rb") as file:
+        prim = RenderPrimitive()
+        prim.read(BinaryReader(file))
+    if not prim.header.is_knt:
+        raise ValueError("it is not a 007 First Light PRIM")
+    # First Light's PRIM reader reads only static meshes.
+    if prim.header.property_flags.isWeightedObject() or prim.header.property_flags.isLinkedObject():
+        raise ValueError("its meshes are weighted or linked, which NavKit can't convert")
+    objects = [obj for obj in prim.header.object_table if obj is not None]
+    if not objects:
+        raise ValueError("it has no meshes")
+    # Flags as HITMAN 3's static PRIMs have them: the header has frames, and not First Light's bit 4, which HITMAN 3
+    # doesn't define.
+    header_flags = prim.header.property_flags
+    header_flags.bitfield = (header_flags.bitfield & 0b1100000001) | 0b10
+    for obj in objects:
+        # Every vertex gets white in a vertex colour stream, as a Blender mesh with a white colour attribute exports:
+        # HITMAN 3 draws a mesh that has one colour for all its vertices (useColor1), as 007 First Light's have, black.
+        # First Light's colours are for its own materials, which the mod doesn't use. The sub mesh's object header is a
+        # shallow copy of the mesh's, so it gets one of its own.
+        mesh_object = obj.prim_object
+        for vertex in obj.sub_mesh.vertexBuffer.vertices:
+            vertex.color = [255, 255, 255, 255]
+        mesh_object.properties = PrimObjectPropertyFlags(mesh_object.properties.bitfield & ~0b100000)
+        mesh_object.color1 = [0, 0, 0, 0]
+        obj.sub_mesh.prim_object = copy.copy(mesh_object)
+        obj.sub_mesh.prim_object.color1 = [0, 0, 0, 0]
+    # A HITMAN 3 PRIM's bounding box is the one of its objects, which writing it works out again.
+    prim.header.min = [sys.float_info.max] * 3
+    prim.header.max = [-sys.float_info.max] * 3
+    with open(os.fsencode(output_path), "wb") as file:
+        prim.write(BinaryReader(file))
+    return max(obj.prim_object.material_id for obj in objects) + 1
+
+
+def convert_prim_list(source_game, target_game, paths, output_dir):
+    """Converts the @p source_game PRIMs at @p paths to @p target_game PRIMs of the same file names in @p output_dir,
+    printing a line for each: "NAVKIT_PRIM_CONVERTED <file name> <material slots>", or
+    "NAVKIT_PRIM_FAILED <file name> <reason>"."""
+    for path in paths:
+        name = os.path.basename(path)
+        try:
+            slots = convert_prim(source_game, target_game, path, os.path.join(output_dir, name))
+            print("NAVKIT_PRIM_CONVERTED %s %d" % (name, slots), flush=True)
+        except Exception as error:
+            print("NAVKIT_PRIM_FAILED %s %s" % (name, str(error).replace("\n", " ")), flush=True)
+
+
+def bundled_python():
+    """The Python that Blender runs on, which can run this script without Blender's modules; None outside Blender."""
+    for name in ("python.exe", "python3", "python"):
+        path = os.path.join(sys.prefix, "bin", name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+CONVERTED_PRIMS_FILE = "navkit_converted_prims.txt"
+
+
+def convert_prims(source_game, target_game, list_path, output_dir, workers):
+    """Converts each @p source_game PRIM in the file @p list_path, one path a line, to a @p target_game PRIM of the same
+    file name in @p output_dir, in up to @p workers processes of Blender's Python. Prints the lines convert_prim_list prints,
+    and writes them, once every PRIM is done, to navkit_converted_prims.txt in @p output_dir."""
+    with open(list_path, encoding="utf-8") as file:
+        paths = [line.strip() for line in file if line.strip()]
+    os.makedirs(output_dir, exist_ok=True)
+    results_path = os.path.join(output_dir, CONVERTED_PRIMS_FILE)
+    with contextlib.suppress(OSError):
+        os.remove(results_path)
+    results = []
+    python = bundled_python()
+    workers = max(1, min(workers, len(paths) // 16 + 1))
+    if python is None or workers == 1:
+        with contextlib.redirect_stdout(Tee(sys.stdout, results)):
+            convert_prim_list(source_game, target_game, paths, output_dir)
+        write_converted_prims(results_path, results)
+        return 0
+    # Each worker gets every workers-th PRIM, so large and small ones are shared out.
+    processes = []
+    for worker in range(workers):
+        worker_list = os.path.join(output_dir, "navkit_prims_%d.txt" % worker)
+        with open(worker_list, "w", encoding="utf-8") as file:
+            file.write("\n".join(paths[worker::workers]))
+        processes.append((worker_list, subprocess.Popen(
+            [python, "-I", os.path.abspath(__file__), "--", "--convert-prims-worker", source_game, target_game,
+             worker_list, output_dir],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")))
+    print_lock = threading.Lock()
+
+    def relay(process):
+        for line in process.stdout:
+            line = line.rstrip("\n")
+            with print_lock:
+                print(line, flush=True)
+                if line.startswith("NAVKIT_PRIM_"):
+                    results.append(line)
+
+    threads = [threading.Thread(target=relay, args=(process,)) for _, process in processes]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for worker_list, process in processes:
+        process.wait()
+        with contextlib.suppress(OSError):
+            os.remove(worker_list)
+    write_converted_prims(results_path, results)
+    return 0
+
+
+class Tee:
+    """A stream that writes to @p stream and keeps the NAVKIT_PRIM_ lines in @p lines."""
+
+    def __init__(self, stream, lines):
+        self.stream = stream
+        self.lines = lines
+
+    def write(self, text):
+        self.lines.extend(line for line in text.splitlines() if line.startswith("NAVKIT_PRIM_"))
+        return self.stream.write(text)
+
+    def flush(self):
+        self.stream.flush()
+
+
+def write_converted_prims(path, lines):
+    """Writes the result @p lines to @p path through a temporary file, so the file is there only when complete."""
+    with open(path + ".tmp", "w", encoding="utf-8") as file:
+        file.write("\n".join(lines) + "\n")
+    os.replace(path + ".tmp", path)
+
+
 def main():
+    argv = sys.argv
+    if "--convert-prims" in argv:
+        # blender -b -P Glacier2Glb.py -- --convert-prims <source game> <target game> <file listing the PRIMs>
+        #     <output folder> [workers]
+        arguments = argv[argv.index("--convert-prims") + 1:]
+        return convert_prims(arguments[0].upper(), arguments[1].upper(), arguments[2], arguments[3],
+                             int(arguments[4]) if len(arguments) > 4 else os.cpu_count())
+    if "--convert-prims-worker" in argv:
+        arguments = argv[argv.index("--convert-prims-worker") + 1:]
+        with open(arguments[2], encoding="utf-8") as file:
+            convert_prim_list(arguments[0], arguments[1], [line.strip() for line in file if line.strip()],
+                              arguments[3])
+        return 0
     log("TRACE",
         "Usage: blender -b -P Glacier2Glb.py -- <nav.json path> <output.glb path> <mesh type (ALOC | PRIM)> <LOD Mask e.g. 11111111> <Build Type (copy | instance)> <Culling enabled (true | false)> <apply textures (true | false)> <debug logs enabled (true | false)>",
         "main")

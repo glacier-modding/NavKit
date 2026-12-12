@@ -52,6 +52,7 @@ int GameConnection::connectToGame(const bool logFailure) {
         winsockInitialized = true;
     }
 #endif
+    connectedGame.reset();
     ws.reset(WebSocket::from_url(NAVKIT_SDK_MOD_URL));
     if (!ws) {
         if (logFailure) {
@@ -124,9 +125,22 @@ int GameConnection::rebuildEntityTree() const {
     return 0;
 }
 
+bool GameConnection::requestsOnlyCollidableMeshes(const std::string& game) {
+    return game == Scene::GAME_HMA;
+}
+
 int GameConnection::listNavKitSceneEntities() const {
     std::stringstream m;
-    std::string onlyCollidableStr = SceneMesh::getInstance().onlyCollidable ? "true" : "false";
+    // Which meshes to ask for depends on the game, which NavKitSDKMod's welcome message, the answer to NavKit's hello,
+    // names. A mod too old to send one is in HITMAN 3.
+    const auto welcomeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!connectedGame && std::chrono::steady_clock::now() < welcomeDeadline) {
+        if (pollMessages(std::chrono::milliseconds(100), [](const std::string&) {})) {
+            break;
+        }
+    }
+    const std::string game = connectedGame.value_or(Scene::GAME_HM3);
+    std::string onlyCollidableStr = requestsOnlyCollidableMeshes(game) ? "true" : "false";
     // The message ID tells NavKitSDKMod's reply to this request apart from replies to earlier ones.
     static std::atomic<int64_t> nextMessageId = 1;
     const int64_t messageId = nextMessageId++;
@@ -358,11 +372,12 @@ std::optional<std::string> GameConnection::welcomeGame(const std::string& messag
 }
 
 void GameConnection::dispatchMessages(const std::function<void(const std::string&)>& onMessage) const {
-    ws->dispatch([&onMessage](const std::string& message) {
+    ws->dispatch([this, &onMessage](const std::string& message) {
         if (message.starts_with(R"({"type":"welcome")")) {
             if (const std::optional<std::string> version = welcomeVersion(message)) {
                 checkNavKitSDKModVersion(*version, welcomeGame(message).value_or(Scene::GAME_HM3));
             }
+            connectedGame = welcomeGame(message).value_or(Scene::GAME_HM3);
         }
         onMessage(message);
     });

@@ -2,6 +2,7 @@
 
 #include "../../extern/simdjson/simdjson.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
+#include "../../include/NavKit/bulk/BulkGenerator.h"
 #include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/GameConnection.h"
 #include "../../include/NavKit/module/Gfxf.h"
@@ -766,6 +767,25 @@ namespace NavKit::LivePipeline {
         return paths;
     }
 
+    void deploySmfModAndStartScene(const std::filesystem::path& hitmanDirectory, const std::string& modId,
+        const std::string& modName, const std::string& sceneLoadPath, const std::filesystem::path& deployLog,
+        const Deadline deadline) {
+        const std::filesystem::path smfDirectory = hitmanDirectory / "Simple Mod Framework";
+        require(std::filesystem::is_regular_file(smfDirectory / "Deploy.exe"),
+            "Simple Mod Framework is not installed in " + smfDirectory.string() + ".");
+        if (Bulk::enableSmfMod(smfDirectory, Bulk::SmfMod{modId, modName})) {
+            Logger::log(NK_INFO, "Enabled %s in Simple Mod Framework.", modId.c_str());
+        }
+        Bulk::deployWithSmf(hitmanDirectory, smfDirectory, deployLog);
+        ScopedAutoLoadScene autoLoadScene(hitmanDirectory / "Retail" / "mods.ini", sceneLoadPath);
+        (void)GameConnection::getInstance().closeConnection();
+        Logger::log(NK_INFO, "Starting HITMAN 3 in %s...", sceneLoadPath.c_str());
+        launchHitmanAndWaitForNavKitSDKMod(hitmanDirectory, "steam", deadline);
+        waitForMissionToLoad(sceneLoadPath, deadline);
+        autoLoadScene.restore();
+        Logger::log(NK_INFO, "HITMAN 3 is running %s.", sceneLoadPath.c_str());
+    }
+
     ScopedAutoLoadScene::ScopedAutoLoadScene(const std::filesystem::path& modsIni, const std::string& scenePath) :
         modsIni(modsIni) {
         originalSettings = updateAutoLoadScene(modsIni, {"auto_load_scene = " + scenePath});
@@ -1425,9 +1445,11 @@ namespace NavKit::LivePipeline {
         SceneMesh& sceneMesh = SceneMesh::getInstance();
         sceneMesh.meshTypeForBuild = ALOC;
         sceneMesh.sceneMeshBuildType = COPY;
-        sceneMesh.onlyCollidable = true;
+        const std::filesystem::path alocScene = outputDirectory / "aloc-extraction.nav.json";
+        require(SceneMesh::writeAlocExtractionScene(Scene::getInstance().meshes, alocScene),
+            "Could not write the scene to extract ALOCs from.");
         const int extractionResult =
-            extract_scene_mesh_resources(sceneFile.string().c_str(), runtimeDirectory.string().c_str(),
+            extract_scene_mesh_resources(alocScene.string().c_str(), runtimeDirectory.string().c_str(),
                 Rpkg::partitionManager, alocDirectory.string().c_str(), "ALOC", Logger::rustLogCallback);
         require(extractionResult == 0, "navkit-rpkg-lib failed to extract scene ALOC resources.");
         require(std::filesystem::directory_iterator(alocDirectory) != std::filesystem::directory_iterator{},

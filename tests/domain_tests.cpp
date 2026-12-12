@@ -29,6 +29,7 @@
 #include "../include/NavKit/module/Rpkg.h"
 #include <navkit-rpkg-lib.h>
 #include "../include/NavKit/module/Renderer.h"
+#include "../include/NavKit/module/BrickModExport.h"
 #include "../include/NavKit/module/Scene.h"
 #include "../include/NavKit/module/SceneMesh.h"
 #include "../include/NavKit/render/Mesh.h"
@@ -414,6 +415,25 @@ namespace {
 
         const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
         check(result.meshCount == 2, "the brick should have the two meshes with templates, once each");
+        // The Lobby has no light of its own: the sun is in the outside room. It gets a fill light.
+        const auto count = [&result](const std::string& text) {
+            size_t found = 0;
+            for (size_t at = result.json.find(text); at != std::string::npos; at = result.json.find(text, at + 1)) {
+                ++found;
+            }
+            return found;
+        };
+        check(count(R"("name":"GlobalLight_Fill")") == 1 && count(R"("name":"Light_Fill")") == 1,
+            "the room should get an ambient and a directional fill light");
+        const size_t fill = result.json.find(R"("name":"Light_Fill")");
+        const std::string fillEntity = result.json.substr(fill, result.json.find("\"name\"", fill + 1) - fill);
+        check(fillEntity.find(R"("m_bCastShadows":{"type":"bool","value":false})") != std::string::npos &&
+                fillEntity.find("LT_DIRECTIONAL") != std::string::npos,
+            "the directional fill light should cast no shadows: " + fillEntity.substr(0, 900));
+        GlacierBrick::Scene unlit = scene;
+        unlit.fillLight = false;
+        check(GlacierBrick::build(unlit, resources, "Test").json.find("_Fill") == std::string::npos,
+            "a brick without fill light should have none");
         check(result.warnings.size() == 1 && result.warnings[0].find("1 of the scene's") == 0,
             "the brick should warn of the mesh without a template");
 
@@ -567,6 +587,101 @@ namespace {
             "a First Light brick should warn of what it leaves out");
         check(result.sceneJson.empty() && result.json.find(R"("externalScenes":[])") != std::string::npos,
             "a First Light brick should have no HITMAN 3 essentials or scene");
+    }
+
+    void testMeshesWithoutCollision() {
+        check(!GameConnection::requestsOnlyCollidableMeshes(Scene::GAME_HM3) &&
+                !GameConnection::requestsOnlyCollidableMeshes(Scene::GAME_KNT),
+            "HITMAN 3 and First Light should be asked for every mesh");
+        check(GameConnection::requestsOnlyCollidableMeshes(Scene::GAME_HMA),
+            "Hitman: Absolution should be asked for its meshes with collision only");
+
+        Json::Mesh wall;
+        wall.alocHash = "00A1B2C3D4E5F607";
+        wall.primHash = "00A1B2C3D4E5F608";
+        wall.entity.id = "00000000000000c1";
+        Json::Mesh noCollision = wall;
+        noCollision.alocHash = "null";
+        noCollision.entity.id = "00000000000000c2";
+        Json::Mesh noAlocProperty = wall;
+        noAlocProperty.alocHash = "";
+        noAlocProperty.entity.id = "00000000000000c3";
+        check(SceneMesh::hasAloc(wall) && !SceneMesh::hasAloc(noCollision) && !SceneMesh::hasAloc(noAlocProperty),
+            "a mesh should have an ALOC only when its ALOC hash is neither empty nor null");
+
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "navkit-aloc-extraction-test.json";
+        check(SceneMesh::writeAlocExtractionScene({wall, noCollision, noAlocProperty}, file),
+            "the ALOC extraction scene should be written");
+        std::ifstream in(file, std::ios::binary);
+        const std::string written((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::filesystem::remove(file);
+        check(written.find("00A1B2C3D4E5F607") != std::string::npos && written.find("null") == std::string::npos &&
+                written.find("00000000000000c3") == std::string::npos &&
+                written.ends_with(R"(],"pfBoxes":[],"pfSeedPoints":[]})"),
+            "the ALOC extraction scene should have only the mesh with an ALOC: " + written.substr(0, 400));
+    }
+
+    void testGlacierBrickConvertedPrims() {
+        check(GlacierBrick::convertedPrimPath(GlacierBrick::GAME_KNT, "01AB34CD56EF7890") ==
+                "[assembly:/_pro/scenes/navkit/knt/prims/01ab34cd56ef7890.prim].pc_prim",
+            "a converted PRIM's path should name its source game and PRIM, not the brick");
+        const std::string meta =
+            GlacierBrick::primMetaJson("[assembly:/x.prim].pc_prim", 100, {"00719D4976B733B9", "00719D4976B733B9"});
+        check(meta.find(R"("hash_resource_type":"PRIM")") != std::string::npos &&
+                meta.find(R"("hash_reference_table_size":22)") != std::string::npos &&
+                meta.find(R"("hash_size":2147483748)") != std::string::npos &&
+                meta.find(R"("hash_size_final":100)") != std::string::npos &&
+                meta.find(R"({"hash":"00719D4976B733B9","flag":"5F"},{"hash":"00719D4976B733B9","flag":"5F"})") !=
+                    std::string::npos,
+            "a PRIM's meta should reference a material for each slot: " + meta);
+        const std::string manifest = GlacierBrick::smfManifestJson(
+            "NavKit.KNT.test", "Test", "A test", "base", GlacierBrick::sceneLoadPath("Test"));
+        check(manifest.find(R"("id":"NavKit.KNT.test")") != std::string::npos &&
+                manifest.find(R"("contentFolders":["content"])") != std::string::npos &&
+                manifest.find(
+                    R"("partition":"base","path":"[assembly:/_pro/scenes/navkit/test/scene_test.entity].entitytemplate")") !=
+                    std::string::npos,
+            "the manifest should add the scene to the partition: " + manifest);
+        check(BrickModExport::canConvert(Scene::GAME_KNT, Scene::GAME_HM3) &&
+                !BrickModExport::canConvert(Scene::GAME_HM3, Scene::GAME_KNT) &&
+                !BrickModExport::canConvert(Scene::GAME_HMA, Scene::GAME_HM3),
+            "NavKit should convert 007 First Light scenes to HITMAN 3 only");
+        check(BrickModExport::contentChunk(Scene::GAME_HM3) == "chunk1" &&
+                BrickModExport::partition(Scene::GAME_HM3) == "base",
+            "a HITMAN 3 mod should be in base, chunk1");
+
+        // A First Light scene built as a HITMAN 3 brick: meshes show their converted PRIMs in geometry entities, and
+        // a mesh whose PRIM wasn't converted is left out.
+        GlacierBrick::Scene scene;
+        scene.game = GlacierBrick::GAME_HM3;
+        Json::Mesh converted;
+        converted.primHash = "01AB34CD56EF7890";
+        converted.factory = "0112345678901234";
+        converted.blueprint = "0112345678901235";
+        converted.entity.id = "00000000000000d1";
+        converted.entity.name = "Converted";
+        Json::Mesh missing = converted;
+        missing.primHash = "01FFFFFFFFFFFFFF";
+        missing.entity.id = "00000000000000d2";
+        missing.entity.name = "Missing";
+        scene.meshes = {converted, missing};
+        GlacierBrick::Resources resources;
+        const std::string primPath = GlacierBrick::convertedPrimPath(GlacierBrick::GAME_KNT, converted.primHash);
+        resources.prims[converted.primHash] = primPath;
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        check(result.meshCount == 1 && result.json.find("Missing") == std::string::npos,
+            "a mesh whose PRIM wasn't converted should be left out");
+        check(result.json.find("geometrytemplatenocoll.template?/geomentity01.entitytemplate].pc_entitytype") !=
+                    std::string::npos &&
+                result.json.find("0112345678901234") == std::string::npos,
+            "a converted mesh should be a geometry entity, not the source game's template");
+        check(result.json.find(R"("m_ResourceID")") != std::string::npos &&
+                result.json.find(primPath) != std::string::npos,
+            "a converted mesh should show its converted PRIM");
+        check(std::ranges::any_of(result.warnings,
+                  [](const std::string& warning) { return warning.find("didn't convert") != std::string::npos; }),
+            "the brick should warn of the meshes it left out");
     }
 
     void testJsonSceneRecordRoundTrips() {
@@ -3816,7 +3931,6 @@ namespace {
         const SceneMeshBuildType originalBuildType = sceneMesh.sceneMeshBuildType;
         const bool originalSkipExtraction = sceneMesh.skipExtractingAlocsOrPrims;
         const bool originalFilter = sceneMesh.filterToIncludeBox;
-        const bool originalCollidable = sceneMesh.onlyCollidable;
         sceneMesh.resetDefaults();
         check(sceneMesh.buildPrimLodsString() == "11111111", "scene mesh defaults should enable all Prim LODs");
         std::copy(lods.begin(), lods.end(), sceneMesh.primLods);
@@ -3824,7 +3938,6 @@ namespace {
         sceneMesh.sceneMeshBuildType = originalBuildType;
         sceneMesh.skipExtractingAlocsOrPrims = originalSkipExtraction;
         sceneMesh.filterToIncludeBox = originalFilter;
-        sceneMesh.onlyCollidable = originalCollidable;
     }
 
     void testModuleStateAndCapabilities() {
@@ -4852,6 +4965,8 @@ void runDomainTests() {
     run("Glacier brick rotations and names", testGlacierBrickRotations);
     run("Glacier brick of a scene", testGlacierBrickBuild);
     run("Glacier brick of a First Light scene", testGlacierBrickFirstLight);
+    run("Glacier brick of converted PRIMs", testGlacierBrickConvertedPrims);
+    run("Meshes without collision", testMeshesWithoutCollision);
     run("JSON material-record round trips", testJsonMaterialRecords);
     run("Pathfinding box aggregation and fallback", testPathfindingBoxAggregation);
     run("Rooms and volumes load without map space configs", testRoomsAndVolumesLoadWithoutMapSpaceConfigs);

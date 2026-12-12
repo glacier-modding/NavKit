@@ -173,6 +173,11 @@ public:
     /// The game of a Navp from its nav graph header: KNT for First Light's, otherwise HM3.
     static std::string gameOfNavp(const NavPower::NavMesh& navMesh);
 
+    /// Writes @p navMesh to @p file as a NAVP of @p game, Scene::GAME_HM3 or Scene::GAME_KNT. A navmesh of the other
+    /// game gets @p game's nav graph headers: its JSON, which records the game, is read again as @p game's. Throws when
+    /// it can't be written, or for a game without NAVPs.
+    static void writeNavp(NavPower::NavMesh& navMesh, const std::filesystem::path& file, const std::string& game);
+
     static std::string selectedRpkgNavp;
 
     bool loadNavpFromFile(const std::string& fileName);

@@ -21,6 +21,7 @@
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/BrickExport.h"
+#include "../../include/NavKit/module/BrickModExport.h"
 #include "../../include/NavKit/module/SceneExtract.h"
 #include "../../include/NavKit/module/WxApplication.h"
 #include "../../include/NavKit/util/FileUtil.h"
@@ -87,6 +88,8 @@ wxMenuBar* Menu::createMenuBar() {
     auto* exportMenu = new wxMenu();
     exportMenu->Append(IDM_FILE_EXPORT_PROJECT, "&Project...");
     exportMenu->Append(IDM_FILE_EXPORT_BRICK, "Scene as Glacier &Brick...");
+    exportMenu->Append(IDM_FILE_EXPORT_HITMAN_MOD, "Scene as &HITMAN 3 Mod...");
+    exportMenu->Append(IDM_FILE_EXPORT_HITMAN_MOD_RESOURCES, "HITMAN 3 Mod &Resources for Scene...");
     file->AppendSubMenu(exportMenu, "&Export");
     file->AppendSeparator();
     file->Append(IDM_FILE_EXIT, "E&xit");
@@ -296,6 +299,10 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_SAVE_PROJECT_AS, !projectBusy);
     setMenuItemEnabled(IDM_FILE_EXPORT_PROJECT, !crmdBusy && !projectBusy);
     setMenuItemEnabled(IDM_FILE_EXPORT_BRICK, BrickExport::getInstance().canExport() && !crmdBusy && !projectBusy);
+    setMenuItemEnabled(IDM_FILE_EXPORT_HITMAN_MOD,
+        BrickModExport::getInstance().canExport(Scene::GAME_HM3) && !crmdBusy && !projectBusy);
+    setMenuItemEnabled(IDM_FILE_EXPORT_HITMAN_MOD_RESOURCES,
+        BrickModExport::getInstance().canExportResources(Scene::GAME_HM3) && !crmdBusy && !projectBusy);
     setMenuItemEnabled(IDM_FILE_NEW_CRMD, !crmdBusy);
     setMenuItemEnabled(IDM_FILE_OPEN_CRMD, !crmdBusy);
     setMenuItemEnabled(IDM_FILE_OPEN_CRMD_FROM_RPKG, Rpkg::canExtract() && !crmdBusy);
@@ -433,6 +440,14 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_FILE_EXPORT_BRICK:
         BrickExport::getInstance().handleExportBrickClicked();
         Logger::log(NK_DEBUG, "File -> Export Scene as Glacier Brick clicked");
+        break;
+    case IDM_FILE_EXPORT_HITMAN_MOD:
+        BrickModExport::getInstance().handleExportClicked(Scene::GAME_HM3);
+        Logger::log(NK_DEBUG, "File -> Export Scene as HITMAN 3 Mod clicked");
+        break;
+    case IDM_FILE_EXPORT_HITMAN_MOD_RESOURCES:
+        BrickModExport::getInstance().handleExportResourcesClicked(Scene::GAME_HM3);
+        Logger::log(NK_DEBUG, "File -> Export HITMAN 3 Mod Resources for Scene clicked");
         break;
     case IDM_FILE_NEW_SCENE:
         Scene::getInstance().clear();

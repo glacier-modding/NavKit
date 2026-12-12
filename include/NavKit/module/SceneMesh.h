@@ -62,7 +62,6 @@ public:
     bool doGlbHitTest;
     MeshType meshTypeForBuild;
     SceneMeshBuildType sceneMeshBuildType;
-    bool onlyCollidable = true;
     bool primLods[8];
     bool blendFileBuilt;
     bool extractTextures;
@@ -151,4 +150,12 @@ public:
 
     // Why NavKit cannot build a GLB for a scene from the game.
     static std::string meshesNotExtractableMessage(const std::string& gameId);
+
+    /// Whether @p mesh has collision. The scene has every mesh, for the brick export and PRIM scene meshes;
+    /// NavKitSDKMod sends an empty or "null" ALOC hash for one without, which an ALOC scene mesh leaves out.
+    static bool hasAloc(const Json::Mesh& mesh);
+
+    /// Writes to @p file a scene with the meshes of @p meshes that have an ALOC, for navkit-rpkg-lib to extract their
+    /// ALOCs from: it can't read a "null" ALOC hash. Returns false, having logged why, when it can't be written.
+    static bool writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file);
 };

@@ -149,6 +149,13 @@ namespace NavKit::LivePipeline {
     /// Requests a normal shutdown of every HITMAN3.exe from @p hitmanDirectory and waits for each to exit.
     void closeHitmanGame(const std::filesystem::path& hitmanDirectory);
 
+    /// Enables the Simple Mod Framework mod @p modId, @p modName, deploys every enabled mod, logging to @p deployLog,
+    /// and starts HITMAN 3 (Steam) in the mod's scene @p sceneLoadPath with NavKitSDKMod's auto_load_scene, waiting
+    /// until the mission is running. auto_load_scene is restored then, and HITMAN is left running.
+    void deploySmfModAndStartScene(const std::filesystem::path& hitmanDirectory, const std::string& modId,
+        const std::string& modName, const std::string& sceneLoadPath, const std::filesystem::path& deployLog,
+        Deadline deadline);
+
     bool isHitmanRunning(const std::filesystem::path& hitmanDirectory);
 
 #ifdef _WIN32

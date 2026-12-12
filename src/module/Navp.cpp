@@ -1013,6 +1013,47 @@ void Navp::handleOpenNavpClicked() {
     }
 }
 
+void Navp::writeNavp(NavPower::NavMesh& navMesh, const std::filesystem::path& file, const std::string& game) {
+    if (game != Scene::GAME_HM3 && game != Scene::GAME_KNT) {
+        throw std::runtime_error(Scene::gameName(game) + " has no NAVPs");
+    }
+    navMesh.finalize();
+    if (gameOfNavp(navMesh) == game) {
+        NavWeakness::OutputNavMesh_NAVP_Write(&navMesh, file.string().c_str());
+        return;
+    }
+    const std::filesystem::path json = std::filesystem::path(file).replace_extension(".converted.navp.json");
+    NavWeakness::OutputNavMesh_JSON_Write(&navMesh, json.string().c_str());
+    std::string text;
+    {
+        std::ifstream in(json, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    // NavWeakness names the games "Knt" and "HM".
+    const std::string from = game == Scene::GAME_KNT ? R"("Game":"HM")" : R"("Game":"Knt")";
+    const std::string to = game == Scene::GAME_KNT ? R"("Game":"Knt")" : R"("Game":"HM")";
+    const size_t found = text.find(from);
+    if (found == std::string::npos) {
+        throw std::runtime_error("the navmesh's JSON doesn't name its game");
+    }
+    text.replace(found, from.size(), to);
+    {
+        std::ofstream out(json, std::ios::binary | std::ios::trunc);
+        out << text;
+        if (!out) {
+            throw std::runtime_error("could not write " + json.string());
+        }
+    }
+    NavPower::NavMesh converted = NavWeakness::LoadNavMeshFromJson(json.string().c_str());
+    std::error_code ignored;
+    std::filesystem::remove(json, ignored);
+    converted.finalize();
+    NavWeakness::OutputNavMesh_NAVP_Write(&converted, file.string().c_str());
+    if (!std::filesystem::exists(file)) {
+        throw std::runtime_error("could not write " + file.string());
+    }
+}
+
 bool Navp::saveNavMesh(const std::string& fileName, const std::string& extension) {
     state.saving = true;
     bool saved = false;

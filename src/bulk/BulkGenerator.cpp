@@ -1615,7 +1615,8 @@ namespace NavKit::Bulk {
                 "Could not find Simple Mod Framework's " + name + " at " + executable.string() + ".");
             ensureHitmanClosed(hitmanDirectory);
             // The scanned packages keep the RPKGs open, which stops SMF from writing its patch RPKGs.
-            if (Rpkg::partitionManager != nullptr) {
+            // 007 First Light's packages are not HITMAN's, so they can stay open.
+            if (Rpkg::partitionManager != nullptr && Rpkg::gameVersion != Rpkg::GAME_KNT) {
                 free_partition_manager(Rpkg::partitionManager);
                 Rpkg::partitionManager = nullptr;
                 Rpkg::extractionDataInitComplete = false;

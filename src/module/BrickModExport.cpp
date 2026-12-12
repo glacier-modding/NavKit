@@ -1,0 +1,444 @@
+#include "../../include/NavKit/module/BrickModExport.h"
+
+#include "../../include/NavKit/module/BrickExport.h"
+#include "../../include/NavKit/module/Gui.h"
+#include "../../include/NavKit/module/Logger.h"
+#include "../../include/NavKit/module/Menu.h"
+#include "../../include/NavKit/module/NavKitSettings.h"
+#include "../../include/NavKit/module/Navp.h"
+#include "../../include/NavKit/module/Rpkg.h"
+#include "../../include/NavKit/module/Scene.h"
+#include "../../include/NavKit/module/WxApplication.h"
+#include "../../include/NavKit/util/CommandRunner.h"
+#include "../../include/NavKit/util/ErrorHandler.h"
+#include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/Threading.h"
+
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+#include <wx/msgdlg.h>
+#include <wx/textdlg.h>
+
+namespace {
+    void writeText(const std::filesystem::path& file, const std::string& text) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!out) {
+            throw std::runtime_error("could not write '" + file.string() + "'");
+        }
+    }
+
+    std::string upper(std::string value) {
+        std::ranges::transform(
+            value, value.begin(), [](const unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return value;
+    }
+
+    struct Converted {
+        std::map<std::string, size_t> materialSlots; // by the First Light PRIM's hash
+        std::vector<std::string> failures;
+    };
+
+    // The results Glacier2Glb.py's --convert-prims writes to navkit_converted_prims.txt.
+    Converted readConversionResults(const std::filesystem::path& resultsFile) {
+        std::ifstream in(resultsFile);
+        if (!in) {
+            throw std::runtime_error("Blender did not finish converting the PRIMs; see the log.");
+        }
+        Converted converted;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream fields(line);
+            std::string tag;
+            std::string file;
+            fields >> tag >> file;
+            const std::string hash = upper(std::filesystem::path(file).stem().string());
+            if (tag == "NAVKIT_PRIM_CONVERTED") {
+                size_t slots = 1;
+                fields >> slots;
+                converted.materialSlots[hash] = std::max<size_t>(slots, 1);
+            } else if (tag == "NAVKIT_PRIM_FAILED") {
+                std::string reason;
+                std::getline(fields, reason);
+                converted.failures.push_back(hash + ":" + reason);
+            }
+        }
+        return converted;
+    }
+
+    bool runBlenderWithCommandRunner(const std::vector<std::string>& arguments, const std::filesystem::path&) {
+        std::string command = "\"" + NavKitSettings::getInstance().blenderPath + "\"";
+        for (const std::string& argument : arguments) {
+            command += argument.starts_with("-") ? " " + argument : " \"" + argument + "\"";
+        }
+        bool failed = false;
+        size_t done = 0;
+        CommandRunner::getInstance().runCommandReadingLines(
+            command, [] {}, [&failed] { failed = true; },
+            [&done](const std::string& line) {
+                if (!line.starts_with("NAVKIT_PRIM_")) {
+                    return false;
+                }
+                if (++done % 250 == 0) {
+                    Logger::log(NK_INFO, "Converted %zu PRIMs...", done);
+                }
+                return true;
+            });
+        return !failed;
+    }
+
+    // Converts the @p sourceGame PRIMs @p prims to @p targetGame PRIMs of the same names in @p outputDirectory, with
+    // Glacier2Glb.py in Blender.
+    Converted convertPrims(const std::string& sourceGame, const std::string& targetGame,
+        const std::vector<std::filesystem::path>& prims, const std::filesystem::path& workDirectory,
+        const std::filesystem::path& outputDirectory,
+        const std::function<bool(const std::vector<std::string>&, const std::filesystem::path&)>& runBlender) {
+        const std::filesystem::path listFile = workDirectory / "prims.txt";
+        std::ostringstream list;
+        for (const std::filesystem::path& prim : prims) {
+            list << prim.string() << '\n';
+        }
+        writeText(listFile, list.str());
+        const std::vector<std::string> arguments{"-b", "--factory-startup", "-P",
+            FileUtil::getApplicationResourcePath("Glacier2Glb.py").string(), "--", "--convert-prims", sourceGame,
+            targetGame, listFile.string(), outputDirectory.string(),
+            std::to_string(std::max(1u, Threading::getMaxThreads()))};
+        const std::filesystem::path log = workDirectory / "convert-prims.log";
+        if (!(runBlender ? runBlender(arguments, log) : runBlenderWithCommandRunner(arguments, log))) {
+            throw std::runtime_error("Blender could not convert the PRIMs; see the log.");
+        }
+        return readConversionResults(outputDirectory / "navkit_converted_prims.txt");
+    }
+} // namespace
+
+bool BrickModExport::canConvert(const std::string& sourceGame, const std::string& targetGame) {
+    return sourceGame == Scene::GAME_KNT && targetGame == Scene::GAME_HM3;
+}
+
+std::string BrickModExport::partition(const std::string& targetGame) {
+    if (targetGame == Scene::GAME_HM3) {
+        return "base";
+    }
+    throw std::runtime_error("NavKit can't make mods for " + Scene::gameName(targetGame));
+}
+
+std::string BrickModExport::contentChunk(const std::string& targetGame) {
+    if (targetGame == Scene::GAME_HM3) {
+        return "chunk1";
+    }
+    throw std::runtime_error("NavKit can't make mods for " + Scene::gameName(targetGame));
+}
+
+std::string BrickModExport::defaultMaterial(const std::string& targetGame) {
+    if (targetGame == Scene::GAME_HM3) {
+        return "00719D4976B733B9";
+    }
+    throw std::runtime_error("NavKit can't make mods for " + Scene::gameName(targetGame));
+}
+
+std::optional<std::string> BrickModExport::convertibleScene(const std::string& targetGame) {
+    const Scene& scene = Scene::getInstance();
+    if (!scene.state.loaded || scene.state.loading || !canConvert(scene.game, targetGame)) {
+        return std::nullopt;
+    }
+    return scene.game;
+}
+
+bool BrickModExport::canExportResources(const std::string& targetGame) const {
+    const std::optional<std::string> sourceGame = convertibleScene(targetGame);
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    return sourceGame && Rpkg::gameVersion == *sourceGame && Rpkg::extractionDataInitComplete &&
+        settings.hasBlenderPath() && settings.hasOutputFolder() && !exporting;
+}
+
+bool BrickModExport::canExport(const std::string& targetGame) const {
+    const Navp& navp = Navp::getInstance();
+    return canExportResources(targetGame) && navp.state.loaded && navp.navMesh != nullptr;
+}
+
+std::string BrickModExport::modId(const std::string& name, const std::string& sourceGame) {
+    return "NavKit." + sourceGame + "." + GlacierBrick::fileName(name);
+}
+
+std::string BrickModExport::modName(const std::string& name, const std::string& sourceGame) {
+    return name + " (" + Scene::gameName(sourceGame) + ")";
+}
+
+std::optional<std::filesystem::path> BrickModExport::smfModDirectory(
+    const std::string& name, const std::string& sourceGame, const std::string& targetGame) {
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    // NavKit's HITMAN Directory setting is the only target game install it knows.
+    if (targetGame != Scene::GAME_HM3 || !settings.hasHitmanFolder()) {
+        return std::nullopt;
+    }
+    const std::filesystem::path mods = std::filesystem::u8path(settings.hitmanFolder) / "Simple Mod Framework" / "Mods";
+    std::error_code error;
+    if (!std::filesystem::is_directory(mods, error)) {
+        return std::nullopt;
+    }
+    return mods / ("NavKit " + sourceGame + " " + GlacierBrick::fileName(name));
+}
+
+BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vector<Json::Mesh>& meshes,
+    const std::string& sourceGame, const std::string& targetGame, const std::filesystem::path& content,
+    const std::string& workName) {
+    PrimResources result;
+    std::set<std::string> primHashes;
+    for (const Json::Mesh& mesh : meshes) {
+        if (!mesh.primHash.empty()) {
+            primHashes.insert(upper(mesh.primHash));
+        }
+    }
+
+    const std::filesystem::path work = std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) /
+        "brick-mods" / (GlacierBrick::fileName(sourceGame) + "-to-" + GlacierBrick::fileName(targetGame)) / workName;
+    const std::filesystem::path sourcePrims = work / "source-prims";
+    const std::filesystem::path targetPrims = work / "target-prims";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(sourcePrims);
+    std::filesystem::create_directories(targetPrims);
+
+    const std::string sourceName = Scene::gameName(sourceGame);
+    Logger::log(
+        NK_INFO, "Extracting the scene's %zu PRIMs from %s's packages...", primHashes.size(), sourceName.c_str());
+    const std::vector<std::string> hashes(primHashes.begin(), primHashes.end());
+    Rpkg::extractResourcesFromRpkgs(hashes, "PRIM", sourcePrims);
+    std::vector<std::filesystem::path> extracted;
+    for (const std::string& hash : hashes) {
+        if (const std::filesystem::path file = sourcePrims / (hash + ".PRIM"); std::filesystem::exists(file)) {
+            extracted.push_back(file);
+        }
+    }
+    if (extracted.size() < hashes.size()) {
+        result.warnings.push_back(std::to_string(hashes.size() - extracted.size()) + " of the scene's " +
+            std::to_string(hashes.size()) + " PRIMs could not be extracted from " + sourceName + "'s packages.");
+    }
+
+    Logger::log(NK_INFO, "Converting %zu PRIMs to %s's...", extracted.size(), Scene::gameName(targetGame).c_str());
+    const Converted converted = convertPrims(sourceGame, targetGame, extracted, work, targetPrims, runBlender);
+    if (!converted.failures.empty()) {
+        std::string examples;
+        for (size_t index = 0; index < std::min<size_t>(converted.failures.size(), 3); ++index) {
+            examples += (index == 0 ? " " : "; ") + converted.failures[index];
+        }
+        result.warnings.push_back(std::to_string(converted.failures.size()) +
+            " PRIMs could not be converted:" + examples + (converted.failures.size() > 3 ? "; ..." : "") + ".");
+    }
+
+    std::filesystem::create_directories(content);
+    const std::string material = defaultMaterial(targetGame);
+    for (const auto& [hash, slots] : converted.materialSlots) {
+        const std::filesystem::path source = targetPrims / (hash + ".PRIM");
+        const std::string path = GlacierBrick::convertedPrimPath(sourceGame, hash);
+        const std::string resourceHash = GlacierBrick::pathHash(path, targetGame);
+        const std::filesystem::path file = content / (resourceHash + ".PRIM");
+        std::filesystem::copy_file(source, file, std::filesystem::copy_options::overwrite_existing);
+        const auto size = static_cast<size_t>(std::filesystem::file_size(file));
+        writeText(file.string() + ".meta.json",
+            GlacierBrick::primMetaJson(path, size, std::vector<std::string>(slots, material)));
+        result.paths[hash] = path;
+        ++result.converted;
+    }
+    result.notConverted = hashes.size() - result.converted;
+    // The brick looks meshes up by the scene's PRIM hashes as they are written.
+    for (const Json::Mesh& mesh : meshes) {
+        if (const auto found = result.paths.find(upper(mesh.primHash));
+            found != result.paths.end() && mesh.primHash != found->first) {
+            result.paths.emplace(mesh.primHash, found->second);
+        }
+    }
+    return result;
+}
+
+BrickModExport::ExportedResources BrickModExport::exportResources(
+    const std::filesystem::path& directory, const std::string& targetGame) {
+    const std::optional<std::string> sourceGame = convertibleScene(targetGame);
+    if (!sourceGame) {
+        throw std::runtime_error("NavKit can't convert the loaded scene to " + Scene::gameName(targetGame));
+    }
+    ExportedResources exported;
+    exported.directory = std::filesystem::is_regular_file(directory / "manifest.json")
+        ? directory / "content" / contentChunk(targetGame)
+        : directory;
+    const PrimResources prims =
+        writePrimResources(Scene::getInstance().meshes, *sourceGame, targetGame, exported.directory, "resources");
+    exported.primsConverted = prims.converted;
+    exported.primsNotConverted = prims.notConverted;
+    exported.warnings = prims.warnings;
+    return exported;
+}
+
+BrickModExport::Exported BrickModExport::exportMod(
+    const std::filesystem::path& modDirectory, const std::string& name, const std::string& targetGame) {
+    const std::optional<std::string> sourceGame = convertibleScene(targetGame);
+    if (!sourceGame) {
+        throw std::runtime_error("NavKit can't convert the loaded scene to " + Scene::gameName(targetGame));
+    }
+    Navp& navp = Navp::getInstance();
+    if (navp.navMesh == nullptr) {
+        throw std::runtime_error("no navmesh is loaded");
+    }
+    Exported exported;
+    exported.modDirectory = modDirectory;
+    exported.sourceGame = *sourceGame;
+    exported.targetGame = targetGame;
+    exported.modId = modId(name, *sourceGame);
+    exported.modName = modName(name, *sourceGame);
+    exported.sceneLoadPath = GlacierBrick::sceneLoadPath(name);
+    const std::string sourceName = Scene::gameName(*sourceGame);
+    const std::string targetName = Scene::gameName(targetGame);
+
+    // The brick is the target game's. The source game's scatters, crowds and voxel spaces use its own resources, which
+    // the target game can't, so they are left out.
+    GlacierBrick::Scene brick = BrickExport::brickScene(Scene::getInstance());
+    brick.game = targetGame;
+    if (!brick.scatters.empty() || !brick.crowds.empty() || !brick.voxelSpaces.empty()) {
+        exported.warnings.push_back("The scene's scatters, crowds and voxel spaces use " + sourceName +
+            "'s resources, so they are not in the " + targetName + " brick.");
+    }
+    brick.scatters.clear();
+    brick.crowds.clear();
+    brick.voxelSpaces.clear();
+
+    // The mod's content, replaced.
+    const std::string chunk = contentChunk(targetGame);
+    const std::filesystem::path content = modDirectory / "content" / chunk;
+    std::filesystem::remove_all(modDirectory / "content");
+    std::filesystem::create_directories(content);
+
+    GlacierBrick::Resources resources;
+    const PrimResources prims =
+        writePrimResources(brick.meshes, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
+    resources.prims = prims.paths;
+    exported.primsConverted = prims.converted;
+    exported.primsNotConverted = prims.notConverted;
+    exported.warnings.insert(exported.warnings.end(), prims.warnings.begin(), prims.warnings.end());
+
+    Logger::log(NK_INFO, "Writing the navmesh as %s's...", targetName.c_str());
+    const std::string navpPath = GlacierBrick::resourcePath(name, name, "navp");
+    const std::filesystem::path navpFile = content / (GlacierBrick::pathHash(navpPath, targetGame) + ".NAVP");
+    Navp::writeNavp(*navp.navMesh, navpFile, targetGame);
+    writeText(navpFile.string() + ".meta.json",
+        GlacierBrick::metaJson(
+            navpPath, "NAVP", static_cast<size_t>(std::filesystem::file_size(navpFile)), targetGame));
+    resources.navp = navpPath;
+
+    const GlacierBrick::Result result = GlacierBrick::build(brick, resources, name);
+    writeText(content / (GlacierBrick::fileName(name) + ".entity.json"), result.json);
+    writeText(content / ("scene_" + GlacierBrick::fileName(name) + ".entity.json"), result.sceneJson);
+    exported.meshCount = result.meshCount;
+    exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
+
+    writeText(modDirectory / "manifest.json",
+        GlacierBrick::smfManifestJson(exported.modId, exported.modName,
+            sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick. Its meshes are " +
+                sourceName + "'s, in one grey material and without collision; 47 walks on the navmesh NavKit built.",
+            partition(targetGame), exported.sceneLoadPath));
+    return exported;
+}
+
+void BrickModExport::handleExportClicked(const std::string& targetGame) {
+    if (!canExport(targetGame)) {
+        return;
+    }
+    const Scene& scene = Scene::getInstance();
+    const std::string sourceGame = scene.game;
+    const std::string targetName = Scene::gameName(targetGame);
+    std::string suggested = std::filesystem::u8path(scene.loadedSceneFile).stem().stem().string();
+    if (suggested.empty() || suggested == "output") {
+        suggested = "NavKitScene";
+    }
+    const wxString entered = wxGetTextFromUser("The name of the " + targetName + " mod and its scene:",
+        "Export Scene as " + targetName + " Mod", wxString::FromUTF8(suggested), getMainFrame());
+    if (entered.IsEmpty()) {
+        return;
+    }
+    const std::string name = entered.utf8_string();
+    std::filesystem::path modDirectory;
+    if (const std::optional<std::filesystem::path> smf = smfModDirectory(name, sourceGame, targetGame)) {
+        modDirectory = *smf;
+    } else {
+        const std::optional<std::string> folder = FileUtil::openNfdFolderDialog();
+        if (!folder) {
+            return;
+        }
+        modDirectory = std::filesystem::u8path(*folder);
+    }
+
+    exporting = true;
+    Gui::getInstance().showLog = true;
+    Menu::updateMenuState();
+    if (worker && worker->joinable()) {
+        worker->join();
+    }
+    worker.emplace([this, modDirectory, name, targetGame, targetName] {
+        Logger::log(NK_INFO, "Exporting the scene as %s mod '%s' to '%s'...", targetName.c_str(), name.c_str(),
+            modDirectory.string().c_str());
+        try {
+            const Exported exported = exportMod(modDirectory, name, targetGame);
+            for (const std::string& warning : exported.warnings) {
+                Logger::log(NK_WARN, "%s", warning.c_str());
+            }
+            Logger::log(NK_INFO,
+                "Exported %s mod %s with %zu meshes and %zu converted PRIMs. Its scene is %s, in partition %s.",
+                targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
+                exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+            if (deployAndPlay && wxTheApp != nullptr) {
+                wxTheApp->CallAfter([this, exported, targetName] {
+                    if (wxMessageBox("Deploy the mod with Simple Mod Framework and start its scene in " + targetName +
+                                "?\n\nThis enables the mod in Simple Mod Framework, deploys every enabled mod, and "
+                                "starts " +
+                                targetName + " with the NavKitSDKMod's auto_load_scene set to the mod's scene.",
+                            targetName + " mod exported", wxYES_NO | wxICON_QUESTION, getMainFrame()) == wxYES) {
+                        deployAndPlay(exported);
+                    }
+                });
+            }
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "Failed to export the %s mod: %s", targetName.c_str(), error.what());
+            ErrorHandler::openErrorDialog("Error exporting the " + targetName + " mod: " + error.what());
+        }
+        exporting = false;
+        Menu::updateMenuState();
+    });
+}
+
+void BrickModExport::handleExportResourcesClicked(const std::string& targetGame) {
+    if (!canExportResources(targetGame)) {
+        return;
+    }
+    const std::optional<std::string> folder = FileUtil::openNfdFolderDialog();
+    if (!folder) {
+        return;
+    }
+    const std::filesystem::path directory = std::filesystem::u8path(*folder);
+    const std::string targetName = Scene::gameName(targetGame);
+    exporting = true;
+    Gui::getInstance().showLog = true;
+    Menu::updateMenuState();
+    if (worker && worker->joinable()) {
+        worker->join();
+    }
+    worker.emplace([this, directory, targetGame, targetName] {
+        Logger::log(NK_INFO, "Exporting the %s mod resources of the scene to '%s'...", targetName.c_str(),
+            directory.string().c_str());
+        try {
+            const ExportedResources exported = exportResources(directory, targetGame);
+            for (const std::string& warning : exported.warnings) {
+                Logger::log(NK_WARN, "%s", warning.c_str());
+            }
+            Logger::log(NK_INFO, "Wrote %zu converted PRIMs to '%s'.", exported.primsConverted,
+                exported.directory.string().c_str());
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "Failed to export the %s mod resources: %s", targetName.c_str(), error.what());
+            ErrorHandler::openErrorDialog("Error exporting the " + targetName + " mod resources: " + error.what());
+        }
+        exporting = false;
+        Menu::updateMenuState();
+    });
+}

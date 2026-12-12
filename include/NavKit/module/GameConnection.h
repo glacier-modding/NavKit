@@ -57,6 +57,11 @@ public:
     // The game NavKitSDKMod's welcome message names, such as "HM3", or "HM3" for a mod from before it named one.
     [[nodiscard]] static std::optional<std::string> welcomeGame(const std::string& message);
 
+    /// Whether NavKit asks NavKitSDKMod in @p game for the meshes with collision only. HITMAN 3 and 007 First Light
+    /// send every mesh, as the brick export and PRIM scene meshes show them all; an ALOC scene mesh leaves out the ones
+    /// without an ALOC. Hitman: Absolution has no ALOCs, so only its mod knows which meshes have collision.
+    [[nodiscard]] static bool requestsOnlyCollidableMeshes(const std::string& game);
+
 private:
     void sendHelloMessage() const;
 
@@ -72,4 +77,6 @@ private:
     bool winsockInitialized = false;
 #endif
     std::unique_ptr<WebSocket> ws;
+    /// The game NavKitSDKMod's welcome message named on this connection, once it has come.
+    mutable std::optional<std::string> connectedGame;
 };

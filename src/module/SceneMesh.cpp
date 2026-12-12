@@ -4,6 +4,8 @@
 
 #include <SDL.h>
 #include <GL/glew.h>
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -47,10 +49,10 @@
 SceneMesh::SceneMesh() :
     showGlb(true), loadGlb(false), startedSceneMeshGeneration(false), blenderSceneMeshBuildStarted(false),
     blenderSceneMeshGenerationDone(false), blendFileOnlyBuild(false), blendFileAndGlbBuild(false),
-    filterToIncludeBox(true), onlyCollidable(true), errorBuilding(false), skipExtractingAlocsOrPrims(false),
-    errorExtracting(false), extractingResources(false), doneExtractingAlocsOrPrims(false), doGlbHitTest(false),
-    meshTypeForBuild(ALOC), sceneMeshBuildType(COPY), primLods{true, true, true, true, true, true, true, true},
-    blendFileBuilt(false), extractTextures(false), applyTextures(false) {}
+    filterToIncludeBox(true), errorBuilding(false), skipExtractingAlocsOrPrims(false), errorExtracting(false),
+    extractingResources(false), doneExtractingAlocsOrPrims(false), doGlbHitTest(false), meshTypeForBuild(ALOC),
+    sceneMeshBuildType(COPY), primLods{true, true, true, true, true, true, true, true}, blendFileBuilt(false),
+    extractTextures(false), applyTextures(false) {}
 
 wxDialog* SceneMesh::hSceneMeshDialog = nullptr;
 
@@ -102,7 +104,6 @@ void SceneMesh::updateSceneMeshDialogControls(wxDialog* dialog) {
         ->SetValue(obj.sceneMeshBuildType == INSTANCE);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_SKIP_RPKG_EXTRACT))->SetValue(obj.skipExtractingAlocsOrPrims);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_FILTER_TO_INCLUDE_BOX))->SetValue(obj.filterToIncludeBox);
-    static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_ONLY_COLLIDABLE))->SetValue(obj.onlyCollidable);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_EXTRACT_TEXTURE_FILES))->SetValue(obj.extractTextures);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_APPLY_TEXTURES))->SetValue(obj.applyTextures);
 }
@@ -145,10 +146,9 @@ void SceneMesh::showSceneMeshDialog() {
     buildType->Add(new wxRadioButton(dialog, IDC_RADIO_BUILD_TYPE_INSTANCE, "Instance"), 0, wxALL, 6);
     content->Add(buildType, 0, wxEXPAND | wxALL, 6);
 
-    const std::array<std::pair<int, const char*>, 5> options = {{
+    const std::array<std::pair<int, const char*>, 4> options = {{
         {IDC_CHECK_SKIP_RPKG_EXTRACT, "Skip Aloc / Prim Extraction from RPKG files"},
         {IDC_CHECK_FILTER_TO_INCLUDE_BOX, "Filter meshes to include box"},
-        {IDC_CHECK_ONLY_COLLIDABLE, "Only include collidable meshes"},
         {IDC_CHECK_EXTRACT_TEXTURE_FILES, "Extract texture TEXT files from RPKG files"},
         {IDC_CHECK_APPLY_TEXTURES, "Apply textures to scene mesh"},
     }};
@@ -190,7 +190,6 @@ void SceneMesh::showSceneMeshDialog() {
     });
     saveCheckbox(IDC_CHECK_SKIP_RPKG_EXTRACT, sceneMesh.skipExtractingAlocsOrPrims, "Skip Extracting ALOCs or PRIMs");
     saveCheckbox(IDC_CHECK_FILTER_TO_INCLUDE_BOX, sceneMesh.filterToIncludeBox, "Filter to include box");
-    saveCheckbox(IDC_CHECK_ONLY_COLLIDABLE, sceneMesh.onlyCollidable, "Only collidable meshes");
     saveCheckbox(IDC_CHECK_EXTRACT_TEXTURE_FILES, sceneMesh.extractTextures, "Extract textures");
     saveCheckbox(IDC_CHECK_APPLY_TEXTURES, sceneMesh.applyTextures, "Apply textures");
     for (int i = 0; i < 8; ++i) {
@@ -434,7 +433,16 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
     const std::string& fileNameString = scene.loadedSceneFile;
     const std::filesystem::path gamePath = Rpkg::gameFolder();
     const std::string runtimeFolder = (gamePath / "Runtime").string();
-    const std::string navJsonFilePath = fileNameString;
+    std::string navJsonFilePath = fileNameString;
+    if (meshTypeForBuild == ALOC && !skipExtractingAlocsOrPrims) {
+        const std::filesystem::path alocScene =
+            std::filesystem::u8path(navKitSettings.outputFolder) / "aloc-extraction.nav.json";
+        if (!writeAlocExtractionScene(scene.meshes, alocScene)) {
+            errorExtracting = true;
+            return;
+        }
+        navJsonFilePath = alocScene.string();
+    }
     if (skipExtractingAlocsOrPrims) {
         Logger::log(NK_INFO, "Skipping extraction of %ss from Rpkg files.", meshFileType.c_str());
     } else {
@@ -940,6 +948,38 @@ void SceneMesh::saveSceneMeshSettings() const {
     projectSettings.setValue("Obj", "applyTextures", applyTexturesEnabled);
 }
 
+bool SceneMesh::hasAloc(const Json::Mesh& mesh) {
+    if (mesh.alocHash.empty()) {
+        return false;
+    }
+    std::string lower = mesh.alocHash;
+    std::ranges::transform(lower, lower.begin(), [](const unsigned char c) { return std::tolower(c); });
+    return lower != "null";
+}
+
+bool SceneMesh::writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file) {
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    f << R"({"meshes":[)";
+    bool first = true;
+    for (const Json::Mesh& mesh : meshes) {
+        if (!hasAloc(mesh)) {
+            continue;
+        }
+        if (!first) {
+            f << ",";
+        }
+        first = false;
+        mesh.writeJson(f);
+    }
+    f << R"(],"pfBoxes":[],"pfSeedPoints":[]})";
+    f.close();
+    if (!f) {
+        Logger::log(NK_ERROR, "Could not write the scene to extract ALOCs from to %s.", file.string().c_str());
+        return false;
+    }
+    return true;
+}
+
 void SceneMesh::resetDefaults() {
     meshTypeForBuild = ALOC;
     for (bool& primLod : primLods) {
@@ -948,7 +988,6 @@ void SceneMesh::resetDefaults() {
     sceneMeshBuildType = COPY;
     skipExtractingAlocsOrPrims = false;
     filterToIncludeBox = true;
-    onlyCollidable = true;
 }
 
 void SceneMesh::clear() {
