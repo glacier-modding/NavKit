@@ -342,6 +342,10 @@ namespace {
             glm::vec3(xz - wy, yz + wx, 1 - (xx + yy)));
     }
 
+    std::string quote(const std::string& text) {
+        return '"' + text + '"';
+    }
+
     void testGlacierBrickRotations() {
         for (const glm::vec3 rotation : {glm::vec3(0, 0, 0), glm::vec3(0, 0, 90), glm::vec3(10, 20, 30),
                  glm::vec3(-45, 15, 170), glm::vec3(90, -30, 0)}) {
@@ -817,6 +821,34 @@ namespace {
         const std::string primPath = GlacierBrick::convertedPrimPath(GlacierBrick::GAME_KNT, converted.primHash);
         resources.prims[converted.primHash] = primPath;
         const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        check(result.json.find(R"("m_CollisionResourceID")") == std::string::npos,
+            "a mesh whose ALOC wasn't converted should have no collision");
+        scene.meshes[0].alocHash = "01AC34CD56EF7890";
+        resources.alocs[scene.meshes[0].alocHash] = "[assembly:/wall.aloc].pc_aloc";
+        const std::string solid = GlacierBrick::build(scene, resources, "Test").json;
+        check(solid.find(R"("m_CollisionResourceID")") != std::string::npos &&
+                solid.find("[assembly:/wall.aloc].pc_aloc") != std::string::npos &&
+                solid.find("zstaticphysicsaspect") != std::string::npos,
+            "a mesh whose ALOC was converted should have its collision");
+        // Other entities of the brick are hidden too.
+        const auto hiddenCount = [](const std::string& json) {
+            size_t count = 0;
+            for (size_t at = json.find(R"("m_bVisible")"); at != std::string::npos;
+                at = json.find(R"("m_bVisible")", at + 1)) {
+                ++count;
+            }
+            return count;
+        };
+        GlacierBrick::Resources hiding = resources;
+        hiding.hiddenPrims.insert(converted.primHash);
+        check(hiddenCount(GlacierBrick::build(scene, hiding, "Test").json) == hiddenCount(solid) + 1,
+            "a mesh that only adds light should not be seen");
+        GlacierBrick::Scene helpers = scene;
+        helpers.meshes[0].entity.name = "Occluder_Plane_Twosided_A_02";
+        const std::string helper = GlacierBrick::build(helpers, resources, "Test").json;
+        check(hiddenCount(helper) == hiddenCount(solid) + 1 &&
+                helper.find(R"("m_CollisionResourceID")") != std::string::npos,
+            "a helper mesh should not be seen, but keep its collision");
         check(result.meshCount == 1 && result.json.find("Missing") == std::string::npos,
             "a mesh whose PRIM wasn't converted should be left out");
         check(result.json.find("geometrytemplatenocoll.template?/geomentity01.entitytemplate].pc_entitytype") !=
@@ -852,6 +884,107 @@ namespace {
         check(json.find(solid.aloc) != std::string::npos &&
                 json.find(R"("m_CollisionResourceID")") == json.rfind(R"("m_CollisionResourceID")"),
             "only a tile with an ALOC should have collision");
+    }
+
+    void testGlacierBrickRoomsAndLights() {
+        // Two rooms side by side along y, with a gate between them, and a gate from the second to the outside.
+        GlacierBrick::Scene scene;
+        scene.game = GlacierBrick::GAME_HM3;
+        const Json::Vec3Wrapped low{"SVector3", {-5.0f, -5.0f, 0.0f}};
+        const Json::Vec3Wrapped high{"SVector3", {5.0f, 5.0f, 4.0f}};
+        scene.rooms = {{"00000000000000a1", "South", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, low, high},
+            {"00000000000000a2", "North", {0.0f, 10.2f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, low, high}};
+        const Json::Vec3 size{1.0f, 0.1f, 1.0f};
+        scene.gates = {{"00000000000000b1", "Inner", {0.0f, 5.1f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {}, size},
+            {"00000000000000b2", "Outer", {0.0f, 15.3f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {}, size},
+            {"00000000000000b3", "Nowhere", {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {}, size}};
+        Json::Light lamp;
+        lamp.id = "00000000000000c1";
+        lamp.name = "Lamp";
+        lamp.lightType = "LT_SPOT";
+        lamp.transform.t = {1.0f, 11.2f, 3.0f};
+        lamp.range = 10.0f;
+        lamp.coneAngle = 90.0f;
+        Json::Light hidden = lamp;
+        hidden.name = "Hidden";
+        hidden.visible = false;
+        Json::Light sun = lamp;
+        sun.name = "Own Sun";
+        sun.lightType = "LT_DIRECTIONAL";
+        Json::Light special = lamp;
+        special.name = "Special";
+        special.special = true;
+        // It stands south of both rooms and shines north, its -z axis, into the first.
+        Json::Light outdoor = lamp;
+        outdoor.id = "00000000000000c2";
+        outdoor.name = "Outdoor";
+        outdoor.transform.t = {0.0f, -8.0f, 2.0f};
+        outdoor.transform.y = {0.0f, 0.0f, 1.0f};
+        outdoor.transform.z = {0.0f, -1.0f, 0.0f};
+        scene.lights = {lamp, hidden, sun, special, outdoor};
+        GlacierBrick::GroundTile tile;
+        tile.name = "Tile";
+        tile.prim = "[assembly:/tile.prim].pc_prim";
+        tile.aloc = "[assembly:/tile.aloc].pc_aloc";
+        tile.low = {-20.0f, -20.0f, -1.0f};
+        tile.high = {20.0f, 4.0f, 1.0f};
+        GlacierBrick::GroundTile distant = tile;
+        distant.name = "Far";
+        distant.low.x = 100.0f;
+        distant.high.x = 140.0f;
+        GlacierBrick::Resources resources;
+        resources.ground = {tile, distant};
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+
+        const simdjson::padded_string input(result.json);
+        simdjson::ondemand::parser parser;
+        simdjson::ondemand::document document = parser.iterate(input);
+        std::map<std::string, std::vector<std::string>> entities; // by name
+        for (auto field : document["entities"].get_object()) {
+            simdjson::ondemand::object entity = field.value().get_object();
+            const std::string text(entity.raw_json().value());
+            entity.reset();
+            entities[std::string(std::string_view(entity["name"]))].push_back(text);
+        }
+        const auto refersTo = [](const std::string& entity, const std::string& property, const std::string& id) {
+            const size_t at = entity.find(quote(property));
+            return at != std::string::npos && entity.substr(at, 120).find(quote(id)) != std::string::npos;
+        };
+        const std::string inner = entities.at("Inner").front();
+        check(refersTo(inner, "m_RoomLeft", "00000000000000a2") && refersTo(inner, "m_RoomRight", "00000000000000a1"),
+            "a gate should have the room on its +y side on its left: " + inner);
+        const std::string outer = entities.at("Outer").front();
+        check(outer.find("m_RoomLeft") != std::string::npos && refersTo(outer, "m_RoomRight", "00000000000000a2"),
+            "a gate to no room should have the outside room on that side: " + outer);
+        check(entities.at("Nowhere").front().find("m_RoomLeft") == std::string::npos &&
+                std::ranges::any_of(result.warnings,
+                    [](const std::string& warning) {
+                        return warning.find("1 of the scene's 3 gates") != std::string::npos;
+                    }),
+            "a gate inside one room should have no rooms, with a warning");
+        check(entities.at("South").front().find("m_bCSMRoom") != std::string::npos, "the sun should reach into rooms");
+
+        const std::vector<std::string>& tiles = entities.at("Tile");
+        check(tiles.size() == 3 && entities.at("Far").size() == 1,
+            "the ground should be outside and in the rooms near it");
+        check(std::ranges::count_if(tiles,
+                  [](const std::string& text) { return text.find("m_CollisionResourceID") != std::string::npos; }) == 1,
+            "the ground should have its collision once");
+        check(std::ranges::any_of(
+                  tiles, [&](const std::string& text) { return refersTo(text, "m_eidParent", "00000000000000a1"); }),
+            "the ground should be in a room near it");
+
+        const std::string light = entities.at("Lamp").front();
+        check(refersTo(light, "m_eidParent", "00000000000000a2") && light.find("LT_SPOT") != std::string::npos &&
+                light.find(R"("position":{"x":1,"y":1,"z":3})") != std::string::npos,
+            "a lamp should be in the room it is in: " + light);
+        const std::vector<std::string>& outdoors = entities.at("Outdoor");
+        check(outdoors.size() == 2 &&
+                refersTo(outdoors[0], "m_eidParent", "00000000000000a1") !=
+                    refersTo(outdoors[1], "m_eidParent", "00000000000000a1"),
+            "a spotlight outside that shines into a room should light both");
+        check(!entities.contains("Hidden") && !entities.contains("Own Sun") && !entities.contains("Special"),
+            "hidden, directional and special lights should be left out");
     }
 
     void testGlacierTextures() {
@@ -933,7 +1066,7 @@ namespace {
 
     void testGlacierMaterials() {
         // A First Light MATI: flags, the names and, after them, each property's name, size, kind and values.
-        std::vector<uint8_t> mati(24);
+        std::vector<uint8_t> mati(32);
         const auto put = [&](const auto value, const std::optional<size_t> at = std::nullopt) {
             const size_t offset = at.value_or(mati.size());
             mati.resize(std::max(mati.size(), offset + sizeof(value)));
@@ -941,7 +1074,8 @@ namespace {
         };
         const std::string names("\0mapTex_Basecolor\0mapTex_Normal\0BaseColor_Multiplier\0", 54);
         put(uint32_t{0x9214}, 0); // lit and cut out
-        put(uint32_t{24}, 8);
+        put(uint32_t{8}, 4);
+        put(uint32_t{32}, 8);
         put(static_cast<uint32_t>(names.size()), 12);
         put(uint16_t{3}, 18);
         mati.insert(mati.end(), names.begin(), names.end());
@@ -961,10 +1095,13 @@ namespace {
         property("BaseColor_Multiplier", 1, std::bit_cast<uint32_t>(0.25f), std::nullopt);
         const GlacierMaterial::Material material = GlacierMaterial::parseFirstLight(mati, {"NORMAL", "COLOR"});
         const GlacierMaterial::Surface surface = GlacierMaterial::surfaceOf(material);
-        check(surface.isMetallic && surface.cutsOut && !surface.isBlended, "the material's kind was read wrongly");
+        check(surface.isMetallic && surface.cutsOut && surface.blend == GlacierMaterial::Blend::None,
+            "the material's kind was read wrongly");
         check(surface.diffuse == "COLOR" && surface.normal == "NORMAL" && surface.specular.empty(),
             "the material's textures were read wrongly");
         checkNear(surface.brightness, 0.25f);
+        check(surface.minGloss == GlacierMaterial::plainGloss && surface.maxGloss == GlacierMaterial::plainGloss,
+            "a surface without a specular texture should be matte, not a mirror");
         check(GlacierMaterial::layersOf(material).empty(), "a plain material has no layers");
         for (size_t size = 0; size < mati.size(); ++size) {
             try {
@@ -976,14 +1113,66 @@ namespace {
         }
 
         const GlacierMaterial::HitmanMaterial cutOut =
-            GlacierMaterial::hitmanMaterial("Test", surface, "DIFFUSE", "NORMAL", "SPECULAR");
+            GlacierMaterial::hitmanMaterial("Test", surface, {"DIFFUSE", "NORMAL", "SPECULAR", "EMISSIVE"});
         check(cutOut.references.size() == 5 && cutOut.references[0].first == "NORMAL" &&
                 cutOut.references[1].first == "SPECULAR" && cutOut.references[2].first == "DIFFUSE",
             "a HITMAN 3 material should reference its textures by their TXID");
         GlacierMaterial::Surface solid = surface;
         solid.cutsOut = false;
-        check(GlacierMaterial::hitmanMaterial("Test", solid, "D", "N", "S").references != cutOut.references,
+        check(GlacierMaterial::hitmanMaterial("Test", solid, {"D", "N", "S", "E"}).references != cutOut.references,
             "a cut-out material should have a shader of its own");
+
+        // What is drawn over what is behind it, by the material's class and whether it is lit.
+        const auto kindOf = [](const uint32_t flags, const uint32_t drawClass) {
+            GlacierMaterial::Material other;
+            other.flags = flags;
+            other.drawClass = drawClass;
+            other.decalParts = GlacierMaterial::Surface::decalColor | GlacierMaterial::Surface::decalGloss;
+            other.properties["maptex_basecolor"].textures = {"COLOR"};
+            other.properties["maptex_emissive"].textures = {"GLOW"};
+            other.properties["emissive_intensity"].values = {20};
+            other.properties["alpha_scale"].values = {0.75f};
+            return GlacierMaterial::surfaceOf(other);
+        };
+        using GlacierMaterial::Blend;
+        const uint32_t lit = GlacierMaterial::Material::flagLighting;
+        check(kindOf(lit, 0x08).blend == Blend::None && kindOf(lit, 0x10).blend == Blend::Decal &&
+                kindOf(0, 0x0A).blend == Blend::Translucent && kindOf(0, 0x0C).blend == Blend::Additive &&
+                kindOf(GlacierMaterial::Material::flagRefraction, 0x08).blend == Blend::Translucent,
+            "the material's class was read wrongly");
+        const auto onlyLights = [](const uint32_t flags, const uint32_t drawClass) {
+            GlacierMaterial::Material effect;
+            effect.flags = flags;
+            effect.drawClass = drawClass;
+            return GlacierMaterial::isLightEffect(effect);
+        };
+        check(onlyLights(0, 0x0C) && !onlyLights(lit, 0x0C) && !onlyLights(0, 0x08) && !onlyLights(0, 0x0A),
+            "only what is added and not lit is a light effect");
+        checkNear(kindOf(0, 0x0A).opacity, 0.75f);
+        checkNear(kindOf(lit, 0x08).emissivePower, 20);
+        // Where the file says which shader it uses, its flags and its class.
+        const auto headerOf = [&](const GlacierMaterial::Surface& drawn) {
+            const GlacierMaterial::HitmanMaterial written =
+                GlacierMaterial::hitmanMaterial("Test", drawn, {"DIFFUSE", "NORMAL", "SPECULAR", "EMISSIVE"});
+            uint32_t header = 0;
+            std::memcpy(&header, written.data.data(), sizeof(header));
+            std::array<uint32_t, 4> fields{};
+            std::memcpy(fields.data(), written.data.data() + header, sizeof(fields));
+            return std::pair(written.references.at(fields[1]), fields[3]);
+        };
+        const auto plain = headerOf(solid);
+        const auto glow = headerOf(kindOf(lit, 0x08));
+        const auto decal = headerOf(kindOf(lit, 0x10));
+        const auto glass = headerOf(kindOf(0, 0x0A));
+        const auto light = headerOf(kindOf(0, 0x0C));
+        check(plain.first.second == "1F" && glow.first.second == "1F" && glass.first.second == "1F",
+            "a HITMAN 3 material should say which of its references is its shader");
+        check(plain.first != glow.first && glow.first == decal.first && glow.first == light.first &&
+                glass.first != glow.first && glass.first != plain.first,
+            "a HITMAN 3 material should have the shader for how it is drawn");
+        check(plain.second == 0x408 && glow.second == 0x408 && decal.second == 0x420 && glass.second == 0x40A &&
+                light.second == 0x40C,
+            "a HITMAN 3 material should have the class for how it is drawn");
         const std::string meta = GlacierBrick::referencingMetaJson(
             "[assembly:/x.mi].pc_mi", "MATI", cutOut.data.size(), 0xFFFFFFFF, cutOut.references);
         check(meta.find(R"("hash_reference_table_size":49)") != std::string::npos,
@@ -5279,6 +5468,7 @@ void runDomainTests() {
     run("Glacier brick of a First Light scene", testGlacierBrickFirstLight);
     run("Glacier brick of converted PRIMs", testGlacierBrickConvertedPrims);
     run("Glacier brick of a terrain's ground", testGlacierBrickGround);
+    run("Glacier brick rooms, gates and lights", testGlacierBrickRoomsAndLights);
     run("Glacier textures", testGlacierTextures);
     run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);

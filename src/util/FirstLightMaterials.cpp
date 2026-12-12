@@ -16,6 +16,7 @@
 #include "../../include/NavKit/util/Threading.h"
 
 namespace {
+    using GlacierMaterial::Blend;
     using GlacierMaterial::Material;
     using GlacierMaterial::Surface;
     using GlacierTexture::Format;
@@ -31,7 +32,7 @@ namespace {
     // Textures of HITMAN 3's chunk0 for what a First Light material has no texture for.
     constexpr const char* HITMAN_GREY = "003D6525BEE360E1";
     constexpr const char* HITMAN_FLAT_NORMAL = "0039EC1A8B799A9A";
-    constexpr const char* HITMAN_NO_SPECULAR = "006BC76DF396C49E";
+    constexpr const char* HITMAN_BLACK = "006BC76DF396C49E"; // its alpha, and so a specular texture's gloss, is 1
 
     // navkit-rpkg-lib converts TEXTs to TGA. It writes a resource as it is when it is asked for a type it doesn't know,
     // and names the file so.
@@ -87,7 +88,7 @@ namespace {
         enum class Kind {
             Same, // the texture as it is
             Opaque, // a texture without its alpha
-            CutOut, // a texture that is blended, with the alpha it is cut out by
+            WithAlpha, // a texture whose brightness is its alpha when it has none
             MetalDiffuse, // a base color without what is metal
             MetalSpecular, // the specular color and gloss of a base color and a specular, roughness and metallic
         };
@@ -99,8 +100,8 @@ namespace {
             switch (kind) {
             case Kind::Opaque:
                 return first + "_opaque";
-            case Kind::CutOut:
-                return first + "_cutout";
+            case Kind::WithAlpha:
+                return first + "_alpha";
             case Kind::MetalDiffuse:
                 return first + "_" + second + "_diffuse";
             case Kind::MetalSpecular:
@@ -118,6 +119,7 @@ namespace {
         Recipe diffuse;
         Recipe normal;
         Recipe specular;
+        Recipe emissive;
     };
 
     Recipes recipesOf(const Surface& surface, const bool forScene) {
@@ -125,18 +127,21 @@ namespace {
         Recipes recipes;
         recipes.normal.first = surface.normal;
         recipes.diffuse.first = surface.diffuse;
-        if (surface.isBlended) {
-            recipes.diffuse.kind = Kind::CutOut;
-        } else if (forScene && !surface.cutsOut) {
-            // Blender and the viewer cut out by the alpha of any texture.
+        // Blender and the viewer cut out by the alpha of any texture, and don't blend.
+        if (surface.blend == Blend::Additive || (forScene && surface.blend == Blend::Translucent)) {
+            recipes.diffuse.kind = Kind::WithAlpha;
+        } else if (forScene && surface.blend == Blend::None && !surface.cutsOut) {
             recipes.diffuse.kind = Kind::Opaque;
+        }
+        if (!forScene) {
+            recipes.emissive.first = surface.emissive;
         }
         if (!surface.isMetallic) {
             recipes.specular.first = surface.specular;
         } else if (!surface.specular.empty()) {
             recipes.specular = {Kind::MetalSpecular, surface.diffuse, surface.specular};
             // Blender and the viewer show a metal best in its own color.
-            if (!forScene && !surface.isBlended) {
+            if (!forScene && surface.blend != Blend::Additive) {
                 recipes.diffuse = {Kind::MetalDiffuse, surface.diffuse, surface.specular};
             }
         }
@@ -166,7 +171,7 @@ namespace {
             cooked.image = std::move(base);
             return cooked;
         }
-        if (recipe.kind == Kind::CutOut) {
+        if (recipe.kind == Kind::WithAlpha) {
             bool hasAlpha = false;
             for (size_t pixel = 0; pixel < pixels && !hasAlpha; ++pixel) {
                 hasAlpha = base.rgba[pixel * 4 + 3] < 250;
@@ -271,7 +276,7 @@ namespace {
     std::map<std::string, Recipe> allRecipes(const std::map<std::string, Recipes>& materials) {
         std::map<std::string, Recipe> recipes;
         for (const auto& [hash, material] : materials) {
-            for (const Recipe& recipe : {material.diffuse, material.normal, material.specular}) {
+            for (const Recipe& recipe : {material.diffuse, material.normal, material.specular, material.emissive}) {
                 if (!recipe.empty()) {
                     recipes.emplace(recipe.name(), recipe);
                 }
@@ -360,7 +365,7 @@ namespace FirstLightMaterials {
         std::set<std::string> textures;
         for (const auto& [hash, material] : materials) {
             const Surface surface = GlacierMaterial::surfaceOf(material);
-            textures.insert({surface.diffuse, surface.normal, surface.specular});
+            textures.insert({surface.diffuse, surface.normal, surface.specular, surface.emissive});
             for (const GlacierMaterial::Layer& layer : GlacierMaterial::layersOf(material)) {
                 textures.insert(layer.baseColor);
             }
@@ -392,10 +397,15 @@ namespace FirstLightMaterials {
         for (const auto& [hash, material] : materials) {
             const Recipes& own = recipes[hash];
             const std::string path = materialPath(hash);
+            Surface surface = GlacierMaterial::surfaceOf(material);
+            const std::string specular = pathOf(own.specular, HITMAN_BLACK);
+            if (specular == HITMAN_BLACK) {
+                surface.setGloss(GlacierMaterial::plainGloss);
+            }
             writeHitmanMaterial(path,
-                GlacierMaterial::hitmanMaterial(hash, GlacierMaterial::surfaceOf(material),
-                    pathOf(own.diffuse, HITMAN_GREY), pathOf(own.normal, HITMAN_FLAT_NORMAL),
-                    pathOf(own.specular, HITMAN_NO_SPECULAR)),
+                GlacierMaterial::hitmanMaterial(hash, surface,
+                    {pathOf(own.diffuse, HITMAN_GREY), pathOf(own.normal, HITMAN_FLAT_NORMAL), specular,
+                        pathOf(own.emissive, HITMAN_BLACK)}),
                 content);
             result.paths[hash] = path;
         }
@@ -457,9 +467,11 @@ namespace FirstLightMaterials {
 
     void writeModTile(const std::string& name, const Image& image, const std::filesystem::path& content) {
         writeHitmanTexture(name, GlacierTexture::encode(image, Format::BC1, true), content);
+        Surface surface;
+        surface.setGloss(GlacierMaterial::plainGloss);
         writeHitmanMaterial(materialPath(name),
             GlacierMaterial::hitmanMaterial(
-                name, {}, texturePath(name, "pc_texture"), HITMAN_FLAT_NORMAL, HITMAN_NO_SPECULAR),
+                name, surface, {texturePath(name, "pc_texture"), HITMAN_FLAT_NORMAL, HITMAN_BLACK, HITMAN_BLACK}),
             content);
     }
 

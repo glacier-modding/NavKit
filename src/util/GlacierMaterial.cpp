@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 namespace {
+    using GlacierMaterial::Blend;
     using GlacierMaterial::Layer;
     using GlacierMaterial::Material;
     using GlacierMaterial::Property;
@@ -157,12 +158,16 @@ namespace GlacierMaterial {
     Material parseFirstLight(const std::vector<uint8_t>& mati, const std::vector<std::string>& references) {
         Material material;
         material.flags = readAt<uint32_t>(mati, 0);
+        material.drawClass = readAt<uint32_t>(mati, 4);
         const size_t namesStart = readAt<uint32_t>(mati, 8);
         const size_t namesSize = readAt<uint32_t>(mati, 12);
         const size_t propertyCount = readAt<uint16_t>(mati, 18);
         if (namesStart > mati.size() || namesSize > mati.size() - namesStart) {
             throw std::runtime_error("the MATI's names are not in it");
         }
+        constexpr uint32_t decalPartsShift = 3;
+        constexpr uint32_t allDecalParts = 0x1F;
+        material.decalParts = readAt<uint32_t>(mati, 28) >> decalPartsShift & allDecalParts;
         std::vector<RawProperty> raw;
         size_t offset = (namesStart + namesSize + 3) / 4 * 4;
         for (size_t index = 0; index < propertyCount; ++index) {
@@ -217,13 +222,24 @@ namespace GlacierMaterial {
 
     Surface surfaceOf(const Material& material) {
         Surface surface;
-        surface.isBlended = (material.flags & Material::flagLighting) == 0;
-        surface.cutsOut = material.cutsOut() || surface.isBlended;
-        if (const std::optional<std::string> prefix = metallicPrefix(material)) {
+        const bool isLit = (material.flags & Material::flagLighting) != 0;
+        const bool refracts = (material.flags & Material::flagRefraction) != 0;
+        if ((material.drawClass & Material::classAdditive) != 0) {
+            surface.blend = Blend::Additive;
+        } else if ((material.drawClass & Material::classDecal) != 0 && isLit) {
+            surface.blend = Blend::Decal;
+            surface.decalParts = material.decalParts;
+        } else if ((material.drawClass & Material::classTranslucent) != 0 || (!isLit && refracts)) {
+            surface.blend = Blend::Translucent;
+        }
+        surface.cutsOut = surface.blend == Blend::None && material.cutsOut();
+        const std::optional<std::string> prefix = metallicPrefix(material);
+        if (prefix) {
             surface.isMetallic = true;
             surface.diffuse = *textureOf(material, "map" + *prefix + BASE_COLOR);
             surface.specular = textureOf(material, "map" + *prefix + "Tex_SRM").value_or("");
             surface.normal = textureOf(material, "map" + *prefix + "Tex_Normal").value_or("");
+            surface.emissive = textureOf(material, "map" + *prefix + "Tex_Emissive").value_or("");
             const auto number = [&](const std::string& name, const float fallback) {
                 return material.number(*prefix + name, material.number(name, fallback));
             };
@@ -231,8 +247,25 @@ namespace GlacierMaterial {
             surface.minGloss = 1 - number("Roughness_Max", 1);
             surface.maxGloss = 1 - number("Roughness_Min", 0);
             surface.bump = number("Normal_Bump_Scale", surface.bump);
+            surface.emissivePower = number("Emissive_Intensity", 0);
+            surface.opacity = number("Alpha_Scale", surface.opacity);
+            surface.specularScale = number("Reflectance", surface.specularScale);
             setValues(surface.color, material.find(*prefix + "BaseColor_Modulate"));
+            setValues(surface.emissiveColor, material.find(*prefix + "Emissive_Color"));
             setValues(surface.transform, material.find("gm_mBaseCoords"));
+        } else if (!isLit && material.find("Diff_Albedo_Value") != nullptr) {
+            // The glass of HITMAN's shaders too, whose textures are in an order of their own.
+            surface.diffuse = textureOf(material, "mapTexture2D_03").value_or("");
+            surface.specular = textureOf(material, "mapTexture2D_04").value_or("");
+            surface.normal = firstTexture(material, {"mapTexture2D_01"}, true);
+            surface.brightness = material.number("Diff_Albedo_Value", surface.brightness);
+            surface.opacity = material.number("ConstantVector1D_07_Value", surface.opacity);
+            surface.specularScale = material.number("ConstantVector1D_08_Value", surface.specularScale);
+            surface.minGloss = material.number("ConstantVector1D_04_Value", surface.minGloss);
+            surface.maxGloss = material.number("ConstantVector1D_06_Value", surface.maxGloss);
+            surface.bump = material.number("ConstantVector1D_05_Value", surface.bump);
+            setValues(surface.color, material.find("ConstantColorRGB_02_Value"));
+            setValues(surface.transform, material.find("gm_mTransform2D_01"));
         } else {
             surface.diffuse = firstTexture(material,
                 {"mapTexture2D_01", "mapDiffuse_01", "mapTexture2D_02", "mapBaseColor", "mapBaseColorTexture",
@@ -246,12 +279,42 @@ namespace GlacierMaterial {
                 surface.minGloss = material.number("ConstantVector1D_04_Value", surface.minGloss);
                 surface.maxGloss = material.number("ConstantVector1D_05_Value", surface.maxGloss);
                 surface.bump = material.number("ConstantVector1D_06_Value", surface.bump);
+                if (surface.blend == Blend::Translucent) {
+                    // Glass that refracts what is behind it hides little of it.
+                    constexpr float refractingOpacity = 0.25f;
+                    surface.opacity =
+                        refracts ? refractingOpacity : material.number("ConstantVector1D_02_Value", surface.opacity);
+                } else if (material.find("ConstantColorRGB_01_Value") != nullptr) {
+                    surface.emissive = textureOf(material, "mapTexture2D_04").value_or("");
+                    surface.emissivePower = material.number("ConstantVector1D_07_Value", 0);
+                    setValues(surface.emissiveColor, material.find("ConstantColorRGB_01_Value"));
+                }
             }
             setValues(surface.transform, material.find("gm_mTransform2D_01"));
+        }
+        if (surface.emissivePower <= 0) {
+            surface.emissive.clear();
+        }
+        if (surface.emissive.empty() && (surface.blend == Blend::Additive || (!isLit && !refracts && !prefix))) {
+            // What isn't lit shows its texture as it is.
+            if (surface.blend != Blend::Translucent) {
+                surface.emissive = surface.diffuse;
+                surface.emissivePower = material.number("EmissiveIntensity", 1);
+            }
+        }
+        if (surface.emissive.empty()) {
+            surface.emissivePower = 0;
+        }
+        if (surface.specular.empty()) {
+            surface.setGloss(plainGloss);
         }
         surface.minGloss = std::clamp(surface.minGloss, 0.0f, 1.0f);
         surface.maxGloss = std::clamp(surface.maxGloss, 0.0f, 1.0f);
         return surface;
+    }
+
+    bool isLightEffect(const Material& material) {
+        return (material.drawClass & Material::classAdditive) != 0 && (material.flags & Material::flagLighting) == 0;
     }
 
     std::vector<Layer> layersOf(const Material& material) {
@@ -278,16 +341,42 @@ namespace GlacierMaterial {
         return layers;
     }
 
-    HitmanMaterial hitmanMaterial(const std::string& name, const Surface& surface, const std::string& diffuse,
-        const std::string& normal, const std::string& specular) {
-        // Two shaders of HITMAN 3's, in chunk0, that draw a diffuse, normal and specular texture: the one that most of
-        // its plain materials use, and the same with the pixels cut out whose alpha is below a threshold.
+    HitmanMaterial hitmanMaterial(const std::string& name, const Surface& surface, const HitmanTextures& textures) {
+        // Shaders of HITMAN 3's, in chunk0, that draw a diffuse, normal and specular texture: the one that most of its
+        // plain materials use, the same with the pixels cut out whose alpha is below a threshold, the one that most of
+        // all its materials use, which can also glow, be added to what is behind it and be a decal, and one for glass.
         constexpr const char* plainShader = "00362137ADBD9F4B";
         constexpr const char* cutOutShader = "00F550EEA9656598";
+        constexpr const char* glowShader = "00E7D648A187A9C1";
+        constexpr const char* glassShader = "0011D085A2D735D9";
         // The effects of what hits the surface, as most materials of those shaders have them.
         constexpr const char* surfaceEffects = "007956B710BC19D2";
-        constexpr uint32_t flags = 0x4444; // as vanilla materials of the plain shader have: lit, on static meshes
-        constexpr uint32_t shaderReference = 3;
+        // The flags and classes that vanilla materials of those shaders have.
+        constexpr uint32_t plainFlags = 0x4444; // lit, on static meshes
+        constexpr uint32_t glowFlags = 0x644C;
+        constexpr uint32_t glassFlags = 0x26448;
+        constexpr uint32_t plainClass = 0x408;
+        constexpr uint32_t glassClass = 0x40A;
+        constexpr uint32_t additiveClass = 0x40C;
+        constexpr uint32_t decalClass = 0x420;
+
+        const bool isGlass = surface.blend == Blend::Translucent;
+        const bool isAdditive = surface.blend == Blend::Additive;
+        const bool isDecal = surface.blend == Blend::Decal;
+        const bool usesGlowShader = isAdditive || isDecal || (surface.emissivePower > 0 && !surface.cutsOut);
+        const std::string shader = isGlass ? glassShader
+            : usesGlowShader               ? glowShader
+            : surface.cutsOut              ? cutOutShader
+                                           : plainShader;
+        const uint32_t flags = isGlass ? glassFlags
+            : usesGlowShader           ? glowFlags
+            : surface.cutsOut          ? plainFlags | Material::flagDiscard
+                                       : plainFlags;
+        const uint32_t drawClass = isGlass ? glassClass
+            : isAdditive                   ? additiveClass
+            : isDecal                      ? decalClass
+                                           : plainClass;
+        const uint32_t shaderReference = usesGlowShader ? 4 : 3;
 
         TreeWriter tree;
         using Entry = TreeWriter::Entry;
@@ -306,9 +395,19 @@ namespace GlacierMaterial {
         const Entry stateName = tree.string("NAME", "RenderState");
         const Entry culling = tree.string("CULL", surface.cutsOut ? "TwoSided" : "DontCare");
         std::vector<Entry> state{stateName, TreeWriter::integer("ENAB", 1)};
-        for (const char* tag : {"BENA", "DBDE", "DBNE", "DBSE", "DBRE", "DBEE", "ATST"}) {
-            state.push_back(TreeWriter::integer(tag, 0));
+        if (isGlass || isAdditive) {
+            state.push_back(tree.string("BMOD", isGlass ? "TRANS_PREMULTIPLIED_ALPHA" : "ADD"));
+            state.push_back(TreeWriter::number("OPAC", 1));
         }
+        state.push_back(TreeWriter::integer("BENA", isGlass || isAdditive ? 1 : 0));
+        const uint32_t decalParts = isDecal ? surface.decalParts : 0;
+        const std::array<std::pair<const char*, uint32_t>, 5> decalTags{
+            {{"DBDE", Surface::decalColor}, {"DBNE", Surface::decalNormal}, {"DBSE", Surface::decalSpecular},
+                {"DBRE", Surface::decalGloss}, {"DBEE", surface.emissivePower > 0 ? Surface::decalEmissive : 0}}};
+        for (const auto& [tag, part] : decalTags) {
+            state.push_back(TreeWriter::integer(tag, (decalParts & part) != 0 ? 1 : 0));
+        }
+        state.push_back(TreeWriter::integer("ATST", 0));
         state.push_back(TreeWriter::integer("AREF", 255));
         state.push_back(TreeWriter::integer("FENA", 1));
         state.push_back(culling);
@@ -318,25 +417,45 @@ namespace GlacierMaterial {
         }
         std::vector<Entry> bindings{tree.list("RSTA", state)};
         bindings.push_back(texture("mapTexture2DNormal_01", 0, "AsNormalMap"));
+        const auto color = [&](const std::string& property, const std::array<float, 3>& value) {
+            const Entry nameEntry = tree.string("NAME", property);
+            const Entry values = tree.numbers("VALU", value);
+            return tree.list("COLO", {nameEntry, TreeWriter::integer("ENAB", 1), values});
+        };
         bindings.push_back(number("ConstantVector1D_06_Value", surface.bump));
-        {
+        bindings.push_back(texture("mapTexture2D_03", 1, "AsColorMap"));
+        bindings.push_back(number("ConstantVector1D_04_Value", surface.minGloss));
+        bindings.push_back(number("ConstantVector1D_05_Value", surface.maxGloss));
+        bindings.push_back(number("ConstantVector1D_01_Value", surface.brightness));
+        bindings.push_back(texture("mapTexture2D_01", 2, "AsColorMap"));
+        if (!isGlass) {
             const Entry property = tree.string("NAME", "gm_mTransform2D_01");
             const Entry values = tree.numbers("VALU", surface.transform);
             bindings.push_back(tree.list("FLTV", {property, TreeWriter::integer("ENAB", 1), values}));
         }
-        bindings.push_back(texture("mapTexture2D_03", 1, "AsColorMap"));
-        bindings.push_back(number("ConstantVector1D_04_Value", surface.minGloss));
-        bindings.push_back(number("ConstantVector1D_05_Value", surface.maxGloss));
-        bindings.push_back(number("ConstantVector1D_03_Value", 1));
-        bindings.push_back(number("ConstantVector1D_01_Value", surface.brightness));
-        {
-            const Entry property = tree.string("NAME", "Diffuse_Color_01_Value");
-            const Entry values = tree.numbers("VALU", surface.color);
-            bindings.push_back(tree.list("COLO", {property, TreeWriter::integer("ENAB", 1), values}));
+        if (isGlass) {
+            bindings.push_back(number("ConstantVector1D_02_Value", surface.specularScale));
+            bindings.push_back(number("ConstantVector1D_03_Value", surface.opacity));
+        } else if (usesGlowShader) {
+            // What is added to what is behind it gives off its color, and reflects none.
+            bindings.push_back(
+                color("ConstantColorRGB_02_Value", isAdditive ? std::array<float, 3>{0, 0, 0} : surface.color));
+            bindings.push_back(number("Specular_Multiplier_Value", isAdditive ? 0.0f : 1.0f));
+            bindings.push_back(
+                number("ConstantVector1D_07_Value", std::min(surface.emissivePower * glowScale, strongestGlow)));
+            bindings.push_back(color("ConstantColorRGB_01_Value", surface.emissiveColor));
+            bindings.push_back(texture("mapTexture2D_04", 3, "AsColorMap"));
+            // Farther away than this, in metres, it shows one specular color instead of its texture.
+            bindings.push_back(number("ShaderLOD_Distance", 100));
+            bindings.push_back(number("ShaderLOD_FadeLength", 5));
+            bindings.push_back(color("ShaderLOD_Speccolor", {0.2196078f, 0.2196078f, 0.2196078f}));
+            bindings.push_back(number("ShaderLOD_Gloss", (surface.minGloss + surface.maxGloss) / 2));
+        } else {
+            bindings.push_back(number("ConstantVector1D_03_Value", 1));
+            bindings.push_back(color("Diffuse_Color_01_Value", surface.color));
+            bindings.push_back(number("Diffuse_Saturation_01_Value", 1));
+            bindings.push_back(number("Diffuse_Hue_Shift_01_Value", 0));
         }
-        bindings.push_back(texture("mapTexture2D_01", 2, "AsColorMap"));
-        bindings.push_back(number("Diffuse_Saturation_01_Value", 1));
-        bindings.push_back(number("Diffuse_Hue_Shift_01_Value", 0));
         if (surface.cutsOut) {
             bindings.push_back(number("ConstantVector1D_02_Value", 0.5f)); // the threshold
         }
@@ -346,13 +465,17 @@ namespace GlacierMaterial {
         const uint32_t root = tree.list("", {instance}).value;
         const uint32_t header = tree.align();
         for (const uint32_t field :
-            {className, shaderReference, surface.cutsOut ? flags | Material::flagDiscard : flags, 0x408u,
-                shaderReference + 1, 0u, 0u, root, 3u, 0u, 0u, 0u}) {
+            {className, shaderReference, flags, drawClass, shaderReference + 1, 0u, 0u, root, 3u, 0u, 0u, 0u}) {
             tree.append(&field, 4);
         }
         std::memcpy(tree.data.data(), &header, 4);
-        return {std::move(tree.data),
-            {{normal, "5F"}, {specular, "5F"}, {diffuse, "5F"}, {surface.cutsOut ? cutOutShader : plainShader, "1F"},
-                {surfaceEffects, "5F"}}};
+        HitmanMaterial material{
+            std::move(tree.data), {{textures.normal, "5F"}, {textures.specular, "5F"}, {textures.diffuse, "5F"}}};
+        if (usesGlowShader) {
+            material.references.emplace_back(textures.emissive, "5F");
+        }
+        material.references.emplace_back(shader, "1F");
+        material.references.emplace_back(surfaceEffects, "5F");
+        return material;
     }
 } // namespace GlacierMaterial

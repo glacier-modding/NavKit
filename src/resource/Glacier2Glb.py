@@ -3984,6 +3984,63 @@ def convert_terrains(scene_path, terrain_dir, output_dir, alocgen_dir):
     return 0
 
 
+CONVERTED_ALOCS_FILE = "navkit_converted_alocs.txt"
+
+
+def static_collision(path):
+    """The points and triangles of a static ALOC; None for one that isn't, such as a door's or a prop's that can be
+    pushed, or that has no shapes."""
+    collection = bpy.data.collections.new("NavKitCollision")
+    try:
+        aloc, objects = load_aloc(path, collection)
+        if aloc == -1:
+            raise OSError("it can't be read")
+        if aloc.collision_type != PhysicsCollisionType.STATIC or not objects:
+            return None
+        mesh = objects[0].data
+        mesh.calc_loop_triangles()
+        vertices = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", vertices)
+        triangles = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("vertices", triangles)
+        return (vertices.reshape(-1, 3), triangles.reshape(-1, 3)) if len(triangles) > 0 else None
+    finally:
+        for obj in list(collection.objects):
+            bpy.data.meshes.remove(obj.data)
+        bpy.data.collections.remove(collection)
+
+
+def convert_alocs(list_path, output_dir, alocgen_dir):
+    """Writes the shape of each static 007 First Light ALOC in the file at list_path, one path a line, as a HITMAN 3 ALOC
+    of the same file name to output_dir. Writes a line for each, once all are done, to navkit_converted_alocs.txt:
+    "CONVERTED <file name>", "NOT_STATIC <file name>" or "FAILED <reason>"."""
+    with open(list_path, encoding="utf-8") as file:
+        paths = [line.strip() for line in file if line.strip()]
+    os.makedirs(output_dir, exist_ok=True)
+    results_path = os.path.join(output_dir, CONVERTED_ALOCS_FILE)
+    with contextlib.suppress(OSError):
+        os.remove(results_path)
+    lines = []
+    try:
+        writer = CollisionWriter(alocgen_dir)
+    except OSError as error:
+        writer = None
+        lines.append("FAILED The meshes have no collision, as alocgen can't be used: " + str(error))
+    for path in paths if writer is not None else []:
+        name = os.path.basename(path)
+        try:
+            shape = static_collision(path)
+            if shape is None:
+                lines.append("NOT_STATIC " + name)
+                continue
+            writer.write(*shape, os.path.join(output_dir, name))
+            lines.append("CONVERTED " + name)
+        except Exception as error:
+            lines.append("FAILED %s: %s" % (name, str(error).replace("\n", " ")))
+    write_converted_prims(results_path, lines)
+    return 0
+
+
 def bundled_python():
     """The Python that Blender runs on, which can run this script without Blender's modules; None outside Blender."""
     for name in ("python.exe", "python3", "python"):
@@ -4087,6 +4144,9 @@ def main():
         # blender -b -P Glacier2Glb.py -- --convert-terrains <nav.json> <folder of the TDATs and TDPKs> <output folder>
         #     <alocgen's folder>
         return convert_terrains(*argv[argv.index("--convert-terrains") + 1:][:4])
+    if "--convert-alocs" in argv:
+        # blender -b -P Glacier2Glb.py -- --convert-alocs <file listing the ALOCs> <output folder> <alocgen's folder>
+        return convert_alocs(*argv[argv.index("--convert-alocs") + 1:][:3])
     log("TRACE",
         "Usage: blender -b -P Glacier2Glb.py -- <nav.json path> <output.glb path> <mesh type (ALOC | PRIM)> <LOD Mask e.g. 11111111> <Build Type (copy | instance)> <Culling enabled (true | false)> <apply textures (true | false)> <debug logs enabled (true | false)>",
         "main")

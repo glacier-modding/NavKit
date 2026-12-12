@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,11 +39,17 @@ namespace GlacierBrick {
         /// Where 47 starts in a HITMAN 3 brick. Without it, 47 starts at the first PF seed point, which the navmesh
         /// grows from, so it is somewhere he can walk.
         std::optional<Json::PfSeedPoint> heroStart;
-        /// Whether a HITMAN 3 brick lights each of its rooms but the outside one with a fill light: an ambient global
-        /// light and a directional light without shadows. HITMAN 3 lights a room only with the lights in it, and the
+        /// Whether a HITMAN 3 brick lights each of its rooms with fill lights: directional lights without shadows, and
+        /// an ambient global light. HITMAN 3 lights a room only with the lights in it, and the
         /// brick's sun is outside, so without it the rooms, such as a building's, are black: the scene's own lights
         /// are not in the brick.
         bool fillLight = true;
+        /// The scene's own lights, to put the lamps and spotlights among them in a HITMAN 3 brick. Its sun, sky and
+        /// reflections are the brick's own.
+        std::vector<Json::Light> lights;
+        /// The luminance a HITMAN 3 brick's exposure is fixed for: the lower, the brighter it is drawn.
+        float exposureLuminance = 100.0f;
+        float sunPower = 500.0f;
         /// The game the brick is for: GAME_HM3 or GAME_KNT. First Light's factories and resources are named by their
         /// hashes, as QuickEntity hashes IOI paths as HITMAN 3 does, and it has no reasoning grid, voxel spaces or
         /// crowd template that NavKit knows, so those are left out of its bricks.
@@ -69,9 +76,13 @@ namespace GlacierBrick {
         std::vector<std::string> scatterData; // SCDA of each of Scene::scatters
         /// The HITMAN 3 PRIMs that NavKit converted from the scene's own, as IOI paths, by the scene's PRIM hash: a 007
         /// First Light scene's, which a HITMAN 3 brick can't name. When there are any, each mesh is a geometry entity
-        /// of its own that shows its converted PRIM, without collision, and a mesh whose PRIM wasn't converted is left
-        /// out.
+        /// of its own that shows its converted PRIM, and a mesh whose PRIM wasn't converted is left out.
         std::map<std::string, std::string> prims;
+        /// The HITMAN 3 ALOCs that NavKit converted from the scene's own, as IOI paths, by the scene's ALOC hash. A
+        /// mesh that shows a converted PRIM has collision when its ALOC was converted.
+        std::map<std::string, std::string> alocs;
+        /// The PRIMs, by their hash in the scene, that are not to be seen.
+        std::set<std::string> hiddenPrims;
         /// The ground of the scene's terrains, in a HITMAN 3 brick.
         std::vector<GroundTile> ground;
     };

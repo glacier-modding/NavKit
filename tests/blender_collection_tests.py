@@ -343,6 +343,26 @@ class TerrainTests(unittest.TestCase):
         self.assertEqual(aloc.data_type, glacier.PhysicsDataType.TRIANGLE_MESH)
         self.assertEqual(aloc.collision_type, glacier.PhysicsCollisionType.STATIC)
 
+    @unittest.skipUnless(os.environ.get("NAVKIT_TEST_ALOCGEN_DIR"), "NAVKIT_TEST_ALOCGEN_DIR is not set")
+    def test_static_collision_is_converted(self):
+        alocgen = os.environ["NAVKIT_TEST_ALOCGEN_DIR"]
+        tile = self.slope_tile()
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = os.path.join(folder, "wall.ALOC"), os.path.join(folder, "output")
+            glacier.CollisionWriter(alocgen).write(tile.vertices, tile.triangles, source)
+            paths = os.path.join(folder, "alocs.txt")
+            with open(paths, "w", encoding="utf-8") as file:
+                file.write(source + "\n" + os.path.join(folder, "missing.ALOC") + "\n")
+            glacier.convert_alocs(paths, output, alocgen)
+            with open(os.path.join(output, glacier.CONVERTED_ALOCS_FILE), encoding="utf-8") as file:
+                results = file.read().splitlines()
+            vertices, triangles = glacier.static_collision(os.path.join(output, "wall.ALOC"))
+        self.assertEqual(results[0], "CONVERTED wall.ALOC")
+        self.assertTrue(results[1].startswith("FAILED missing.ALOC"), results[1])
+        self.assertEqual(len(triangles), len(tile.triangles))
+        np.testing.assert_allclose(vertices.min(axis=0), tile.vertices.min(axis=0), atol=1e-3)
+        np.testing.assert_allclose(vertices.max(axis=0), tile.vertices.max(axis=0), atol=1e-3)
+
 
 suite = unittest.TestSuite()
 for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests, TerrainTests):

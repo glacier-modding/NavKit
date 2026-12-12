@@ -4,6 +4,7 @@
 #include "../../include/QuickDigest/quickdigest5.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <iomanip>
@@ -120,6 +121,12 @@ namespace {
     constexpr const char* LIGHTING_FOLDER = "abcd042dd592c367";
     constexpr const char* POSTFILTERS_FOLDER = "abcdd383f8fadfab";
 
+    // The game's lamps have powers around 1 to 20, for an exposure that adapts to each room. The brick's is fixed, for
+    // its sun of 500.
+    constexpr float SCENE_LIGHT_SCALE = 30.0f;
+
+    constexpr float ROOM_GROUND_MARGIN = 64.0f; // metres
+
     // The bricks that every HITMAN 3 scene loads, as the Custom Scenes maps load them: the game modes, pause menu,
     // HUD and the rest of the game's essentials, its global data, and the menu resources of the HUD. Without them a
     // scene stays on a black screen that not even Escape leaves.
@@ -179,6 +186,14 @@ namespace {
         std::ranges::transform(
             value, value.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return value;
+    }
+
+    /// Whether a First Light mesh named @p name is not seen there: one that hides what is behind it from the renderer,
+    /// only lights its surroundings, or only has collision. The scene doesn't say so in any other way.
+    bool isHelperMesh(const std::string& name) {
+        const std::string lowerName = lower(name);
+        return std::ranges::any_of(std::array{"occluder_", "_gi_only", "invis_col"},
+            [&](const char* part) { return lowerName.find(part) != std::string::npos; });
     }
 
     bool isEntityId(const std::string& id) {
@@ -304,6 +319,67 @@ namespace {
     Placement relativeTo(const Placement& parent, const Placement& child) {
         const glm::mat3 inverse = glm::transpose(parent.rotation);
         return {inverse * child.rotation, inverse * (child.position - parent.position)};
+    }
+
+    // A room of the scene as a box, to find what is in it.
+    struct RoomBox {
+        std::string id; // the brick's ID of the room
+        Placement placement;
+        glm::vec3 low{0.0f};
+        glm::vec3 high{0.0f};
+
+        [[nodiscard]] bool contains(const glm::vec3& point) const {
+            const glm::vec3 local = glm::transpose(placement.rotation) * (point - placement.position);
+            return local.x >= low.x && local.y >= low.y && local.z >= low.z && local.x <= high.x && local.y <= high.y &&
+                local.z <= high.z;
+        }
+
+        [[nodiscard]] float volume() const {
+            const glm::vec3 size = high - low;
+            return size.x * size.y * size.z;
+        }
+
+        // Whether the axis-aligned box around it touches the one from @p otherLow to @p otherHigh.
+        [[nodiscard]] bool touches(const glm::vec3& otherLow, const glm::vec3& otherHigh) const {
+            const auto [worldLow, worldHigh] = worldBox(placement, low, high);
+            return worldLow.x <= otherHigh.x && worldLow.y <= otherHigh.y && worldLow.z <= otherHigh.z &&
+                worldHigh.x >= otherLow.x && worldHigh.y >= otherLow.y && worldHigh.z >= otherLow.z;
+        }
+
+        static std::pair<glm::vec3, glm::vec3> worldBox(
+            const Placement& placement, const glm::vec3& low, const glm::vec3& high) {
+            glm::vec3 worldLow(std::numeric_limits<float>::max());
+            glm::vec3 worldHigh(std::numeric_limits<float>::lowest());
+            for (int corner = 0; corner < 8; ++corner) {
+                const glm::vec3 point = placement.position +
+                    placement.rotation *
+                        glm::vec3((corner & 1) != 0 ? low.x : high.x, (corner & 2) != 0 ? low.y : high.y,
+                            (corner & 4) != 0 ? low.z : high.z);
+                worldLow = glm::min(worldLow, point);
+                worldHigh = glm::max(worldHigh, point);
+            }
+            return {worldLow, worldHigh};
+        }
+    };
+
+    // The smallest of @p boxes that has @p point in it, or null.
+    const RoomBox* roomAt(const std::vector<RoomBox>& boxes, const glm::vec3& point) {
+        const RoomBox* smallest = nullptr;
+        for (const RoomBox& box : boxes) {
+            if (box.contains(point) && (smallest == nullptr || box.volume() < smallest->volume())) {
+                smallest = &box;
+            }
+        }
+        return smallest;
+    }
+
+    std::string hexColor(const Json::Vec3& color) {
+        std::ostringstream text;
+        text << '#' << std::hex << std::setfill('0');
+        for (const float channel : {color.x, color.y, color.z}) {
+            text << std::setw(2) << std::lround(std::clamp(channel, 0.0f, 1.0f) * 255.0f);
+        }
+        return text.str();
     }
 
     // Hands out the brick's entity IDs: an entity keeps its ID from the scene when no other has taken it, as the
@@ -539,6 +615,7 @@ namespace GlacierBrick {
             Placement placement;
         };
         std::map<std::string, BrickRoom> rooms; // by the scene's ID of the room
+        std::vector<RoomBox> indoorRooms;
         for (size_t index = 0; index < scene.rooms.size(); ++index) {
             const Json::Room& room = scene.rooms[index];
             BrickEntity entity{ids.take(room.id, "room:" + std::to_string(index)), ENVIRONMENT_FOLDER,
@@ -550,8 +627,18 @@ namespace GlacierBrick {
                 boolProperty("m_bIsPrivate", false),
                 boolProperty("m_bOutside", lower(room.name).find("outside") != std::string::npos),
                 referenceProperty("m_eidParent", ROOT_ID, true)};
+            if (scene.game == GAME_HM3) {
+                // Without it, the sun doesn't reach into the room.
+                entity.properties.push_back(boolProperty("m_bCSMRoom", true));
+            }
             entity.extra = R"(,"subsets":{"Rooms":[")" + std::string(ROOT_ID) + R"("]})";
             const std::string roomId = entity.id;
+            if (lower(room.name).find("outside") == std::string::npos) {
+                const Json::Vec3& roomLow = room.roomExtentMin.data;
+                const Json::Vec3& roomHigh = room.roomExtentMax.data;
+                indoorRooms.push_back(
+                    {roomId, placement, {roomLow.x, roomLow.y, roomLow.z}, {roomHigh.x, roomHigh.y, roomHigh.z}});
+            }
             entities.push_back(std::move(entity));
             rooms[lower(room.id)] = {roomId, folder(roomId, "Geometry"), placement};
         }
@@ -622,6 +709,7 @@ namespace GlacierBrick {
             std::string factory = mesh.factory;
             std::string blueprint = mesh.blueprint;
             const std::string* convertedPrim = nullptr;
+            const std::string* convertedAloc = nullptr;
             if (convertedMeshes) {
                 const auto found = resources.prims.find(mesh.primHash);
                 if (found == resources.prims.end()) {
@@ -629,8 +717,12 @@ namespace GlacierBrick {
                     continue;
                 }
                 convertedPrim = &found->second;
-                factory = assemblyTemplate(GEOMETRY_TEMPLATE, "pc_entitytype");
-                blueprint = assemblyTemplate(GEOMETRY_TEMPLATE, "pc_entityblueprint");
+                if (const auto aloc = resources.alocs.find(mesh.alocHash); aloc != resources.alocs.end()) {
+                    convertedAloc = &aloc->second;
+                }
+                const char* geometry = convertedAloc ? COLLISION_GEOMETRY : GEOMETRY_TEMPLATE;
+                factory = assemblyTemplate(geometry, "pc_entitytype");
+                blueprint = assemblyTemplate(geometry, "pc_entityblueprint");
             } else if (mesh.factory.empty() || mesh.blueprint.empty()) {
                 ++meshesWithoutTemplate;
                 continue;
@@ -651,6 +743,13 @@ namespace GlacierBrick {
             entity.properties.push_back(transformProperty(inRoom ? relativeTo(room->placement, world) : world));
             if (convertedPrim) {
                 entity.properties.push_back(resourceProperty("m_ResourceID", *convertedPrim));
+            }
+            if (convertedAloc) {
+                entity.properties.push_back(resourceProperty("m_CollisionResourceID", *convertedAloc));
+                entity.properties.push_back(boolProperty("m_bRemovePhysics", false));
+            }
+            if (convertedPrim && (resources.hiddenPrims.contains(mesh.primHash) || isHelperMesh(mesh.entity.name))) {
+                entity.properties.push_back(boolProperty("m_bVisible", false));
             }
             const Json::Vec3& scale = mesh.entity.scale.data;
             if (!mesh.entity.scale.type.empty() &&
@@ -681,6 +780,21 @@ namespace GlacierBrick {
                 }
                 entity.properties.push_back(referenceProperty("m_eidParent", outsideRoom ? outsideRoom->id : ROOT_ID));
                 entities.push_back(std::move(entity));
+
+                // A room is drawn without what is outside it, so a room on the ground needs the ground too, as far as
+                // one can see from it: its box can be smaller than what it holds, such as a tent.
+                const auto [tileLow, tileHigh] = RoomBox::worldBox(world, tile.low, tile.high);
+                for (const RoomBox& room : indoorRooms) {
+                    if (!room.touches(tileLow - ROOM_GROUND_MARGIN, tileHigh + ROOM_GROUND_MARGIN)) {
+                        continue;
+                    }
+                    BrickEntity floor{ids.take({}, "ground:" + std::to_string(index) + ":" + room.id), groundFolder,
+                        tile.name, assemblyTemplate(GEOMETRY_TEMPLATE, "pc_entitytype"),
+                        assemblyTemplate(GEOMETRY_TEMPLATE, "pc_entityblueprint")};
+                    floor.properties = {transformProperty(relativeTo(room.placement, world)),
+                        resourceProperty("m_ResourceID", tile.prim), referenceProperty("m_eidParent", room.id)};
+                    entities.push_back(std::move(floor));
+                }
             }
         }
         if (meshesWithoutPrim > 0) {
@@ -696,8 +810,21 @@ namespace GlacierBrick {
                 "as the meshes of parked vehicles.");
         }
 
-        // Gates. The scene doesn't record the rooms on either side of a gate, so those are left for the brick's
-        // author to set.
+        // Gates. The scene doesn't record the rooms on either side of a gate, but HITMAN 3 sees from one room into
+        // another only through a gate that has them, so they are the rooms found there: the left one on the gate's +y
+        // side, as in the game's own levels.
+        size_t gatesWithoutRooms = 0;
+        const auto roomBeside = [&](const Json::Gate& gate, const float side) -> std::string {
+            const Placement placement = placementOf(gate.position, gate.rotation);
+            for (const float distance : {0.3f, 0.6f, 1.0f, 1.5f}) {
+                const glm::vec3 point(
+                    gate.bboxCenter.x, gate.bboxCenter.y + side * (gate.bboxHalfSize.y + distance), gate.bboxCenter.z);
+                if (const RoomBox* room = roomAt(indoorRooms, placement.position + placement.rotation * point)) {
+                    return room->id;
+                }
+            }
+            return outsideRoom ? outsideRoom->id : std::string();
+        };
         for (size_t index = 0; index < scene.gates.size(); ++index) {
             const Json::Gate& gate = scene.gates[index];
             BrickEntity entity{ids.take(gate.id, "gate:" + std::to_string(index)), GATES_FOLDER,
@@ -707,11 +834,21 @@ namespace GlacierBrick {
                 vectorProperty(
                     "m_vPortalSize", glm::vec3(gate.bboxHalfSize.x, gate.bboxHalfSize.y, gate.bboxHalfSize.z) * 2.0f),
                 referenceProperty("m_eidParent", ROOT_ID, true)};
+            const std::string left = isKnt ? std::string() : roomBeside(gate, 1.0f);
+            const std::string right = isKnt ? std::string() : roomBeside(gate, -1.0f);
+            if (!left.empty() && !right.empty() && left != right) {
+                entity.properties.push_back(referenceProperty("m_RoomLeft", left, true));
+                entity.properties.push_back(referenceProperty("m_RoomRight", right, true));
+            } else {
+                ++gatesWithoutRooms;
+            }
+            entity.extra = R"(,"subsets":{"Gates":[")" + std::string(ROOT_ID) + R"("]})";
             entities.push_back(std::move(entity));
         }
-        if (!scene.gates.empty()) {
-            result.warnings.push_back("The gates have no rooms on either side, as the scene doesn't record them: set "
-                                      "m_RoomLeft and m_RoomRight of each gate in the brick.");
+        if (gatesWithoutRooms > 0) {
+            result.warnings.push_back("NavKit couldn't tell the rooms on either side of " +
+                std::to_string(gatesWithoutRooms) + " of the scene's " + std::to_string(scene.gates.size()) +
+                " gates: set their m_RoomLeft and m_RoomRight in the brick.");
         }
 
         // Volumes. An AI area's volumes go under it.
@@ -1000,10 +1137,30 @@ namespace GlacierBrick {
             sun.properties = {sunTransform, {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
                 vectorProperty("m_vBoxSize", glm::max(high - low, glm::vec3(1000.0f))),
                 boolProperty("m_bCastCSMShadows", true), boolProperty("m_bCastShadows", true),
-                floatProperty("m_fDiffusePower", 500.0f), boolProperty("m_bVisible", true),
+                floatProperty("m_fDiffusePower", scene.sunPower), boolProperty("m_bVisible", true),
                 {"m_diffuseColor", "SColorRGB", quoted("#ffffff")}, referenceProperty("m_eidParent", lightRoom)};
             entities.push_back(std::move(sun));
             if (scene.fillLight) {
+                // Directional lights without shadows.
+                const auto addFill = [&](const std::string& roomId, const std::string& seed, const std::string& name,
+                                         const std::string& rotation, const float power, const std::string& color) {
+                    BrickEntity fill{ids.take({}, lower(name) + ":" + seed), LIGHTING_FOLDER, name,
+                        moduleFactory("zlightentity", scene.game), moduleBlueprint("zlightentity", scene.game)};
+                    fill.properties = {
+                        {"m_mTransform", "SMatrix43",
+                            R"({"rotation":)" + rotation + R"(,"position":)" + vector3(0.0f, 0.0f, 0.0f) + "}"},
+                        {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
+                        vectorProperty("m_vBoxSize", glm::max(high - low, glm::vec3(1000.0f)) * 2.0f),
+                        boolProperty("m_bCastCSMShadows", false), boolProperty("m_bCastShadows", false),
+                        floatProperty("m_fDiffusePower", power), boolProperty("m_bVisible", true),
+                        {"m_diffuseColor", "SColorRGB", quoted(color)}, referenceProperty("m_eidParent", roomId)};
+                    entities.push_back(std::move(fill));
+                };
+                // What the sky lights of the outside, where the sun's shadows would be black otherwise.
+                addFill(
+                    lightRoom, "outside", "Light_SkyFill", R"({"x":55.27362,"y":0,"z":51.54353})", 80.0f, "#cfe4ff");
+                addFill(
+                    lightRoom, "outside", "Light_SkyBackFill", R"({"x":80,"y":0,"z":-128.45647})", 40.0f, "#cfe4ff");
                 for (const auto& [sceneRoomId, room] : rooms) {
                     if (room.id == lightRoom) {
                         continue;
@@ -1019,17 +1176,58 @@ namespace GlacierBrick {
                         floatProperty("m_fGlobalLightPhong", 3.0f), referenceProperty("m_eidParent", room.id)};
                     entities.push_back(std::move(fillAmbient));
                     // From high in the south-west like the sun, but through the room's walls and ceiling.
-                    BrickEntity fill{ids.take({}, "filllight:" + sceneRoomId), LIGHTING_FOLDER, "Light_Fill",
+                    // The second one is from the other side, for what the first leaves black.
+                    addFill(room.id, sceneRoomId, "Light_Fill", R"({"x":55.27362,"y":6.20367,"z":-128.45647})", 150.0f,
+                        "#fff4e6");
+                    addFill(
+                        room.id, sceneRoomId, "Light_BackFill", R"({"x":100,"y":0,"z":51.54353})", 50.0f, "#e6f0ff");
+                }
+            }
+            for (size_t index = 0; index < scene.lights.size(); ++index) {
+                const Json::Light& light = scene.lights[index];
+                const bool isSpot = light.lightType == "LT_SPOT" || light.lightType == "LT_SQUARESPOT";
+                if (!light.visible || light.special || light.power <= 0.0f || light.range <= 0.0f ||
+                    (!isSpot && light.lightType != "LT_OMNI" && light.lightType != "LT_CAPSULE")) {
+                    continue;
+                }
+                const Placement world = placementOf(light.transform);
+                const auto addLight = [&](const std::string& seed, const Placement& parent, const std::string& roomId) {
+                    BrickEntity entity{ids.take(light.id, seed + std::to_string(index)), LIGHTING_FOLDER,
+                        displayName(light.name, "Light " + std::to_string(index + 1)),
                         moduleFactory("zlightentity", scene.game), moduleBlueprint("zlightentity", scene.game)};
-                    fill.properties = {{"m_mTransform", "SMatrix43",
-                                           R"({"rotation":{"x":55.27362,"y":6.20367,"z":-128.45647},"position":)" +
-                                               vector3(0.0f, 0.0f, 0.0f) + "}"},
-                        {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
-                        vectorProperty("m_vBoxSize", glm::max(high - low, glm::vec3(1000.0f)) * 2.0f),
-                        boolProperty("m_bCastCSMShadows", false), boolProperty("m_bCastShadows", false),
-                        floatProperty("m_fDiffusePower", 150.0f), boolProperty("m_bVisible", true),
-                        {"m_diffuseColor", "SColorRGB", quoted("#fff4e6")}, referenceProperty("m_eidParent", room.id)};
-                    entities.push_back(std::move(fill));
+                    entity.properties = {transformProperty(relativeTo(parent, world)),
+                        {"m_eLightType", "ILightEntity.ELightType", quoted(light.lightType)},
+                        {"m_diffuseColor", "SColorRGB", quoted(hexColor(light.color))},
+                        floatProperty("m_fDiffusePower", light.power * SCENE_LIGHT_SCALE),
+                        {"m_vNearAttenuation", "SVector2", R"({"x":0.01,"y":0.02})"},
+                        {"m_vFarAttenuation", "SVector2",
+                            R"({"x":)" + number(std::min(0.03f, light.range)) + R"(,"y":)" + number(light.range) + "}"},
+                        // HITMAN 3 has too little room for the shadows of hundreds of lamps.
+                        boolProperty("m_bCastShadows", false), boolProperty("m_bVisible", true),
+                        referenceProperty("m_eidParent", roomId)};
+                    if (isSpot) {
+                        constexpr float halfRadiansPerDegree = 3.14159265f / 360.0f;
+                        entity.properties.push_back({"m_vAngularAttenuation", "SVector2",
+                            R"({"x":)" + number(light.coneInnerAngle * halfRadiansPerDegree) + R"(,"y":)" +
+                                number(light.coneAngle * halfRadiansPerDegree) + "}"});
+                        entity.properties.push_back(floatProperty("m_fAspectXByY", light.aspect));
+                    } else if (light.lightType == "LT_CAPSULE") {
+                        entity.properties.push_back(floatProperty("m_fCapsuleHeight", light.capsuleHeight));
+                    }
+                    entities.push_back(std::move(entity));
+                };
+                if (const RoomBox* room = roomAt(indoorRooms, world.position)) {
+                    addLight("light:", room->placement, room->id);
+                    continue;
+                }
+                addLight("light:", outsideRoom ? outsideRoom->placement : Placement{}, lightRoom);
+                // A light only lights its own room, so a spotlight that shines into a room is in that one too.
+                for (float distance = 0.25f; isSpot && distance < light.range; distance += 0.25f) {
+                    if (const RoomBox* room =
+                            roomAt(indoorRooms, world.position - glm::normalize(world.rotation[2]) * distance)) {
+                        addLight("roomlight:", room->placement, room->id);
+                        break;
+                    }
                 }
             }
             BrickEntity sky{ids.take({}, "sky"), LIGHTING_FOLDER, "Sky_Clear_B",
@@ -1044,7 +1242,8 @@ namespace GlacierBrick {
                 boolProperty("m_bColorCorrectionEnabled", true), boolProperty("m_bHDRGlareEnabled", true),
                 floatProperty("m_fHDRBrightPassThreshold", 1.0f), floatProperty("m_fHDRBloomScale", 0.2f),
                 boolProperty("m_bSSAOEnabled", true),
-                {"m_vHDRAdaptationLuminanceMinMax", "SVector2", R"({"x":100,"y":100})"},
+                {"m_vHDRAdaptationLuminanceMinMax", "SVector2",
+                    R"({"x":)" + number(scene.exposureLuminance) + R"(,"y":)" + number(scene.exposureLuminance) + "}"},
                 {"m_vHDRAdaptationMiddleGrayMinMax", "SVector2", R"({"x":0.5,"y":0.5})"},
                 {"m_nParameterId", "int32", "0"}, resourceProperty("BillboardTexture", "002ECE146DEB1151"),
                 resourceProperty("ColorCorrectionTextureHDR", "00F3D677AE94EA21")};

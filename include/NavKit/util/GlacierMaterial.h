@@ -21,8 +21,16 @@ namespace GlacierMaterial {
         // SRMaterialProperties::MATERIAL_FLAGS
         static constexpr uint32_t flagLighting = 0x04;
         static constexpr uint32_t flagDiscard = 0x10;
+        static constexpr uint32_t flagRefraction = 0x02;
+        // How the material is drawn over what is behind it
+        static constexpr uint32_t classTranslucent = 0x02;
+        static constexpr uint32_t classAdditive = 0x04;
+        static constexpr uint32_t classDecal = 0x10;
 
         uint32_t flags = 0;
+        uint32_t drawClass = 0;
+        /// What a decal changes of the surface under it, as Surface::decalColor and so on.
+        uint32_t decalParts = 0;
         /// By their names in lower case, as First Light's materials write some either way.
         std::map<std::string, Property> properties;
 
@@ -37,6 +45,14 @@ namespace GlacierMaterial {
     /// malformed.
     Material parseFirstLight(const std::vector<uint8_t>& mati, const std::vector<std::string>& references);
 
+    /// How a surface is drawn over what is behind it.
+    enum class Blend {
+        None,
+        Translucent, // glass
+        Additive, // light
+        Decal, // on the surface under it
+    };
+
     /// What a surface of a First Light material looks like, as far as NavKit carries it over. The textures are hashes,
     /// empty for one there is none of.
     struct Surface {
@@ -48,9 +64,22 @@ namespace GlacierMaterial {
         bool isMetallic = false;
         /// Whether the pixels with little alpha are not drawn.
         bool cutsOut = false;
-        /// Whether First Light blends it with what is behind it, as glass and decals. NavKit has no shader for that, so
-        /// it is cut out.
-        bool isBlended = false;
+        Blend blend = Blend::None;
+        /// How much a translucent surface hides, times its diffuse texture's alpha.
+        float opacity = 1;
+        /// What a translucent surface's specular color is multiplied by.
+        float specularScale = 1;
+        /// What a decal changes of the surface under it.
+        static constexpr uint32_t decalColor = 0x01;
+        static constexpr uint32_t decalNormal = 0x02;
+        static constexpr uint32_t decalSpecular = 0x04;
+        static constexpr uint32_t decalGloss = 0x08;
+        static constexpr uint32_t decalEmissive = 0x10;
+        uint32_t decalParts = 0;
+        /// The light the surface gives off: a texture, times a color and a power. Empty when it gives off none.
+        std::string emissive;
+        std::array<float, 3> emissiveColor{1, 1, 1};
+        float emissivePower = 0;
         std::array<float, 3> color{1, 1, 1};
         /// What the color is multiplied by: 0.5 leaves it as it is.
         float brightness = 0.5f;
@@ -59,9 +88,26 @@ namespace GlacierMaterial {
         float bump = 1;
         /// The 2 by 4 texture coordinate transform, by rows.
         std::array<float, 8> transform{1, 0, 0, 0, 0, 1, 0, 0};
+
+        void setGloss(const float gloss) {
+            minGloss = maxGloss = gloss;
+        }
     };
 
+    /// The gloss of a surface that has no specular texture. HITMAN's black texture has a gloss of 1, which would make
+    /// the surface a mirror.
+    constexpr float plainGloss = 0.2f;
+
+    /// How much stronger a surface glows in a HITMAN 3 material than in First Light, whose exposure is for dimmer
+    /// light, as NavKit's brick makes First Light's lamps, and the strongest glow, as in HITMAN 3's own materials.
+    constexpr float glowScale = 30.0f;
+    constexpr float strongestGlow = 1000.0f;
+
     Surface surfaceOf(const Material& material);
+
+    /// Whether @p material only adds light to what is behind it, such as a glow or a beam. First Light's shaders fade
+    /// these by the distance, the angle and the depth behind them, which HITMAN's don't: there they are solid.
+    bool isLightEffect(const Material& material);
 
     /// A layer of a terrain's material. Its texture repeats by @p transform of the metres on the ground.
     struct Layer {
@@ -80,8 +126,15 @@ namespace GlacierMaterial {
         std::vector<std::pair<std::string, std::string>> references;
     };
 
-    /// A HITMAN 3 material named @p name that draws @p surface with the textures @p diffuse, @p normal and
-    /// @p specular, as IOI paths or hashes. It uses a shader that all HITMAN 3 scenes have loaded.
-    HitmanMaterial hitmanMaterial(const std::string& name, const Surface& surface, const std::string& diffuse,
-        const std::string& normal, const std::string& specular);
+    /// The textures of a HITMAN 3 material, as IOI paths or hashes.
+    struct HitmanTextures {
+        std::string diffuse;
+        std::string normal;
+        std::string specular;
+        std::string emissive;
+    };
+
+    /// A HITMAN 3 material named @p name that draws @p surface with @p textures. It uses a shader that all HITMAN 3
+    /// scenes have loaded. A surface that is cut out doesn't glow, as HITMAN 3 has no such plain shader.
+    HitmanMaterial hitmanMaterial(const std::string& name, const Surface& surface, const HitmanTextures& textures);
 } // namespace GlacierMaterial

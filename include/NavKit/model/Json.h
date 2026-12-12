@@ -661,6 +661,10 @@ namespace Json {
         // m_vBoxSize: the box, centred on the light, outside which a directional light lights nothing.
         Vec3 boxSize{};
         bool visible = true; // m_bVisible
+        float aspect = 1.0f; // m_fAspectXByY
+        float capsuleHeight = 1.0f; // m_fCapsuleHeight
+        // Whether it is only for global illumination, cutscenes, smoke or fog, rather than lighting surfaces.
+        bool special = false;
 
         void readJson(simdjson::ondemand::object json);
 

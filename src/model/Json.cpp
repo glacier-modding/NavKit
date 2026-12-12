@@ -1074,20 +1074,23 @@ void Json::Light::readJson(simdjson::ondemand::object json) {
             if (const std::optional<Vec3> parsed = jsonColor(value)) {
                 color = *parsed;
             }
-        } else if (key == "power" || key == "range" || key == "coneAngle" || key == "coneInnerAngle") {
+        } else if (key == "power" || key == "range" || key == "coneAngle" || key == "coneInnerAngle" ||
+            key == "aspect" || key == "capsuleHeight") {
             if (const std::optional<double> number = jsonNumber(value)) {
-                (key == "power"              ? power
-                        : key == "range"     ? range
-                        : key == "coneAngle" ? coneAngle
-                                             : coneInnerAngle) = static_cast<float>(*number);
+                (key == "power"                   ? power
+                        : key == "range"          ? range
+                        : key == "coneAngle"      ? coneAngle
+                        : key == "coneInnerAngle" ? coneInnerAngle
+                        : key == "aspect"         ? aspect
+                                                  : capsuleHeight) = static_cast<float>(*number);
             }
         } else if (key == "boxSize") {
             if (simdjson::ondemand::object object; value.get_object().get(object) == simdjson::SUCCESS) {
                 boxSize.readJson(object);
             }
-        } else if (key == "visible") {
+        } else if (key == "visible" || key == "special") {
             if (bool flag; value.get_bool().get(flag) == simdjson::SUCCESS) {
-                visible = flag;
+                (key == "visible" ? visible : special) = flag;
             }
         } else if (key == "properties") {
             simdjson::ondemand::object properties;
@@ -1147,6 +1150,15 @@ void Json::Light::readJson(simdjson::ondemand::object json) {
                     if (bool flag; data.get_bool().get(flag) == simdjson::SUCCESS) {
                         visible = flag;
                     }
+                } else if (propertyName == "m_fAspectXByY" || propertyName == "m_fCapsuleHeight") {
+                    if (const std::optional<double> number = jsonNumber(data)) {
+                        (propertyName == "m_fAspectXByY" ? aspect : capsuleHeight) = static_cast<float>(*number);
+                    }
+                } else if (propertyName == "m_bGIOnlyLight" || propertyName == "m_bCutsceneLight" ||
+                    propertyName == "m_bSmolderOnlyLight" || propertyName == "m_bVolumetricOnlyLight") {
+                    if (bool flag; data.get_bool().get(flag) == simdjson::SUCCESS) {
+                        special = special || flag;
+                    }
                 }
             }
         }
@@ -1162,7 +1174,8 @@ void Json::Light::writeJson(std::ostream& f) const {
     f << R"(,"power":)" << power << R"(,"range":)" << range << R"(,"coneAngle":)" << coneAngle
       << R"(,"coneInnerAngle":)" << coneInnerAngle << ",";
     boxSize.writeJson(f, "boxSize");
-    f << R"(,"visible":)" << (visible ? "true" : "false") << "}";
+    f << R"(,"visible":)" << (visible ? "true" : "false") << R"(,"aspect":)" << aspect << R"(,"capsuleHeight":)"
+      << capsuleHeight << R"(,"special":)" << (special ? "true" : "false") << "}";
 }
 
 Json::Lights::Lights(simdjson::ondemand::array lightsJson) {

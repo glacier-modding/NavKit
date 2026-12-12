@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,6 +50,7 @@ public:
         size_t primsConverted = 0;
         size_t primsNotConverted = 0;
         size_t textures = 0;
+        size_t alocsConverted = 0;
         size_t groundTiles = 0;
         size_t meshCount = 0;
         std::vector<std::string> warnings;
@@ -78,6 +80,7 @@ public:
         size_t primsConverted = 0;
         size_t primsNotConverted = 0;
         size_t textures = 0;
+        size_t alocsConverted = 0;
         size_t groundTiles = 0;
         std::vector<std::string> warnings;
     };
@@ -117,9 +120,18 @@ private:
     struct PrimResources {
         /// The converted PRIMs' IOI paths, by the scene's PRIM hashes, as they are written in the scene and upper case.
         std::map<std::string, std::string> paths;
+        /// Those, by the same hashes, whose materials are all light effects.
+        std::set<std::string> lightEffects;
         size_t converted = 0;
         size_t notConverted = 0;
         size_t textures = 0;
+        std::vector<std::string> warnings;
+    };
+
+    struct Collision {
+        /// The converted ALOCs' IOI paths, by the scene's ALOC hashes as they are written in the scene.
+        std::map<std::string, std::string> paths;
+        size_t converted = 0;
         std::vector<std::string> warnings;
     };
 
@@ -135,6 +147,11 @@ private:
     /// Writes the ground of @p terrains, in tiles, as PRIMs with their textures and, for terrains with collision,
     /// ALOCs, to @p content.
     Ground writeGround(const std::vector<Json::Terrain>& terrains, const std::string& sourceGame,
+        const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);
+
+    /// Extracts the ALOCs of @p meshes from @p sourceGame's packages, converts the static ones to @p targetGame's and
+    /// writes them with their .meta.json to @p content.
+    Collision writeCollision(const std::vector<Json::Mesh>& meshes, const std::string& sourceGame,
         const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);
 
     /// Extracts the PRIMs of @p meshes from @p sourceGame's packages, converts them to @p targetGame's in a work folder

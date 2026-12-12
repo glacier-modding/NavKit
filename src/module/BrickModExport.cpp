@@ -8,12 +8,14 @@
 #include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
+#include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/WxApplication.h"
 #include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FirstLightMaterials.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/GlacierMaterial.h"
 #include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavKit/util/Threading.h"
 
@@ -280,6 +282,14 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         }
         writeText(file.string() + ".meta.json", GlacierBrick::primMetaJson(path, size, slotMaterials));
         result.paths[hash] = path;
+        if (slots > 0 && sourceMaterials.size() >= slots &&
+            std::all_of(sourceMaterials.begin(), sourceMaterials.begin() + static_cast<std::ptrdiff_t>(slots),
+                [&](const std::string& material) {
+                    const auto found = materials.find(material);
+                    return found != materials.end() && GlacierMaterial::isLightEffect(found->second);
+                })) {
+            result.lightEffects.insert(hash);
+        }
         ++result.converted;
     }
     result.notConverted = hashes.size() - result.converted;
@@ -288,9 +298,88 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         if (const auto found = result.paths.find(upper(mesh.primHash));
             found != result.paths.end() && mesh.primHash != found->first) {
             result.paths.emplace(mesh.primHash, found->second);
+            if (result.lightEffects.contains(found->first)) {
+                result.lightEffects.insert(mesh.primHash);
+            }
         }
     }
     return result;
+}
+
+BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json::Mesh>& meshes,
+    const std::string& sourceGame, const std::string& targetGame, const std::filesystem::path& content,
+    const std::string& workName) {
+    Collision collision;
+    std::set<std::string> hashes;
+    for (const Json::Mesh& mesh : meshes) {
+        if (SceneMesh::hasAloc(mesh)) {
+            hashes.insert(upper(mesh.alocHash));
+        }
+    }
+    if (hashes.empty()) {
+        return collision;
+    }
+    const std::filesystem::path work = workFolder(sourceGame, targetGame, workName);
+    const std::filesystem::path source = work / "source-alocs";
+    const std::filesystem::path target = work / "target-alocs";
+    std::filesystem::create_directories(source);
+    std::filesystem::create_directories(target);
+    std::filesystem::create_directories(content);
+    Logger::log(NK_INFO, "Converting the collision of the scene's meshes, in %zu ALOCs...", hashes.size());
+    Rpkg::extractResourcesFromRpkgs({hashes.begin(), hashes.end()}, "ALOC", source);
+    std::ostringstream list;
+    for (const std::string& hash : hashes) {
+        if (const std::filesystem::path file = source / (hash + ".ALOC"); std::filesystem::exists(file)) {
+            list << file.string() << '\n';
+        }
+    }
+    const std::filesystem::path listFile = work / "alocs.txt";
+    writeText(listFile, list.str());
+    const std::vector<std::string> arguments{"-b", "--factory-startup", "-P",
+        FileUtil::getApplicationResourcePath("Glacier2Glb.py").string(), "--", "--convert-alocs", listFile.string(),
+        target.string(), FileUtil::getApplicationResourcePath("alocgen").string()};
+    const std::filesystem::path log = work / "convert-alocs.log";
+    if (!(runBlender ? runBlender(arguments, log) : runBlenderWithCommandRunner(arguments, log))) {
+        throw std::runtime_error("Blender could not convert the ALOCs; see the log.");
+    }
+
+    std::ifstream results(target / "navkit_converted_alocs.txt");
+    if (!results) {
+        throw std::runtime_error("Blender did not finish converting the ALOCs; see the log.");
+    }
+    std::vector<std::string> failures;
+    for (std::string line; std::getline(results, line);) {
+        std::istringstream fields(line);
+        std::string tag;
+        std::string rest;
+        fields >> tag;
+        std::getline(fields >> std::ws, rest);
+        if (tag == "FAILED") {
+            failures.push_back(rest);
+        } else if (tag == "CONVERTED") {
+            const std::string hash = upper(std::filesystem::path(rest).stem().string());
+            const std::string path = GlacierBrick::convertedPath(sourceGame, "alocs", hash, "aloc", "pc_aloc");
+            const std::filesystem::path file = content / (GlacierBrick::pathHash(path, targetGame) + ".ALOC");
+            std::filesystem::copy_file(target / rest, file, std::filesystem::copy_options::overwrite_existing);
+            writeText(file.string() + ".meta.json",
+                GlacierBrick::metaJson(
+                    path, "ALOC", static_cast<size_t>(std::filesystem::file_size(file)), targetGame));
+            collision.paths[hash] = path;
+            ++collision.converted;
+        }
+    }
+    if (!failures.empty()) {
+        collision.warnings.push_back(std::to_string(failures.size()) +
+            " problems converting the meshes' collision, such as: " + failures.front() + ".");
+    }
+    // The brick looks meshes up by the scene's ALOC hashes as they are written.
+    for (const Json::Mesh& mesh : meshes) {
+        if (const auto found = collision.paths.find(upper(mesh.alocHash));
+            found != collision.paths.end() && mesh.alocHash != found->first) {
+            collision.paths.emplace(mesh.alocHash, found->second);
+        }
+    }
+    return collision;
 }
 
 BrickModExport::Ground BrickModExport::writeGround(const std::vector<Json::Terrain>& terrains,
@@ -406,6 +495,10 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
     exported.primsNotConverted = prims.notConverted;
     exported.textures = prims.textures;
     exported.warnings = prims.warnings;
+    const Collision collision =
+        writeCollision(Scene::getInstance().meshes, *sourceGame, targetGame, exported.directory, "resources");
+    exported.alocsConverted = collision.converted;
+    exported.warnings.insert(exported.warnings.end(), collision.warnings.begin(), collision.warnings.end());
     const Ground ground =
         writeGround(Scene::getInstance().terrains, *sourceGame, targetGame, exported.directory, "resources");
     exported.groundTiles = ground.tiles.size();
@@ -437,6 +530,10 @@ BrickModExport::Exported BrickModExport::exportMod(
     // the target game can't, so they are left out.
     GlacierBrick::Scene brick = BrickExport::brickScene(Scene::getInstance());
     brick.game = targetGame;
+    brick.lights = Scene::getInstance().lights;
+    // First Light's textures are darker than HITMAN's.
+    brick.exposureLuminance = 20.0f;
+    brick.sunPower = 250.0f;
     if (!brick.scatters.empty() || !brick.crowds.empty() || !brick.voxelSpaces.empty()) {
         exported.warnings.push_back("The scene's scatters, crowds and voxel spaces use " + sourceName +
             "'s resources, so they are not in the " + targetName + " brick.");
@@ -455,10 +552,16 @@ BrickModExport::Exported BrickModExport::exportMod(
     const PrimResources prims =
         writePrimResources(brick.meshes, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
     resources.prims = prims.paths;
+    resources.hiddenPrims = prims.lightEffects;
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
     exported.textures = prims.textures;
     exported.warnings.insert(exported.warnings.end(), prims.warnings.begin(), prims.warnings.end());
+    const Collision collision =
+        writeCollision(brick.meshes, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
+    resources.alocs = collision.paths;
+    exported.alocsConverted = collision.converted;
+    exported.warnings.insert(exported.warnings.end(), collision.warnings.begin(), collision.warnings.end());
     Ground ground =
         writeGround(Scene::getInstance().terrains, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
     exported.groundTiles = ground.tiles.size();
@@ -483,7 +586,7 @@ BrickModExport::Exported BrickModExport::exportMod(
     writeText(modDirectory / "manifest.json",
         GlacierBrick::smfManifestJson(exported.modId, exported.modName,
             sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
-                "'s meshes, textures and ground. Only the ground has collision.",
+                "'s meshes, textures, ground and static collision.",
             partition(targetGame), exported.sceneLoadPath));
     return exported;
 }
@@ -531,10 +634,11 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
                 Logger::log(NK_WARN, "%s", warning.c_str());
             }
             Logger::log(NK_INFO,
-                "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures and %zu tiles of ground. Its "
-                "scene is %s, in partition %s.",
+                "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of "
+                "ground. Its scene is %s, in partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
-                exported.textures, exported.groundTiles, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+                exported.textures, exported.alocsConverted, exported.groundTiles, exported.sceneLoadPath.c_str(),
+                partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework and start its scene in " + targetName +
@@ -579,8 +683,9 @@ void BrickModExport::handleExportResourcesClicked(const std::string& targetGame)
             for (const std::string& warning : exported.warnings) {
                 Logger::log(NK_WARN, "%s", warning.c_str());
             }
-            Logger::log(NK_INFO, "Wrote %zu converted PRIMs, %zu textures and %zu tiles of ground to '%s'.",
-                exported.primsConverted, exported.textures, exported.groundTiles, exported.directory.string().c_str());
+            Logger::log(NK_INFO, "Wrote %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of ground to '%s'.",
+                exported.primsConverted, exported.textures, exported.alocsConverted, exported.groundTiles,
+                exported.directory.string().c_str());
         } catch (const std::exception& error) {
             Logger::log(NK_ERROR, "Failed to export the %s mod resources: %s", targetName.c_str(), error.what());
             ErrorHandler::openErrorDialog("Error exporting the " + targetName + " mod resources: " + error.what());

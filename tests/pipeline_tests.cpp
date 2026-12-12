@@ -358,10 +358,10 @@ namespace {
                                        glb.string(), "PRIM", "11111111", "instance", "false", "true"},
                     folder / "Glacier2Glb.log"),
             "Glacier2Glb.py failed; see its log in " + folder.string() + ".");
-        // The GLB's JSON names the images of its materials.
+        // The GLB's JSON lists the images of its materials.
         const std::vector<char> data = NavKit::Bulk::readBinaryFile(glb);
         const std::string text(data.begin(), data.end());
-        const std::regex image(R"(knt-textures[^"]*\.png)");
+        const std::regex image(R"("image/png")");
         const auto images = std::distance(std::sregex_iterator(text.begin(), text.end(), image), {});
         std::cout << "[integration] The scene mesh has " << images << " textures.\n";
         require(images > 0, "The scene mesh has no textures.");
@@ -414,6 +414,8 @@ namespace {
         std::cout << "[integration] The mod has " << exported.textures << " textures and " << exported.groundTiles
                   << " tiles of ground; checked " << references << " references.\n";
         require(exported.textures > 0, "No textures were converted.");
+        std::cout << "[integration] The mod has the collision of " << exported.alocsConverted << " ALOCs.\n";
+        require(exported.alocsConverted > 0, "No collision was converted.");
         require(Scene::getInstance().terrains.empty() || exported.groundTiles > 0, "The terrain was not converted.");
         return exported;
     }
