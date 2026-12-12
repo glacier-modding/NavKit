@@ -2592,10 +2592,27 @@ def is_water_object(obj):
         material is not None and material.name == NAVKIT_WATER_MATERIAL for material in data.materials)
 
 
-def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash):
-    diffuse_tga_path = os.path.join(path_to_tga_dir, diffuse_hash + ".TGA")
-    normal_tga_path = os.path.join(path_to_tga_dir, normal_hash + ".TGA")
-    specular_tga_path = os.path.join(path_to_tga_dir, specular_hash + ".TGA")
+# The folder, in the output folder, of what NavKit makes of a 007 First Light scene's textures, and the file there that
+# names the textures of each material.
+KNT_TEXTURES_FOLDER = "knt-textures"
+KNT_MATERIALS_FILE = "navkit_materials.json"
+
+
+def load_knt_materials(output_dir):
+    """The textures, by MATI hash, that NavKit made for a 007 First Light scene."""
+    path = os.path.join(output_dir, KNT_TEXTURES_FOLDER, KNT_MATERIALS_FILE)
+    if not os.path.isfile(path):
+        log("WARNING", "There are no First Light textures at " + path, "glacier2glb")
+        return {}
+    with open(path, encoding="utf-8") as file:
+        return {mati_hash: {**textures, "hash": mati_hash, "folder": KNT_TEXTURES_FOLDER, "extension": ".png"}
+                for mati_hash, textures in json.load(file).items()}
+
+
+def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash, extension=".TGA"):
+    diffuse_tga_path = os.path.join(path_to_tga_dir, diffuse_hash + extension)
+    normal_tga_path = os.path.join(path_to_tga_dir, normal_hash + extension)
+    specular_tga_path = os.path.join(path_to_tga_dir, specular_hash + extension)
     if not os.path.exists(diffuse_tga_path):
         log("ERROR", "Cannot add texture, Diffuse texture file not found at: " + str(diffuse_tga_path), "add_textures")
         return
@@ -2925,9 +2942,21 @@ def simplify_terrain(heights, holes, tolerance):
     return triangles[~holes[quads[:, 0], quads[:, 1]]]
 
 
-def load_terrain(terrain, terrain_dir, for_collision, include_sphere=None):
-    """Adds the objects of a terrain of the scene. include_sphere is the centre and radius to leave the rest out of.
-    Returns the number of triangles."""
+class TerrainTile:
+    """A square of a terrain, in its row and column of them, with its points relative to the terrain's entity."""
+
+    def __init__(self, row, column, vertices, triangles, uvs, normals):
+        self.row = row
+        self.column = column
+        self.vertices = vertices
+        self.triangles = triangles
+        self.uvs = uvs  # over the tile, v along y
+        self.normals = normals
+
+
+def terrain_tiles(terrain, terrain_dir, for_collision, include_circle=None):
+    """The TerrainTiles of a terrain of the scene. include_circle is the x, y and radius, from the terrain's entity, to
+    leave the rest out of."""
     data_hash = terrain["terrainData"]
     with open(os.path.join(terrain_dir, data_hash + ".TDAT"), "rb") as tdat:
         packages = read_terrain_packages(tdat.read())
@@ -2967,46 +2996,95 @@ def load_terrain(terrain, terrain_dir, for_collision, include_sphere=None):
             ", ".join(sorted(missing)), "glacier2glb")
 
     origin_x, origin_y = -chunks_x * chunk_quads * distance / 2, -chunks_y * chunk_quads * distance / 2
-    axes = terrain["transform"]
-    matrix = mathutils.Matrix([[axes[axis][row] for axis in "xyzt"] for row in "xyz"] + [[0, 0, 0, 1]])
     tile_quads = max(1, int(TERRAIN_TILE_SIZE / distance))
-    if include_sphere is not None:
+    if include_circle is not None:
         # What is far from the include box is left out in squares, as holes are.
-        centre, radius = matrix.inverted() @ include_sphere[0], include_sphere[1]
+        centre_x, centre_y, radius = include_circle
         block = min(size, 32)
         middles = (np.arange(size // block) + 0.5) * block * distance
-        away = np.hypot((middles + origin_y - centre.y)[:, None], (middles + origin_x - centre.x)[None, :])
+        away = np.hypot((middles + origin_y - centre_y)[:, None], (middles + origin_x - centre_x)[None, :])
         holes |= np.repeat(np.repeat(away > radius + block * distance, block, axis=0), block, axis=1)
     if holes.all():
-        return 0
+        return []
     triangles = simplify_terrain(heights, holes, TERRAIN_TOLERANCE)
-
-    collection = bpy.data.collections.get("Terrain")
-    if collection is None:
-        collection = bpy.data.collections.new("Terrain")
-        (bpy.data.collections.get("Environment") or bpy.context.scene.collection).children.link(collection)
-    material = bpy.data.materials.get("Terrain") or bpy.data.materials.new("Terrain")
     quads = triangles.sum(axis=1) // 3 // tile_quads
-    tiles = quads[:, 0] * (size // tile_quads + 1) + quads[:, 1]
+    columns_of_tiles = size // tile_quads + 1
+    tiles = quads[:, 0] * columns_of_tiles + quads[:, 1]
     order = np.argsort(tiles, kind="stable")
+    result = []
     for tile_triangles in np.split(triangles[order], np.flatnonzero(np.diff(tiles[order])) + 1):
+        tile_row, tile_column = divmod(
+            int((tile_triangles[0].sum(axis=0) // 3 // tile_quads) @ (columns_of_tiles, 1)), columns_of_tiles)
         point_ids = tile_triangles[:, :, 0].astype(np.int64) * (size + 1) + tile_triangles[:, :, 1]
         points, indices = np.unique(point_ids, return_inverse=True)
         rows, columns = np.divmod(points, size + 1)
         vertices = np.stack([columns * distance + origin_x, rows * distance + origin_y, heights[rows, columns]], 1)
-        mesh = bpy.data.meshes.new(data_hash)
-        mesh.from_pydata(vertices.tolist(), [], indices.reshape(-1, 3).tolist())
+        uvs = np.stack([columns / tile_quads - tile_column, rows / tile_quads - tile_row], 1)
+        # The ground's slope at the points, from the heights beside them.
+        low_rows, high_rows = np.maximum(rows - 1, 0), np.minimum(rows + 1, size)
+        low_columns, high_columns = np.maximum(columns - 1, 0), np.minimum(columns + 1, size)
+        normals = np.stack([
+            (heights[rows, low_columns] - heights[rows, high_columns]) / ((high_columns - low_columns) * distance),
+            (heights[low_rows, columns] - heights[high_rows, columns]) / ((high_rows - low_rows) * distance),
+            np.ones(len(points))], 1)
+        normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+        result.append(TerrainTile(tile_row, tile_column, vertices, indices.reshape(-1, 3), uvs, normals))
+    return result
+
+
+def terrain_tile_name(terrain, tile):
+    """The name that NavKit gives the texture and material of a tile."""
+    return "%s_%d_%d" % (terrain["terrainData"], tile.row, tile.column)
+
+
+def terrain_tile_material(terrain, tile, texture_dir):
+    """The material of a tile: the ground that NavKit painted for it, when it did, or else a plain one."""
+    path = os.path.join(texture_dir, terrain_tile_name(terrain, tile) + ".png") if texture_dir else ""
+    if not os.path.isfile(path):
+        return bpy.data.materials.get("Terrain") or bpy.data.materials.new("Terrain")
+    material = bpy.data.materials.new("Terrain_" + terrain_tile_name(terrain, tile))
+    use_material_nodes(material)
+    shader = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+    shader.inputs["Roughness"].default_value = 1.0
+    image = material.node_tree.nodes.new("ShaderNodeTexImage")
+    image.image = bpy.data.images.load(os.path.abspath(path))
+    material.node_tree.links.new(image.outputs["Color"], shader.inputs["Base Color"])
+    return material
+
+
+def load_terrain(terrain, terrain_dir, for_collision, include_sphere=None, texture_dir=None):
+    """Adds the objects of a terrain of the scene. include_sphere is the centre and radius to leave the rest out of, and
+    texture_dir the folder of the tiles' textures. Returns the number of triangles."""
+    axes = terrain["transform"]
+    matrix = mathutils.Matrix([[axes[axis][row] for axis in "xyzt"] for row in "xyz"] + [[0, 0, 0, 1]])
+    include_circle = None
+    if include_sphere is not None:
+        centre = matrix.inverted() @ include_sphere[0]
+        include_circle = (centre.x, centre.y, include_sphere[1])
+    tiles = terrain_tiles(terrain, terrain_dir, for_collision, include_circle)
+    if not tiles:
+        return 0
+    collection = bpy.data.collections.get("Terrain")
+    if collection is None:
+        collection = bpy.data.collections.new("Terrain")
+        (bpy.data.collections.get("Environment") or bpy.context.scene.collection).children.link(collection)
+    for tile in tiles:
+        mesh = bpy.data.meshes.new(terrain["terrainData"])
+        mesh.from_pydata(tile.vertices.tolist(), [], tile.triangles.tolist())
         # With smooth shading the GLB shares the points between the triangles.
         mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), dtype=bool))
-        mesh.materials.append(material)
+        # The first row of the image, its top, is the one with the lowest y.
+        uvs = np.stack([tile.uvs[:, 0], 1 - tile.uvs[:, 1]], 1)
+        mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", uvs[tile.triangles.ravel()].ravel())
+        mesh.materials.append(terrain_tile_material(terrain, tile, texture_dir))
         mesh.update()
-        obj = bpy.data.objects.new(data_hash + "_" + terrain["id"], mesh)
+        obj = bpy.data.objects.new(terrain["terrainData"] + "_" + terrain["id"], mesh)
         obj.matrix_world = matrix
         collection.objects.link(obj)
-    return len(triangles)
+    return sum(len(tile.triangles) for tile in tiles)
 
 
-def load_terrains(terrains, terrain_dir, for_collision, include_sphere=None):
+def load_terrains(terrains, terrain_dir, for_collision, include_sphere=None, texture_dir=None):
     for terrain in terrains:
         if not terrain.get("terrainData") or not terrain.get("transform") or not terrain.get("pointDistance"):
             log("WARNING", "Terrain " + terrain.get("name", "") + " has no height data.", "glacier2glb")
@@ -3016,7 +3094,7 @@ def load_terrains(terrains, terrain_dir, for_collision, include_sphere=None):
                 "glacier2glb")
             continue
         try:
-            count = load_terrain(terrain, terrain_dir, for_collision, include_sphere)
+            count = load_terrain(terrain, terrain_dir, for_collision, include_sphere, texture_dir)
             log("INFO", "Added terrain " + terrain["name"] + " with " + str(count) + " triangles.", "glacier2glb")
         except (OSError, ValueError, struct.error) as err:
             log("ERROR", "Could not add terrain " + terrain["name"] + ": " + str(err), "glacier2glb")
@@ -3271,6 +3349,7 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
                 log("ERROR", "=========================== Error Loading the resource blend file ================",
                     "glacier2glb")
                 assert 0
+    output_dir = os.path.abspath(os.path.dirname(output_path))
     matis = {}
     prim_matis = {}
     shading_mat_name = "HitmanTextureNode"
@@ -3278,6 +3357,8 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
         matis_list = data['matis']
         for mati in matis_list:
             matis[mati["hash"]] = mati
+        if data.get("game") == "KNT":
+            matis.update(load_knt_materials(output_dir))
         prim_matis_list = data['primMatis']
         for prim_mati in prim_matis_list:
             prim_matis[prim_mati["primHash"]] = prim_mati
@@ -3368,7 +3449,6 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     if meshes_without_aloc:
         log("INFO", str(meshes_without_aloc) + " meshes have no ALOC, so they are not in the ALOC scene mesh.",
             "glacier2glb")
-    output_dir = os.path.abspath(os.path.dirname(output_path))
     path_to_aloc_or_prim_dir = os.path.join(output_dir, mesh_type.lower())
     log("INFO", "Path to " + mesh_type.lower() + " dir:" + path_to_aloc_or_prim_dir, "glacier2glb")
     file_list = sorted(os.listdir(path_to_aloc_or_prim_dir))
@@ -3654,7 +3734,8 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     if data.get("terrains"):
         load_terrains(data["terrains"], os.path.join(output_dir, "terrain"), mesh_type == "ALOC",
                       (pf_box_bounding_sphere_center, pf_box_bounding_sphere_radius)
-                      if filter_to_include_box and pf_box_bounding_sphere_center is not None else None)
+                      if filter_to_include_box and pf_box_bounding_sphere_center is not None else None,
+                      os.path.join(output_dir, KNT_TEXTURES_FOLDER) if apply_textures else None)
 
     missing_mesh_hashes = transforms.keys() - processed_mesh_hashes
     if len(missing_mesh_hashes) > 0:
@@ -3698,8 +3779,11 @@ def add_textures(obj, matis, mesh_hash, output_dir, prim_matis, submesh_i, mater
     diffuse_hash = mati["diffuse"]
     normal_hash = mati["normal"]
     specular_hash = mati["specular"]
-    path_to_tga_dir = os.path.join(output_dir, "tga")
-    add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash)
+    path_to_tga_dir = os.path.join(output_dir, mati.get("folder", "tga"))
+    if not diffuse_hash and "folder" in mati:
+        return  # a material without a texture, such as plain glass
+    add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash,
+                mati.get("extension", ".TGA"))
 
 
 # The PRIM conversions NavKit can make, as (source game, target game), by NavKit's game names: HM3 (HITMAN World of
@@ -3759,6 +3843,145 @@ def convert_prim_list(source_game, target_game, paths, output_dir):
             print("NAVKIT_PRIM_CONVERTED %s %d" % (name, slots), flush=True)
         except Exception as error:
             print("NAVKIT_PRIM_FAILED %s %s" % (name, str(error).replace("\n", " ")), flush=True)
+
+
+class CollisionWriter:
+    """Writes HITMAN 3's collision meshes (ALOC) with alocgen, the Glacier Modding Team's library, in @p folder.
+    Raises OSError when it can't be loaded, as on macOS, which it isn't built for."""
+    TRIANGLE_MESH = 2
+    STATIC = 1
+    STATIC_LAYER = 1  # STATIC_COLLIDABLES_ONLY
+
+    class Settings(ctypes.Structure):
+        _fields_ = [("data_type", ctypes.c_uint32), ("collider_type", ctypes.c_uint32)]
+
+    def __init__(self, folder):
+        if os.name == "nt":
+            names = ["PxFoundation_x64.dll", "PhysX3Common_x64.dll", "PhysX3_x64.dll", "PhysX3Cooking_x64.dll",
+                     "alocgen.dll"]
+        else:
+            names = ["libPxFoundation_x64.so", "libPhysX3Common_x64.so", "libPhysX3_x64.so", "libPhysX3Cooking_x64.so",
+                     "libalocgen.so"]
+        # The library's dependencies are found once they are loaded.
+        self.libraries = [ctypes.CDLL(os.path.join(folder, name)) for name in names]
+        self.library = self.libraries[-1]
+
+    def write(self, vertices, triangles, path):
+        points = np.ascontiguousarray(vertices, dtype=np.float32)
+        indices = np.ascontiguousarray(triangles, dtype=np.uint32)
+        library = self.library
+        library.NewPhysics.restype = None
+        library.NewPhysics()
+        library.SetCollisionSettings(ctypes.byref(self.Settings(self.TRIANGLE_MESH, self.STATIC)))
+        library.AddTriangleMesh.argtypes = (ctypes.c_uint32, ctypes.POINTER(ctypes.c_float), ctypes.c_uint32,
+                                            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint64)
+        library.AddTriangleMesh(points.size, points.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(indices),
+                                indices.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)), self.STATIC_LAYER)
+        library.Write(os.fsencode(path))
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            raise OSError("alocgen did not write it")
+
+
+def split_mesh(tile, triangles, limit=0xFFFF):
+    """The triangles in parts of at most limit points each, for the 16-bit indices of a PRIM."""
+    if len(np.unique(triangles)) <= limit:
+        return [triangles]
+    centres = tile.vertices[triangles].mean(axis=1)
+    axis = int(np.argmax(np.ptp(centres[:, :2], axis=0)))
+    order = np.argsort(centres[:, axis], kind="stable")
+    half = len(order) // 2
+    return split_mesh(tile, triangles[order[:half]], limit) + split_mesh(tile, triangles[order[half:]], limit)
+
+
+def terrain_prim(tile):
+    """The RenderPrimitive, for HITMAN 3, of a terrain's tile, with one material."""
+    prim = RenderPrimitive()
+    prim.header = PrimObjectHeader()
+    prim.header.property_flags = PrimObjectHeaderPropertyFlags(0b10)
+    for triangles in split_mesh(tile, tile.triangles):
+        points, indices = np.unique(triangles, return_inverse=True)
+        mesh = PrimMesh()
+        mesh.prim_object.lodmask = 0xFF
+        mesh.prim_object.color1 = [0, 0, 0, 0]
+        # Positions in floats: a tile is so wide that 16 bits would show as gaps between the tiles.
+        mesh.prim_object.properties.setHighResolution()
+        sub_mesh = mesh.sub_mesh
+        sub_mesh.prim_object = copy.deepcopy(mesh.prim_object)
+        sub_mesh.prim_object.prims = Prims(0)
+        sub_mesh.indices = indices.ravel().tolist()
+        for position, uv, normal in zip(tile.vertices[points].tolist(), tile.uvs[points].tolist(),
+                                        tile.normals[points]):
+            vertex = Vertex()
+            vertex.position = [*position, 1]
+            # The texture's axes are x and y, so the tangents are the ground's slopes along them.
+            tangent = np.array([normal[2], 0, -normal[0]]) / math.hypot(normal[2], normal[0])
+            bitangent = np.cross(normal, tangent)
+            vertex.normal = [*normal.tolist(), 0]
+            vertex.tangent = [*tangent.tolist(), 0]
+            vertex.bitangent = [*bitangent.tolist(), 0]
+            vertex.uv = [uv]
+            vertex.color = [255, 255, 255, 255]
+            sub_mesh.vertexBuffer.vertices.append(vertex)
+        add_bullet_boxes(sub_mesh)
+        prim.header.object_table.append(mesh)
+    return prim
+
+
+def add_bullet_boxes(sub_mesh):
+    """Gives a sub mesh the boxes around each 32 of its triangles that bullets are tested against, in 255ths of its
+    bounds."""
+    points = np.array([vertex.position[:3] for vertex in sub_mesh.vertexBuffer.vertices])
+    low, size = points.min(axis=0), np.maximum(np.ptp(points, axis=0), 1e-6)
+    per_box = sub_mesh.collision.tri_per_chunk * 3
+    sub_mesh.collision.box_entries = []
+    for start in range(0, len(sub_mesh.indices), per_box):
+        box_points = (points[sub_mesh.indices[start:start + per_box]] - low) / size * 255
+        entry = BoxColiEntry()
+        entry.min = np.floor(box_points.min(axis=0)).astype(int).clip(0, 255).tolist()
+        entry.max = np.ceil(box_points.max(axis=0)).astype(int).clip(0, 255).tolist()
+        sub_mesh.collision.box_entries.append(entry)
+
+
+CONVERTED_TERRAINS_FILE = "navkit_converted_terrains.txt"
+
+
+def convert_terrains(scene_path, terrain_dir, output_dir, alocgen_dir):
+    """Writes each tile of the terrains of the scene at scene_path as a HITMAN 3 PRIM and, for one with collision, an
+    ALOC, named after its texture, to output_dir. Writes a line for each tile, once all are done, to
+    navkit_converted_terrains.txt: the index of the terrain in the scene, the tile's row and column, the lowest and
+    highest x, y and z, and whether it has an ALOC; or "FAILED <reason>"."""
+    os.makedirs(output_dir, exist_ok=True)
+    results_path = os.path.join(output_dir, CONVERTED_TERRAINS_FILE)
+    with contextlib.suppress(OSError):
+        os.remove(results_path)
+    with open(scene_path, encoding="utf-8") as file:
+        terrains = json.load(file).get("terrains", [])
+    lines = []
+    writer = None
+    if any(terrain.get("hasCollision") for terrain in terrains):
+        try:
+            writer = CollisionWriter(alocgen_dir)
+        except OSError as error:
+            lines.append("FAILED The ground has no collision, as alocgen can't be used: " + str(error))
+    for index, terrain in enumerate(terrains):
+        if not terrain.get("terrainData") or not terrain.get("pointDistance"):
+            continue
+        try:
+            for tile in terrain_tiles(terrain, terrain_dir, False):
+                path = os.path.join(output_dir, terrain_tile_name(terrain, tile))
+                with open(os.fsencode(path + ".PRIM"), "wb") as file:
+                    terrain_prim(tile).write(BinaryReader(file))
+                has_collision = writer is not None and bool(terrain.get("hasCollision"))
+                if has_collision:
+                    writer.write(tile.vertices, tile.triangles, path + ".ALOC")
+                bounds = [*tile.vertices.min(axis=0), *tile.vertices.max(axis=0)]
+                lines.append("TILE %d %d %d %s %d" % (index, tile.row, tile.column,
+                                                      " ".join("%.4f" % value for value in bounds), has_collision))
+                print("NAVKIT_PRIM_TERRAIN " + terrain_tile_name(terrain, tile), flush=True)
+        except Exception as error:
+            lines.append("FAILED Terrain %s: %s" % (terrain.get("name", ""), str(error).replace("\n", " ")))
+    write_converted_prims(results_path, lines)
+    return 0
 
 
 def bundled_python():
@@ -3860,6 +4083,10 @@ def main():
             convert_prim_list(arguments[0], arguments[1], [line.strip() for line in file if line.strip()],
                               arguments[3])
         return 0
+    if "--convert-terrains" in argv:
+        # blender -b -P Glacier2Glb.py -- --convert-terrains <nav.json> <folder of the TDATs and TDPKs> <output folder>
+        #     <alocgen's folder>
+        return convert_terrains(*argv[argv.index("--convert-terrains") + 1:][:4])
     log("TRACE",
         "Usage: blender -b -P Glacier2Glb.py -- <nav.json path> <output.glb path> <mesh type (ALOC | PRIM)> <LOD Mask e.g. 11111111> <Build Type (copy | instance)> <Culling enabled (true | false)> <apply textures (true | false)> <debug logs enabled (true | false)>",
         "main")

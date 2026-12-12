@@ -60,7 +60,10 @@ set(UTIL_SOURCES
         util/ErrorHandler.cpp
         util/FileUtil.cpp
         util/FilteredListPicker.cpp
+        util/FirstLightMaterials.cpp
         util/GlacierBrick.cpp
+        util/GlacierMaterial.cpp
+        util/GlacierTexture.cpp
         util/GfxMapAlignment.cpp
         util/GfxMapLayerSwf.cpp
         util/GfxMapStyle.cpp
@@ -267,6 +270,9 @@ if (NOT APPLE)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${FFDEC_RUNTIME_DIR}"
             "$<TARGET_FILE_DIR:NavKit>/ffdec"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${ALOCGEN_RUNTIME_DIR}"
+            "$<TARGET_FILE_DIR:NavKit>/alocgen"
             COMMENT "Copying runtime files to build output directory..."
             VERBATIM
     )
@@ -290,6 +296,7 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(TARGETS NavKit RUNTIME DESTINATION bin)
     install(FILES $<TARGET_FILE:navkit-rpkg-lib> DESTINATION bin)
     install(FILES ${RUNTIME_FILE_DEPENDENCIES} DESTINATION bin)
+    install(DIRECTORY "${ALOCGEN_RUNTIME_DIR}/" DESTINATION bin/alocgen)
 elseif (APPLE)
     install(TARGETS NavKit BUNDLE DESTINATION .)
     install(DIRECTORY "${FFDEC_RUNTIME_DIR}/"

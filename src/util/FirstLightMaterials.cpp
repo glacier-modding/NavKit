@@ -1,0 +1,638 @@
+#include "../../include/NavKit/util/FirstLightMaterials.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <sstream>
+#include <stdexcept>
+
+#include "../../include/NavKit/model/Json.h"
+#include "../../include/NavKit/module/Logger.h"
+#include "../../include/NavKit/module/Rpkg.h"
+#include "../../include/NavKit/module/Scene.h"
+#include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/Threading.h"
+
+namespace {
+    using GlacierMaterial::Material;
+    using GlacierMaterial::Surface;
+    using GlacierTexture::Format;
+    using GlacierTexture::Image;
+    using GlacierTexture::Texture;
+
+    // The widest and highest image that NavKit carries over.
+    constexpr uint16_t MAX_SIDE = 1024;
+    constexpr uint16_t SCENE_MAX_SIDE = 512; // in the scene mesh, which the viewer holds whole
+
+    constexpr uint32_t SCENE_TILE_SIDE = 1024; // the pixels to a side of a tile of the ground
+
+    // Textures of HITMAN 3's chunk0 for what a First Light material has no texture for.
+    constexpr const char* HITMAN_GREY = "003D6525BEE360E1";
+    constexpr const char* HITMAN_FLAT_NORMAL = "0039EC1A8B799A9A";
+    constexpr const char* HITMAN_NO_SPECULAR = "006BC76DF396C49E";
+
+    // navkit-rpkg-lib converts TEXTs to TGA. It writes a resource as it is when it is asked for a type it doesn't know,
+    // and names the file so.
+    constexpr const char* RAW_TEXT = "RAWT";
+
+    std::vector<uint8_t> readFile(const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error(path.filename().string() + " is not in the game's files");
+        }
+        return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    }
+
+    void writeFile(const std::filesystem::path& path, const void* data, const size_t size) {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        if (!file) {
+            throw std::runtime_error("could not write '" + path.string() + "'");
+        }
+    }
+
+    uint8_t byteOf(const float value) {
+        return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
+    }
+
+    // The value of a texture, at half pixels when it is smaller than the other one it is used with.
+    std::array<float, 4> sample(const Image& image, const float u, const float v) {
+        const float x = u * static_cast<float>(image.width) - 0.5f;
+        const float y = v * static_cast<float>(image.height) - 0.5f;
+        const float left = std::floor(x);
+        const float top = std::floor(y);
+        const auto wrap = [](const float at, const uint32_t size) {
+            const auto wrapped = static_cast<int64_t>(at) % static_cast<int64_t>(size);
+            return static_cast<size_t>(wrapped < 0 ? wrapped + size : wrapped);
+        };
+        const std::array<size_t, 2> xs{wrap(left, image.width), wrap(left + 1, image.width)};
+        const std::array<size_t, 2> ys{wrap(top, image.height), wrap(top + 1, image.height)};
+        std::array<float, 4> value{};
+        for (size_t row = 0; row < 2; ++row) {
+            for (size_t column = 0; column < 2; ++column) {
+                const float weight = (column == 0 ? 1 - (x - left) : x - left) * (row == 0 ? 1 - (y - top) : y - top);
+                const uint8_t* pixel = &image.rgba[(ys[row] * image.width + xs[column]) * 4];
+                for (size_t channel = 0; channel < 4; ++channel) {
+                    value[channel] += weight * static_cast<float>(pixel[channel]) / 255.0f;
+                }
+            }
+        }
+        return value;
+    }
+
+    // What to make of a First Light texture or two.
+    struct Recipe {
+        enum class Kind {
+            Same, // the texture as it is
+            Opaque, // a texture without its alpha
+            CutOut, // a texture that is blended, with the alpha it is cut out by
+            MetalDiffuse, // a base color without what is metal
+            MetalSpecular, // the specular color and gloss of a base color and a specular, roughness and metallic
+        };
+        Kind kind = Kind::Same;
+        std::string first;
+        std::string second;
+
+        [[nodiscard]] std::string name() const {
+            switch (kind) {
+            case Kind::Opaque:
+                return first + "_opaque";
+            case Kind::CutOut:
+                return first + "_cutout";
+            case Kind::MetalDiffuse:
+                return first + "_" + second + "_diffuse";
+            case Kind::MetalSpecular:
+                return first + "_" + second + "_specular";
+            default:
+                return first;
+            }
+        }
+        [[nodiscard]] bool empty() const {
+            return first.empty();
+        }
+    };
+
+    struct Recipes {
+        Recipe diffuse;
+        Recipe normal;
+        Recipe specular;
+    };
+
+    Recipes recipesOf(const Surface& surface, const bool forScene) {
+        using Kind = Recipe::Kind;
+        Recipes recipes;
+        recipes.normal.first = surface.normal;
+        recipes.diffuse.first = surface.diffuse;
+        if (surface.isBlended) {
+            recipes.diffuse.kind = Kind::CutOut;
+        } else if (forScene && !surface.cutsOut) {
+            // Blender and the viewer cut out by the alpha of any texture.
+            recipes.diffuse.kind = Kind::Opaque;
+        }
+        if (!surface.isMetallic) {
+            recipes.specular.first = surface.specular;
+        } else if (!surface.specular.empty()) {
+            recipes.specular = {Kind::MetalSpecular, surface.diffuse, surface.specular};
+            // Blender and the viewer show a metal best in its own color.
+            if (!forScene && !surface.isBlended) {
+                recipes.diffuse = {Kind::MetalDiffuse, surface.diffuse, surface.specular};
+            }
+        }
+        return recipes;
+    }
+
+    struct Cooked {
+        Texture texture; // when it is the game's own
+        Image image; // when NavKit made it
+        Format format = Format::BC1;
+    };
+
+    Cooked cook(const Recipe& recipe, const FirstLightMaterials::Textures& textures, const uint16_t maxSide) {
+        using Kind = Recipe::Kind;
+        Cooked cooked;
+        const Texture first = textures.load(recipe.first, maxSide);
+        if (recipe.kind == Kind::Same) {
+            cooked.texture = first;
+            return cooked;
+        }
+        Image base = GlacierTexture::decode(first);
+        const size_t pixels = static_cast<size_t>(base.width) * base.height;
+        if (recipe.kind == Kind::Opaque) {
+            for (size_t pixel = 0; pixel < pixels; ++pixel) {
+                base.rgba[pixel * 4 + 3] = 255;
+            }
+            cooked.image = std::move(base);
+            return cooked;
+        }
+        if (recipe.kind == Kind::CutOut) {
+            bool hasAlpha = false;
+            for (size_t pixel = 0; pixel < pixels && !hasAlpha; ++pixel) {
+                hasAlpha = base.rgba[pixel * 4 + 3] < 250;
+            }
+            for (size_t pixel = 0; pixel < pixels && !hasAlpha; ++pixel) {
+                // Without alpha it is added to what is behind it, so black is nothing.
+                uint8_t* rgba = &base.rgba[pixel * 4];
+                rgba[3] = std::max({rgba[0], rgba[1], rgba[2]});
+            }
+            cooked.image = std::move(base);
+            cooked.format = Format::BC3;
+            return cooked;
+        }
+        const Image srm = GlacierTexture::decode(textures.load(recipe.second, maxSide));
+        const bool sameSize = srm.width == base.width && srm.height == base.height;
+        // The largest of both, as either may have the detail.
+        Image out{std::max(base.width, srm.width), std::max(base.height, srm.height), {}};
+        out.rgba.resize(static_cast<size_t>(out.width) * out.height * 4);
+        bool hasAlpha = false;
+        for (uint32_t y = 0; y < out.height; ++y) {
+            for (uint32_t x = 0; x < out.width; ++x) {
+                const size_t at = (static_cast<size_t>(y) * out.width + x) * 4;
+                std::array<float, 4> color{};
+                std::array<float, 4> surface{};
+                if (sameSize) {
+                    for (size_t channel = 0; channel < 4; ++channel) {
+                        color[channel] = static_cast<float>(base.rgba[at + channel]) / 255.0f;
+                        surface[channel] = static_cast<float>(srm.rgba[at + channel]) / 255.0f;
+                    }
+                } else {
+                    const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(out.width);
+                    const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(out.height);
+                    color = sample(base, u, v);
+                    surface = sample(srm, u, v);
+                }
+                const auto [specular, roughness, metallic, unused] = surface;
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    const float linear = GlacierTexture::toLinear(color[channel]);
+                    // A surface that isn't metal reflects 4% of the light, in white, at a specular of 0.5.
+                    const float value = recipe.kind == Kind::MetalDiffuse
+                        ? linear * (1 - metallic)
+                        : 0.08f * specular * (1 - metallic) + linear * metallic;
+                    out.rgba[at + channel] = byteOf(GlacierTexture::toSrgb(value));
+                }
+                const float alpha = recipe.kind == Kind::MetalDiffuse ? color[3] : 1 - roughness;
+                out.rgba[at + 3] = byteOf(alpha);
+                hasAlpha |= out.rgba[at + 3] < 250;
+            }
+        }
+        cooked.image = std::move(out);
+        cooked.format = hasAlpha ? Format::BC3 : Format::BC1;
+        return cooked;
+    }
+
+    void writeHitmanTexture(const std::string& name, const Texture& texture, const std::filesystem::path& content) {
+        const GlacierTexture::Resource resource = GlacierTexture::write(texture);
+        const auto write = [&](const std::string& path, const std::string& type, const std::vector<uint8_t>& data,
+                               const std::vector<std::pair<std::string, std::string>>& references) {
+            const std::filesystem::path file =
+                content / (GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3) + "." + type);
+            writeFile(file, data.data(), data.size());
+            const std::string meta =
+                GlacierBrick::referencingMetaJson(path, type, data.size(), resource.videoMemory, references);
+            writeFile(file.string() + ".meta.json", meta.data(), meta.size());
+        };
+        const std::string texd = FirstLightMaterials::texturePath(name, "pc_mipblock1");
+        write(texd, "TEXD", resource.texd, {});
+        write(FirstLightMaterials::texturePath(name, "pc_texture"), "TEXT", resource.text, {{texd, "9F"}});
+    }
+
+    void writeHitmanMaterial(const std::string& path, const GlacierMaterial::HitmanMaterial& material,
+        const std::filesystem::path& content) {
+        const std::filesystem::path file = content / (GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3) + ".MATI");
+        writeFile(file, material.data.data(), material.data.size());
+        const std::string meta =
+            GlacierBrick::referencingMetaJson(path, "MATI", material.data.size(), 0xFFFFFFFF, material.references);
+        writeFile(file.string() + ".meta.json", meta.data(), meta.size());
+    }
+
+    // Cooks each of the recipes once, in parallel, and gives it to @p write. Returns the names of those that worked.
+    template <typename Write> std::set<std::string> cookAll(const std::map<std::string, Recipe>& recipes,
+        const FirstLightMaterials::Textures& textures, const uint16_t maxSide, std::vector<std::string>& failures,
+        const Write& write) {
+        const std::vector<std::pair<std::string, Recipe>> list(recipes.begin(), recipes.end());
+        std::set<std::string> written;
+        std::mutex mutex;
+        Threading::parallelFor(list.size(), [&](const size_t index) {
+            const auto& [name, recipe] = list[index];
+            try {
+                write(name, cook(recipe, textures, maxSide));
+                const std::lock_guard lock(mutex);
+                written.insert(name);
+            } catch (const std::exception& error) {
+                const std::lock_guard lock(mutex);
+                failures.push_back(name + ": " + error.what());
+            }
+        });
+        std::ranges::sort(failures);
+        return written;
+    }
+
+    std::map<std::string, Recipe> allRecipes(const std::map<std::string, Recipes>& materials) {
+        std::map<std::string, Recipe> recipes;
+        for (const auto& [hash, material] : materials) {
+            for (const Recipe& recipe : {material.diffuse, material.normal, material.specular}) {
+                if (!recipe.empty()) {
+                    recipes.emplace(recipe.name(), recipe);
+                }
+            }
+        }
+        return recipes;
+    }
+
+    // A normal map with the third channel, which the game's shaders work out.
+    void addNormalZ(Image& image) {
+        for (size_t at = 0; at < image.rgba.size(); at += 4) {
+            const float x = static_cast<float>(image.rgba[at]) / 127.5f - 1;
+            const float y = static_cast<float>(image.rgba[at + 1]) / 127.5f - 1;
+            image.rgba[at + 2] = byteOf(std::sqrt(std::max(0.0f, 1 - x * x - y * y)) / 2 + 0.5f);
+            image.rgba[at + 3] = 255;
+        }
+    }
+} // namespace
+
+namespace FirstLightMaterials {
+    std::string texturePath(const std::string& name, const std::string& platformExtension) {
+        return GlacierBrick::convertedPath(GlacierBrick::GAME_KNT, "textures", name, "texture", platformExtension);
+    }
+
+    std::string materialPath(const std::string& name) {
+        return GlacierBrick::convertedPath(GlacierBrick::GAME_KNT, "materials", name, "mi", "pc_mi");
+    }
+
+    std::map<std::string, Material> read(const std::set<std::string>& hashes, const std::filesystem::path& folder) {
+        std::map<std::string, Material> materials;
+        if (hashes.empty()) {
+            return materials;
+        }
+        std::filesystem::create_directories(folder);
+        const std::vector<std::string> list(hashes.begin(), hashes.end());
+        Rpkg::extractResourcesFromRpkgs(list, "MATI", folder);
+        std::mutex mutex;
+        Threading::parallelFor(list.size(), [&](const size_t index) {
+            const std::string& hash = list[index];
+            try {
+                Material material =
+                    GlacierMaterial::parseFirstLight(readFile(folder / (hash + ".MATI")), Rpkg::references(hash));
+                const std::lock_guard lock(mutex);
+                materials.emplace(hash, std::move(material));
+            } catch (const std::exception& error) {
+                Logger::log(NK_WARN, "Could not read material %s: %s.", hash.c_str(), error.what());
+            }
+        });
+        return materials;
+    }
+
+    Textures::Textures(const std::set<std::string>& hashes, std::filesystem::path folder) : folder(std::move(folder)) {
+        if (hashes.empty()) {
+            return;
+        }
+        std::filesystem::create_directories(this->folder);
+        const std::vector<std::string> list(hashes.begin(), hashes.end());
+        Rpkg::extractResourcesFromRpkgs(list, RAW_TEXT, this->folder);
+        std::mutex mutex;
+        std::set<std::string> neededTexds;
+        Threading::parallelFor(list.size(), [&](const size_t index) {
+            // A TEXT references only its TEXD, if it has one.
+            const std::vector<std::string> references = Rpkg::references(list[index]);
+            if (!references.empty() && !references.front().empty()) {
+                const std::lock_guard lock(mutex);
+                texds[list[index]] = references.front();
+                neededTexds.insert(references.front());
+            }
+        });
+        if (!neededTexds.empty()) {
+            Rpkg::extractResourcesFromRpkgs({neededTexds.begin(), neededTexds.end()}, "TEXD", this->folder);
+        }
+    }
+
+    Texture Textures::load(const std::string& hash, const uint16_t maxSide) const {
+        std::vector<uint8_t> texd;
+        if (const auto found = texds.find(hash); found != texds.end()) {
+            texd = readFile(folder / (found->second + ".TEXD"));
+        }
+        Texture texture = GlacierTexture::read(readFile(folder / (hash + "." + RAW_TEXT)), texd, true);
+        GlacierTexture::limitSize(texture, maxSide);
+        return texture;
+    }
+
+    std::set<std::string> texturesOf(const std::map<std::string, Material>& materials) {
+        std::set<std::string> textures;
+        for (const auto& [hash, material] : materials) {
+            const Surface surface = GlacierMaterial::surfaceOf(material);
+            textures.insert({surface.diffuse, surface.normal, surface.specular});
+            for (const GlacierMaterial::Layer& layer : GlacierMaterial::layersOf(material)) {
+                textures.insert(layer.baseColor);
+            }
+        }
+        textures.erase("");
+        return textures;
+    }
+
+    Written writeMod(const std::map<std::string, Material>& materials, const Textures& textures,
+        const std::filesystem::path& content) {
+        Written result;
+        std::filesystem::create_directories(content);
+        std::map<std::string, Recipes> recipes;
+        for (const auto& [hash, material] : materials) {
+            recipes[hash] = recipesOf(GlacierMaterial::surfaceOf(material), false);
+        }
+        const std::set<std::string> written = cookAll(allRecipes(recipes), textures, MAX_SIDE, result.failures,
+            [&](const std::string& name, const Cooked& cooked) {
+                writeHitmanTexture(name,
+                    cooked.image.rgba.empty() ? cooked.texture
+                                              : GlacierTexture::encode(cooked.image, cooked.format, true),
+                    content);
+            });
+        result.textures = written.size();
+        const auto pathOf = [&](const Recipe& recipe, const std::string& fallback) {
+            return !recipe.empty() && written.contains(recipe.name()) ? texturePath(recipe.name(), "pc_texture")
+                                                                      : fallback;
+        };
+        for (const auto& [hash, material] : materials) {
+            const Recipes& own = recipes[hash];
+            const std::string path = materialPath(hash);
+            writeHitmanMaterial(path,
+                GlacierMaterial::hitmanMaterial(hash, GlacierMaterial::surfaceOf(material),
+                    pathOf(own.diffuse, HITMAN_GREY), pathOf(own.normal, HITMAN_FLAT_NORMAL),
+                    pathOf(own.specular, HITMAN_NO_SPECULAR)),
+                content);
+            result.paths[hash] = path;
+        }
+        return result;
+    }
+
+    std::vector<std::string> writeScene(const std::map<std::string, Material>& materials, const Textures& textures,
+        const std::filesystem::path& folder) {
+        std::vector<std::string> failures;
+        std::filesystem::create_directories(folder);
+        std::map<std::string, Recipes> recipes;
+        for (const auto& [hash, material] : materials) {
+            recipes[hash] = recipesOf(GlacierMaterial::surfaceOf(material), true);
+        }
+        std::set<std::string> normals;
+        for (const auto& [hash, own] : recipes) {
+            normals.insert(own.normal.name());
+        }
+        const std::set<std::string> written = cookAll(allRecipes(recipes), textures, SCENE_MAX_SIDE, failures,
+            [&](const std::string& name, const Cooked& cooked) {
+                Image image = cooked.image.rgba.empty() ? GlacierTexture::decode(cooked.texture) : cooked.image;
+                if (normals.contains(name)) {
+                    addNormalZ(image);
+                }
+                GlacierTexture::writePng(image, folder / (name + ".png"));
+            });
+        std::ostringstream json;
+        json << "{";
+        for (const auto& [hash, own] : recipes) {
+            const auto name = [&](const Recipe& recipe) {
+                return !recipe.empty() && written.contains(recipe.name()) ? recipe.name() : std::string();
+            };
+            json << (json.tellp() > 1 ? "," : "") << '"' << hash << R"(":{"diffuse":")" << name(own.diffuse)
+                 << R"(","normal":")" << name(own.normal) << R"(","specular":")" << name(own.specular) << "\"}";
+        }
+        json << "}";
+        const std::string text = json.str();
+        writeFile(folder / SCENE_MATERIALS_FILE, text.data(), text.size());
+        return failures;
+    }
+
+    std::string terrainMaterial(const std::string& terrainData) {
+        static const std::map<std::string, std::string> materials{
+            {"01EB057F903D4483", "0157595B8484587B"},
+            {"01FB81A410DC3C45", "01C576374A41772B"},
+            {"01B4078DDD860E6D", "01C576374A41772B"},
+            {"012E65AC7B6FCB3E", "0125F6C4F3E6D04E"},
+            {"010C269C80BB5348", "0125F6C4F3E6D04E"},
+            {"01DFDFA389F5AF7F", "01532BA91D9D52CE"},
+            {"01F6121A8FC56B4A", "018A75D41EB3C0C0"},
+        };
+        const auto found = materials.find(terrainData);
+        return found == materials.end() ? "" : found->second;
+    }
+
+    std::string terrainTileName(const std::string& terrainData, const size_t row, const size_t column) {
+        return terrainData + "_" + std::to_string(row) + "_" + std::to_string(column);
+    }
+
+    void writeModTile(const std::string& name, const Image& image, const std::filesystem::path& content) {
+        writeHitmanTexture(name, GlacierTexture::encode(image, Format::BC1, true), content);
+        writeHitmanMaterial(materialPath(name),
+            GlacierMaterial::hitmanMaterial(
+                name, {}, texturePath(name, "pc_texture"), HITMAN_FLAT_NORMAL, HITMAN_NO_SPECULAR),
+            content);
+    }
+
+    void extractScene(const std::filesystem::path& folder, const std::filesystem::path& terrainFolder) {
+        const ::Scene& scene = ::Scene::getInstance();
+        std::set<std::string> hashes;
+        for (const Json::Mesh& mesh : scene.meshes) {
+            if (const auto found = scene.primMatis.find(mesh.primHash); found != scene.primMatis.end()) {
+                hashes.insert(found->second.matiHashes.begin(), found->second.matiHashes.end());
+            }
+        }
+        // Earlier files may be of another scene's terrain.
+        std::error_code error;
+        std::filesystem::remove_all(folder, error);
+        const std::filesystem::path work = folder / "packages";
+        const std::map<std::string, Material> materials = read(hashes, work);
+        Logger::log(
+            NK_INFO, "Extracting the textures of %zu materials from 007 First Light's packages...", materials.size());
+        const Textures textures(texturesOf(materials), work);
+        const std::vector<std::string> failures = writeScene(materials, textures, folder);
+        for (const std::string& failure : failures) {
+            Logger::log(NK_WARN, "Could not extract texture %s.", failure.c_str());
+        }
+        paintTerrains(
+            scene.terrains, terrainFolder, work, SCENE_TILE_SIDE, [&](const std::string& name, const Image& image) {
+                GlacierTexture::writePng(image, folder / (name + ".png"));
+            });
+        std::filesystem::remove_all(work, error);
+        Logger::log(NK_INFO, "Finished extracting the scene's textures.");
+    }
+
+    void paintTerrains(const std::vector<Json::Terrain>& terrains, const std::filesystem::path& terrainFolder,
+        const std::filesystem::path& work, const uint32_t side,
+        const std::function<void(const std::string&, const Image&)>& write) {
+        std::set<std::string> painted;
+        for (const Json::Terrain& terrain : terrains) {
+            const std::string hash = terrainMaterial(terrain.terrainData);
+            if (terrain.terrainData.empty() || !painted.insert(terrain.terrainData).second) {
+                continue;
+            }
+            if (hash.empty()) {
+                Logger::log(
+                    NK_WARN, "NavKit doesn't know the material of terrain %s, so it is grey.", terrain.name.c_str());
+                continue;
+            }
+            try {
+                const std::map<std::string, Material> materials = read({hash}, work);
+                if (materials.empty()) {
+                    continue; // logged
+                }
+                Logger::log(NK_INFO, "Painting the ground of terrain %s...", terrain.name.c_str());
+                const Textures textures(texturesOf(materials), work);
+                const TerrainPainter painter(materials.begin()->second, textures, terrain, terrainFolder);
+                Threading::parallelFor(painter.rows() * painter.columns(), [&](const size_t index) {
+                    const size_t row = index / painter.columns();
+                    const size_t column = index % painter.columns();
+                    if (const Image image = painter.paint(row, column, side); !image.rgba.empty()) {
+                        write(terrainTileName(terrain.terrainData, row, column), image);
+                    }
+                });
+            } catch (const std::exception& error) {
+                Logger::log(
+                    NK_WARN, "Could not paint the ground of terrain %s: %s.", terrain.name.c_str(), error.what());
+            }
+        }
+    }
+
+    TerrainPainter::TerrainPainter(const Material& material, const Textures& textures, const Json::Terrain& terrain,
+        const std::filesystem::path& terrainFolder) : grid(TerrainData::readLayers(terrain, terrainFolder)) {
+        const std::vector<GlacierMaterial::Layer> ground = GlacierMaterial::layersOf(material);
+        if (ground.empty()) {
+            throw std::runtime_error("its material has no layers");
+        }
+        layers.resize(ground.size());
+        Threading::parallelFor(ground.size(), [&](const size_t index) {
+            LayerImage& layer = layers[index];
+            layer.transform = ground[index].transform;
+            for (size_t channel = 0; channel < 3; ++channel) {
+                layer.color[channel] = ground[index].color[channel] * ground[index].brightness * 2;
+            }
+            if (ground[index].baseColor.empty()) {
+                return;
+            }
+            const Texture texture = textures.load(ground[index].baseColor, MAX_SIDE);
+            for (size_t mip = 0; mip < texture.mips.size(); ++mip) {
+                layer.mips.push_back(GlacierTexture::decode(texture, mip));
+            }
+        });
+    }
+
+    size_t TerrainPainter::rows() const {
+        return static_cast<size_t>(std::ceil(static_cast<float>(grid.height - 1) * grid.pointDistance / tileSize));
+    }
+
+    size_t TerrainPainter::columns() const {
+        return static_cast<size_t>(std::ceil(static_cast<float>(grid.width - 1) * grid.pointDistance / tileSize));
+    }
+
+    Image TerrainPainter::paint(const size_t row, const size_t column, const uint32_t side) const {
+        const float pixelSize = tileSize / static_cast<float>(side);
+        // A terrain is centred on its entity.
+        const float originX = -static_cast<float>(grid.width - 1) * grid.pointDistance / 2;
+        const float originY = -static_cast<float>(grid.height - 1) * grid.pointDistance / 2;
+        // The image of each layer whose pixels are as large as the ground's.
+        std::vector<const Image*> images(layers.size());
+        for (size_t index = 0; index < layers.size(); ++index) {
+            const LayerImage& layer = layers[index];
+            if (layer.mips.empty()) {
+                continue;
+            }
+            const float repeats = std::max(
+                std::hypot(layer.transform[0], layer.transform[4]), std::hypot(layer.transform[1], layer.transform[5]));
+            const float texels = repeats * pixelSize * static_cast<float>(layer.mips.front().width);
+            const auto mip = static_cast<size_t>(std::max(0.0f, std::round(std::log2(std::max(texels, 1.0f)))));
+            images[index] = &layer.mips[std::min(mip, layer.mips.size() - 1)];
+        }
+        Image out{side, side, std::vector<uint8_t>(static_cast<size_t>(side) * side * 4)};
+        std::vector<float> weights(layers.size());
+        std::vector<size_t> used;
+        bool hasGround = false;
+        for (uint32_t pixelY = 0; pixelY < side; ++pixelY) {
+            for (uint32_t pixelX = 0; pixelX < side; ++pixelX) {
+                const float x = static_cast<float>(column) * tileSize + (static_cast<float>(pixelX) + 0.5f) * pixelSize;
+                const float y = static_cast<float>(row) * tileSize + (static_cast<float>(pixelY) + 0.5f) * pixelSize;
+                const float gridX = std::min(x / grid.pointDistance, static_cast<float>(grid.width - 1));
+                const float gridY = std::min(y / grid.pointDistance, static_cast<float>(grid.height - 1));
+                const auto left = std::min(static_cast<size_t>(gridX), grid.width - 2);
+                const auto top = std::min(static_cast<size_t>(gridY), grid.height - 2);
+                const float rightShare = gridX - static_cast<float>(left);
+                const float bottomShare = gridY - static_cast<float>(top);
+                used.clear();
+                float total = 0;
+                for (size_t corner = 0; corner < 4; ++corner) {
+                    const size_t cornerX = corner & 1;
+                    const size_t cornerY = corner >> 1;
+                    const float share =
+                        (cornerX != 0 ? rightShare : 1 - rightShare) * (cornerY != 0 ? bottomShare : 1 - bottomShare);
+                    const size_t point = ((top + cornerY) * grid.width + left + cornerX) * 4;
+                    for (size_t slot = 0; slot < 4; ++slot) {
+                        const size_t layer = grid.layers[point + slot];
+                        const float weight = share * static_cast<float>(grid.weights[point + slot]);
+                        if (weight <= 0 || layer >= layers.size() || images[layer] == nullptr) {
+                            continue;
+                        }
+                        if (weights[layer] == 0) {
+                            used.push_back(layer);
+                        }
+                        weights[layer] += weight;
+                        total += weight;
+                    }
+                }
+                std::array<float, 3> color{};
+                for (const size_t index : used) {
+                    const LayerImage& layer = layers[index];
+                    const std::array<float, 8>& m = layer.transform;
+                    const float u = (x + originX) * m[0] + (y + originY) * m[1] + m[3];
+                    const float v = (x + originX) * m[4] + (y + originY) * m[5] + m[7];
+                    const std::array<float, 4> texel = sample(*images[index], u, v);
+                    for (size_t channel = 0; channel < 3; ++channel) {
+                        // Squares and roots are close enough to sRGB's curve here, and a lot faster.
+                        color[channel] +=
+                            weights[index] / total * texel[channel] * texel[channel] * layer.color[channel];
+                    }
+                    weights[index] = 0;
+                }
+                hasGround |= !used.empty();
+                uint8_t* pixel = &out.rgba[(static_cast<size_t>(pixelY) * side + pixelX) * 4];
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    pixel[channel] = byteOf(std::sqrt(std::max(0.0f, color[channel])));
+                }
+                pixel[3] = 255;
+            }
+        }
+        return hasGround ? out : Image{};
+    }
+} // namespace FirstLightMaterials

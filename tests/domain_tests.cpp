@@ -1,6 +1,8 @@
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
 #include "../include/NavKit/util/GlacierBrick.h"
+#include "../include/NavKit/util/GlacierMaterial.h"
+#include "../include/NavKit/util/GlacierTexture.h"
 #include "../include/NavKit/util/SceneLighting.h"
 #include "../include/NavKit/util/TerrainData.h"
 #include "../include/NavKit/util/Threading.h"
@@ -59,6 +61,7 @@
 #include <assimp/postprocess.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -68,6 +71,7 @@
 #include <iterator>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <set>
 #include <memory>
 #include <sstream>
@@ -825,6 +829,171 @@ namespace {
         check(std::ranges::any_of(result.warnings,
                   [](const std::string& warning) { return warning.find("didn't convert") != std::string::npos; }),
             "the brick should warn of the meshes it left out");
+    }
+
+    void testGlacierBrickGround() {
+        GlacierBrick::Scene scene;
+        scene.game = GlacierBrick::GAME_HM3;
+        GlacierBrick::GroundTile solid;
+        solid.name = "Solid";
+        solid.prim = "[assembly:/solid.prim].pc_prim";
+        solid.aloc = "[assembly:/solid.aloc].pc_aloc";
+        solid.low = {-256.0f, 0.0f, -1.0f};
+        solid.high = {0.0f, 256.0f, 5.0f};
+        GlacierBrick::GroundTile visible = solid;
+        visible.name = "Visible";
+        visible.prim = "[assembly:/visible.prim].pc_prim";
+        visible.aloc = "";
+        GlacierBrick::Resources resources;
+        resources.ground = {solid, visible};
+        const std::string json = GlacierBrick::build(scene, resources, "Test").json;
+        check(json.find(solid.prim) != std::string::npos && json.find(visible.prim) != std::string::npos,
+            "each tile of the ground should show its PRIM");
+        check(json.find(solid.aloc) != std::string::npos &&
+                json.find(R"("m_CollisionResourceID")") == json.rfind(R"("m_CollisionResourceID")"),
+            "only a tile with an ALOC should have collision");
+    }
+
+    void testGlacierTextures() {
+        // LZ4 blocks: runs, long matches, what doesn't compress, and nothing at all.
+        std::vector<std::vector<uint8_t>> blocks{{}, {7}, std::vector<uint8_t>(70000, 3)};
+        std::vector<uint8_t> noise;
+        uint32_t state = 1;
+        for (int index = 0; index < 5000; ++index) {
+            state = state * 1664525 + 1013904223;
+            noise.push_back(static_cast<uint8_t>(state >> 24));
+        }
+        blocks.push_back(noise);
+        noise.insert(noise.end(), noise.begin(), noise.end() - 1000);
+        blocks.push_back(noise);
+        for (const std::vector<uint8_t>& block : blocks) {
+            const std::vector<uint8_t> compressed = GlacierTexture::compressLz4(block);
+            check(GlacierTexture::decompressLz4(compressed.data(), compressed.size(), block.size()) == block,
+                "an LZ4 block of " + std::to_string(block.size()) + " bytes did not round trip");
+        }
+        check(GlacierTexture::compressLz4(blocks[2]).size() < 1000, "a run should compress");
+        const std::vector<uint8_t> beforeStart{0x10, 0xAA, 0x05, 0x00};
+        bool refused = false;
+        try {
+            GlacierTexture::decompressLz4(beforeStart.data(), beforeStart.size(), 100);
+        } catch (const std::runtime_error&) {
+            refused = true;
+        }
+        check(refused, "an LZ4 match from before the start should be refused");
+
+        // Left half opaque red, right half clear green.
+        GlacierTexture::Image image{64, 32, {}};
+        for (uint32_t y = 0; y < image.height; ++y) {
+            for (uint32_t x = 0; x < image.width; ++x) {
+                const std::array<uint8_t, 4> pixel =
+                    x < 32 ? std::array<uint8_t, 4>{255, 0, 0, 255} : std::array<uint8_t, 4>{0, 255, 0, 0};
+                image.rgba.insert(image.rgba.end(), pixel.begin(), pixel.end());
+            }
+        }
+        const GlacierTexture::Texture texture = GlacierTexture::encode(image, GlacierTexture::Format::BC3, true);
+        check(texture.mips.size() == 7, "a 64 by 32 texture should have 7 images");
+        const GlacierTexture::Resource resource = GlacierTexture::write(texture);
+        GlacierTexture::Texture read = GlacierTexture::read(resource.text, resource.texd, false);
+        check(read.width == 64 && read.height == 32 && read.format == texture.format && read.mips == texture.mips,
+            "a texture did not round trip");
+        GlacierTexture::limitSize(read, 16);
+        check(read.width == 16 && read.height == 8 && read.mips.size() == 5, "the large images should be left out");
+        const GlacierTexture::Image decoded = GlacierTexture::decode(read);
+        check(decoded.width == 16 && decoded.rgba.size() == 16 * 8 * 4, "the decoded image has the wrong size");
+        check(decoded.rgba[0] > 250 && decoded.rgba[1] < 5 && decoded.rgba[3] > 250, "the left should be opaque red");
+        const size_t last = decoded.rgba.size() - 4;
+        check(decoded.rgba[last] < 5 && decoded.rgba[last + 1] > 250 && decoded.rgba[last + 3] < 5,
+            "the right should be clear green");
+
+        // A BC7 block of mode 6 whose two ends are the same colour: 7 bits a channel and a shared lowest bit.
+        std::array<uint8_t, 16> block{};
+        size_t at = 0;
+        const auto put = [&](const uint32_t value, const int bits) {
+            for (int bit = 0; bit < bits; ++bit, ++at) {
+                block[at / 8] = static_cast<uint8_t>(block[at / 8] | ((value >> bit & 1) << (at % 8)));
+            }
+        };
+        put(1 << 6, 7);
+        for (const uint32_t channel : {100u, 50u, 25u, 127u}) {
+            put(channel, 7);
+            put(channel, 7);
+        }
+        put(3, 2);
+        GlacierTexture::Texture bc7;
+        bc7.width = bc7.height = 4;
+        bc7.format = static_cast<uint16_t>(GlacierTexture::Format::BC7);
+        bc7.mips = {{block.begin(), block.end()}};
+        const GlacierTexture::Image plain = GlacierTexture::decode(bc7);
+        for (size_t pixel = 0; pixel < 16; ++pixel) {
+            check(plain.rgba[pixel * 4] == 201 && plain.rgba[pixel * 4 + 1] == 101 && plain.rgba[pixel * 4 + 2] == 51 &&
+                    plain.rgba[pixel * 4 + 3] == 255,
+                "a plain BC7 block was decoded wrongly");
+        }
+    }
+
+    void testGlacierMaterials() {
+        // A First Light MATI: flags, the names and, after them, each property's name, size, kind and values.
+        std::vector<uint8_t> mati(24);
+        const auto put = [&](const auto value, const std::optional<size_t> at = std::nullopt) {
+            const size_t offset = at.value_or(mati.size());
+            mati.resize(std::max(mati.size(), offset + sizeof(value)));
+            std::memcpy(mati.data() + offset, &value, sizeof(value));
+        };
+        const std::string names("\0mapTex_Basecolor\0mapTex_Normal\0BaseColor_Multiplier\0", 54);
+        put(uint32_t{0x9214}, 0); // lit and cut out
+        put(uint32_t{24}, 8);
+        put(static_cast<uint32_t>(names.size()), 12);
+        put(uint16_t{3}, 18);
+        mati.insert(mati.end(), names.begin(), names.end());
+        mati.resize((mati.size() + 3) / 4 * 4);
+        const auto property = [&](const std::string& name, const uint32_t kind, const uint32_t first,
+                                  const std::optional<uint32_t> second) {
+            put(static_cast<uint16_t>(names.find(name) - 1));
+            put(static_cast<uint16_t>(second ? 2 : 1));
+            put(kind);
+            put(first);
+            if (second) {
+                put(*second);
+            }
+        };
+        property("mapTex_Basecolor", 0, 1, 1); // one color texture: reference 1
+        property("mapTex_Normal", 0, 1 | 1 << 16, 0); // one normal map: reference 0
+        property("BaseColor_Multiplier", 1, std::bit_cast<uint32_t>(0.25f), std::nullopt);
+        const GlacierMaterial::Material material = GlacierMaterial::parseFirstLight(mati, {"NORMAL", "COLOR"});
+        const GlacierMaterial::Surface surface = GlacierMaterial::surfaceOf(material);
+        check(surface.isMetallic && surface.cutsOut && !surface.isBlended, "the material's kind was read wrongly");
+        check(surface.diffuse == "COLOR" && surface.normal == "NORMAL" && surface.specular.empty(),
+            "the material's textures were read wrongly");
+        checkNear(surface.brightness, 0.25f);
+        check(GlacierMaterial::layersOf(material).empty(), "a plain material has no layers");
+        for (size_t size = 0; size < mati.size(); ++size) {
+            try {
+                GlacierMaterial::parseFirstLight({mati.begin(), mati.begin() + static_cast<std::ptrdiff_t>(size)}, {});
+                check(false, "a MATI cut short should be refused");
+            } catch (const std::runtime_error& error) {
+                check(std::string(error.what()).find("MATI") != std::string::npos, error.what());
+            }
+        }
+
+        const GlacierMaterial::HitmanMaterial cutOut =
+            GlacierMaterial::hitmanMaterial("Test", surface, "DIFFUSE", "NORMAL", "SPECULAR");
+        check(cutOut.references.size() == 5 && cutOut.references[0].first == "NORMAL" &&
+                cutOut.references[1].first == "SPECULAR" && cutOut.references[2].first == "DIFFUSE",
+            "a HITMAN 3 material should reference its textures by their TXID");
+        GlacierMaterial::Surface solid = surface;
+        solid.cutsOut = false;
+        check(GlacierMaterial::hitmanMaterial("Test", solid, "D", "N", "S").references != cutOut.references,
+            "a cut-out material should have a shader of its own");
+        const std::string meta = GlacierBrick::referencingMetaJson(
+            "[assembly:/x.mi].pc_mi", "MATI", cutOut.data.size(), 0xFFFFFFFF, cutOut.references);
+        check(meta.find(R"("hash_reference_table_size":49)") != std::string::npos,
+            "five references take 4 + 5 * 9 bytes: " + meta);
+        const auto hasStoredSize = [](const std::string& type, const std::string& size) {
+            return GlacierBrick::referencingMetaJson("[assembly:/x].pc_x", type, 100, 50, {})
+                       .find(R"("hash_size":)" + size + ",") != std::string::npos;
+        };
+        check(hasStoredSize("MATI", "2147483748") && hasStoredSize("TEXT", "2147483648") && hasStoredSize("TEXD", "0"),
+            "a TEXD should be stored as it is, as HITMAN 3 streams it from the package");
     }
 
     void testJsonSceneRecordRoundTrips() {
@@ -5109,6 +5278,9 @@ void runDomainTests() {
     run("Glacier brick of a scene", testGlacierBrickBuild);
     run("Glacier brick of a First Light scene", testGlacierBrickFirstLight);
     run("Glacier brick of converted PRIMs", testGlacierBrickConvertedPrims);
+    run("Glacier brick of a terrain's ground", testGlacierBrickGround);
+    run("Glacier textures", testGlacierTextures);
+    run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);
     run("Scene lights", testSceneLights);
     run("Scene terrains", testSceneTerrains);

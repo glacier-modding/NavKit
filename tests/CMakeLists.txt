@@ -90,6 +90,7 @@ if (NAVKIT_BUILD_INTEGRATION_TESTS)
     )
     target_compile_definitions(NavKitIntegrationTests PRIVATE
             NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+            NAVKIT_TEST_ALOCGEN_DIR="${ALOCGEN_RUNTIME_DIR}"
     )
 
     # The same end-to-end run for Hitman: Absolution: the scene, GLB, .blend and NMSH.

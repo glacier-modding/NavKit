@@ -50,6 +50,9 @@ public:
     /// The hashes of all resources of the RPKG type @p rpkgType in the scanned RPKG files.
     static std::set<std::string> resourceHashesInRpkgs(const std::string& rpkgType);
 
+    /// The hashes of the resources that @p hash references, in order.
+    static std::vector<std::string> references(const std::string& hash);
+
     static std::string displayName(const std::string& hash, const std::string& ioiString);
 
     static std::string displayNameForHash(

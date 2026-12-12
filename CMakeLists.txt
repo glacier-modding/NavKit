@@ -68,6 +68,48 @@ if (UNIX)
     )
 endif ()
 
+# alocgen, with which Glacier2Glb.py writes the collision (ALOC) of the ground in HITMAN 3 mods: built by the Glacier
+# Modding Team on PhysX 3, for Windows and Linux.
+set(ALOCGEN_COMMIT "bf2ec9064a95f621ecd3642ee195f414b20b35d1")
+set(ALOCGEN_URL "https://raw.githubusercontent.com/glacier-modding/io_scene_glacier/${ALOCGEN_COMMIT}")
+set(ALOCGEN_RUNTIME_DIR "${CMAKE_BINARY_DIR}/_deps/alocgen-${ALOCGEN_COMMIT}")
+set(ALOCGEN_FILES "")
+if (WIN32)
+    list(APPEND ALOCGEN_FILES
+            "cb77b306d34d8ff25ba63eb7985dc62b4e3a3ea3e54d125e1be50500cea2802d file_aloc/alocgen.dll"
+            "ed09eda639d86c9a86898a7d46dfd7a11d8e166760f888260b048cd4636d9688 file_aloc/PhysX3_x64.dll"
+            "6f495246f558e610d2e49b085b45ad22cdb8b77a52b3c2655cb60ef91d7ea966 file_aloc/PhysX3Common_x64.dll"
+            "c265e79bb0d8ef467776983c19ea358dc0e5b0d0034970cd4d640410d3b66d3c file_aloc/PhysX3Cooking_x64.dll"
+            "4a91a786b6d023c3701d3d621911fa500bc58ac6b91e94ce9b660250ae3e7c73 file_aloc/PxFoundation_x64.dll"
+    )
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND ALOCGEN_FILES
+            "296b896a7ea18024852cd0211c08fccf9a1f431be27f41f06c2f41ed0bdd90c9 file_aloc/libalocgen.so"
+            "901c5d8b66f837add1ba4bb3a0d6d5669259ebb4e0565a435b5dce66544f01ff file_aloc/libPhysX3_x64.so"
+            "ee900f59f77096fe7fbf1afa3442024fa2d2389cc4d184060da9cc92972db48b file_aloc/libPhysX3Common_x64.so"
+            "1610ed42e059a4a4c141f11023bd6c5c8fc1d7e19e934fd6ccaeccaff40f55e6 file_aloc/libPhysX3Cooking_x64.so"
+            "e6d200725d01c2b8bac58a969636556f3af68362a8496b9b7a8ada116ee06681 file_aloc/libPxFoundation_x64.so"
+    )
+endif ()
+list(APPEND ALOCGEN_FILES
+        "e8d1393f4cf869f197befcf83e2ede403ac9811aeaa067d090552ef6f597e6a3 LICENSE"
+        "c6eabf0cfb6896f2620fb0cdfeaaa00d9c2faf16930b48172aebf14719d9a712 file_aloc/license-physx.txt"
+        "62d2d642c7d054d4fb4c9b42faad617d6c88fcd91e317f8035aa9f277cc159c3 file_aloc/license-glm.txt"
+)
+foreach (ALOCGEN_FILE IN LISTS ALOCGEN_FILES)
+    string(REPLACE " " ";" ALOCGEN_FILE "${ALOCGEN_FILE}")
+    list(GET ALOCGEN_FILE 0 ALOCGEN_FILE_SHA256)
+    list(GET ALOCGEN_FILE 1 ALOCGEN_FILE_PATH)
+    get_filename_component(ALOCGEN_FILE_NAME "${ALOCGEN_FILE_PATH}" NAME)
+    # A file that is there already, and is the right one, isn't downloaded again.
+    file(DOWNLOAD
+            "${ALOCGEN_URL}/${ALOCGEN_FILE_PATH}"
+            "${ALOCGEN_RUNTIME_DIR}/${ALOCGEN_FILE_NAME}"
+            EXPECTED_HASH "SHA256=${ALOCGEN_FILE_SHA256}"
+            TLS_VERIFY ON
+    )
+endforeach ()
+
 find_package(BZip2 REQUIRED)
 
 find_package(Freetype REQUIRED)
@@ -263,6 +305,9 @@ if(BUILD_INSTALLER AND WIN32)
         )
         install(DIRECTORY "${FFDEC_RUNTIME_DIR}/"
                 DESTINATION "ffdec"
+        )
+        install(DIRECTORY "${ALOCGEN_RUNTIME_DIR}/"
+                DESTINATION "alocgen"
         )
         set(HARVESTED_COMPONENTS_FILE "${CMAKE_CURRENT_BINARY_DIR}/HarvestedComponents.wxs")
         add_custom_command(

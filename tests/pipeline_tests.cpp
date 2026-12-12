@@ -5,8 +5,11 @@
 #include "../include/NavKit/module/BrickModExport.h"
 #include "../include/NavKit/module/Navp.h"
 #include "../include/NavKit/module/NavKitSettings.h"
+#include "../include/NavKit/module/Rpkg.h"
 #include "../include/NavKit/module/Scene.h"
+#include "../include/NavKit/util/FirstLightMaterials.h"
 #include "../include/NavKit/util/GlacierBrick.h"
+#include "../include/NavKit/util/TerrainData.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +21,7 @@
 #include <optional>
 #include <set>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -47,6 +51,9 @@ namespace {
         /// For 007 First Light: leave HITMAN running in the mod's scene, and restore Simple Mod Framework once it is
         /// closed.
         bool keepPlaying = false;
+        /// For 007 First Light: only write the mod and build the scene mesh with textures, to the
+        /// folders "mod" and "scene-mesh" in the output directory.
+        bool exportOnly = false;
     };
 
     std::filesystem::path makeRunDirectory(const std::filesystem::path& outputRoot) {
@@ -64,10 +71,13 @@ namespace {
         std::string hitman3;
         std::string existingRun;
         bool keepPlaying = false;
+        bool exportOnly = false;
         for (int index = 1; index < argc; ++index) {
             const std::string_view argument(argv[index]);
             if (argument == "--keep-playing") {
                 keepPlaying = true;
+            } else if (argument == "--export-only") {
+                exportOnly = true;
             } else if (argument == "--hitman3") {
                 require(index + 1 < argc, "--hitman3 requires HITMAN 3's folder.");
                 hitman3 = argv[++index];
@@ -102,7 +112,7 @@ namespace {
         require(positionalArguments.size() <= 3,
             "Usage: NavKitIntegrationTests [Hitman installation directory] [blender.exe] [output directory] "
             "[--gameversion steam] [--game hm3|knt] [--hitman3 <HITMAN 3 folder>] [--existing-run <run folder>] "
-            "[--keep-playing] "
+            "[--keep-playing] [--export-only] "
             "[--interactivemode true|false]");
         require(gameVersion == "steam", "Unsupported game version '" + gameVersion + "'; only 'steam' is supported.");
         require(game == "hm3" || game == "knt", "Unsupported game '" + game + "'; use hm3 or knt.");
@@ -133,7 +143,7 @@ namespace {
         }
         return {std::filesystem::u8path(hitman), std::filesystem::u8path(blender), std::filesystem::u8path(output),
             gameVersion, interactiveMode, game, std::filesystem::u8path(hitman3), std::filesystem::u8path(existingRun),
-            keepPlaying};
+            keepPlaying, exportOnly};
     }
 
     // Exports the scene as a brick, and checks that its meshes are named by templates that the game has: each mesh's
@@ -313,6 +323,101 @@ namespace {
         mod.restore();
     }
 
+    // Without a wxWidgets application, NavKit's CommandRunner can't start Blender.
+    bool runBlenderFromTest(const std::vector<std::string>& arguments, const std::filesystem::path& logFile) {
+        std::vector<std::wstring> wideArguments;
+        for (const std::string& argument : arguments) {
+            // The script is read from the source folder, as the tests have no copy beside them.
+            const std::filesystem::path path = std::filesystem::u8path(argument);
+            wideArguments.push_back(path.filename() == "Glacier2Glb.py" ? resourceFile("Glacier2Glb.py").wstring()
+                    : path.filename() == "alocgen" ? std::filesystem::u8path(NAVKIT_TEST_ALOCGEN_DIR).wstring()
+                                                   : path.wstring());
+        }
+        unsigned long exitCode = 0;
+        const CommandResult result =
+            runLoggedCommand(std::filesystem::u8path(NavKitSettings::getInstance().blenderPath), wideArguments,
+                logFile.parent_path(), logFile, std::chrono::minutes(30), exitCode);
+        return result == CommandResult::Finished && exitCode == 0;
+    }
+
+    // Builds the loaded 007 First Light scene's PRIM scene mesh with its textures, in @p folder.
+    void buildTexturedFirstLightSceneMesh(const std::filesystem::path& scenePath, const std::filesystem::path& folder) {
+        std::cout << "[integration] Building the scene mesh with textures in " << folder.string() << "...\n";
+        const Scene& scene = Scene::getInstance();
+        std::filesystem::create_directories(folder);
+        std::set<std::string> prims;
+        for (const Json::Mesh& mesh : scene.meshes) {
+            prims.insert(mesh.primHash);
+        }
+        Rpkg::extractResourcesFromRpkgs({prims.begin(), prims.end()}, "PRIM", folder / "prim");
+        TerrainData::extract(scene.terrains, false, folder / TerrainData::FOLDER_NAME);
+        FirstLightMaterials::extractScene(
+            folder / FirstLightMaterials::SCENE_FOLDER, folder / TerrainData::FOLDER_NAME);
+        const std::filesystem::path glb = folder / "output.glb";
+        require(runBlenderFromTest({"-b", "--factory-startup", "-P", "Glacier2Glb.py", "--", scenePath.string(),
+                                       glb.string(), "PRIM", "11111111", "instance", "false", "true"},
+                    folder / "Glacier2Glb.log"),
+            "Glacier2Glb.py failed; see its log in " + folder.string() + ".");
+        // The GLB's JSON names the images of its materials.
+        const std::vector<char> data = NavKit::Bulk::readBinaryFile(glb);
+        const std::string text(data.begin(), data.end());
+        const std::regex image(R"(knt-textures[^"]*\.png)");
+        const auto images = std::distance(std::sregex_iterator(text.begin(), text.end(), image), {});
+        std::cout << "[integration] The scene mesh has " << images << " textures.\n";
+        require(images > 0, "The scene mesh has no textures.");
+    }
+
+    // Exports the loaded 007 First Light scene as a HITMAN 3 mod to @p modDirectory, and checks that the mod has what
+    // its entities and resources name.
+    BrickModExport::Exported exportFirstLightMod(const std::filesystem::path& modDirectory, const std::string& name) {
+        BrickModExport::getInstance().runBlender = runBlenderFromTest;
+        std::cout << "[integration] Exporting the scene as a HITMAN 3 mod to " << modDirectory.string() << "...\n";
+        const BrickModExport::Exported exported =
+            BrickModExport::getInstance().exportMod(modDirectory, name, Scene::GAME_HM3);
+        for (const std::string& warning : exported.warnings) {
+            std::cout << "[integration] Warning: " << warning << '\n';
+        }
+        std::cout << "[integration] The mod has " << exported.meshCount << " meshes and " << exported.primsConverted
+                  << " converted PRIMs (" << exported.primsNotConverted << " not converted).\n";
+        require(exported.primsConverted > 0, "No PRIMs were converted.");
+        require(exported.meshCount > 0, "The mod's brick has no meshes.");
+        const std::filesystem::path content = modDirectory / "content" / BrickModExport::contentChunk(Scene::GAME_HM3);
+        const size_t prims = static_cast<size_t>(std::ranges::count_if(std::filesystem::directory_iterator(content),
+            [](const std::filesystem::directory_entry& entry) { return entry.path().extension() == ".PRIM"; }));
+        require(prims == exported.primsConverted + exported.groundTiles,
+            "The mod has " + std::to_string(prims) + " PRIMs, not " +
+                std::to_string(exported.primsConverted + exported.groundTiles) + ".");
+        // Each texture, material, ALOC and PRIM of the mod that another of its files references is in it.
+        std::set<std::string> files;
+        for (const auto& entry : std::filesystem::directory_iterator(content)) {
+            files.insert(entry.path().filename().string());
+        }
+        const auto requireFile = [&](const std::string& path, const std::string& type) {
+            const std::string file = GlacierBrick::pathHash(path, Scene::GAME_HM3) + "." + type;
+            require(files.contains(file) && files.contains(file + ".meta.json"), "The mod has no " + path + ".");
+        };
+        size_t references = 0;
+        const std::regex ownPath(R"(\[assembly:/_pro/scenes/navkit/knt/[^\]]*\]\.pc_(\w+))");
+        const std::map<std::string, std::string> types{
+            {"prim", "PRIM"}, {"aloc", "ALOC"}, {"mi", "MATI"}, {"texture", "TEXT"}, {"mipblock1", "TEXD"}};
+        for (const std::string& file : files) {
+            if (!file.ends_with(".json")) {
+                continue;
+            }
+            const std::vector<char> data = NavKit::Bulk::readBinaryFile(content / file);
+            const std::string text(data.begin(), data.end());
+            for (std::sregex_iterator match(text.begin(), text.end(), ownPath), end; match != end; ++match) {
+                requireFile(match->str(), types.at((*match)[1]));
+                ++references;
+            }
+        }
+        std::cout << "[integration] The mod has " << exported.textures << " textures and " << exported.groundTiles
+                  << " tiles of ground; checked " << references << " references.\n";
+        require(exported.textures > 0, "No textures were converted.");
+        require(Scene::getInstance().terrains.empty() || exported.groundTiles > 0, "The terrain was not converted.");
+        return exported;
+    }
+
     // Exports the loaded 007 First Light scene as a HITMAN 3 mod into HITMAN's Simple Mod Framework, deploys it, starts
     // its scene in HITMAN 3 and checks that 47 walks in it. SMF's config.json is restored, the mod removed and the mods
     // deployed again after.
@@ -340,41 +445,8 @@ namespace {
                 NavKit::Bulk::deployWithSmf(hitmanDirectory, smfDirectory, deployLog);
             }
         };
-        // Without a wxWidgets application, NavKit's CommandRunner can't start Blender.
-        BrickModExport::getInstance().runBlender = [](const std::vector<std::string>& arguments,
-                                                       const std::filesystem::path& logFile) {
-            std::vector<std::wstring> wideArguments;
-            for (const std::string& argument : arguments) {
-                // The script is read from the source folder, as the tests have no copy beside them.
-                const std::filesystem::path path = std::filesystem::u8path(argument);
-                wideArguments.push_back(
-                    path.filename() == "Glacier2Glb.py" ? resourceFile("Glacier2Glb.py").wstring() : path.wstring());
-            }
-            unsigned long exitCode = 0;
-            const CommandResult result =
-                runLoggedCommand(std::filesystem::u8path(NavKitSettings::getInstance().blenderPath), wideArguments,
-                    logFile.parent_path(), logFile, std::chrono::minutes(30), exitCode);
-            return result == CommandResult::Finished && exitCode == 0;
-        };
         try {
-            std::cout << "[integration] Exporting the scene as a HITMAN 3 mod to " << modDirectory->string() << "...\n";
-            const BrickModExport::Exported exported =
-                BrickModExport::getInstance().exportMod(*modDirectory, name, Scene::GAME_HM3);
-            for (const std::string& warning : exported.warnings) {
-                std::cout << "[integration] Warning: " << warning << '\n';
-            }
-            std::cout << "[integration] The mod has " << exported.meshCount << " meshes and " << exported.primsConverted
-                      << " converted PRIMs (" << exported.primsNotConverted << " not converted).\n";
-            require(exported.primsConverted > 0, "No PRIMs were converted.");
-            require(exported.meshCount > 0, "The mod's brick has no meshes.");
-            const std::filesystem::path content =
-                *modDirectory / "content" / BrickModExport::contentChunk(Scene::GAME_HM3);
-            const size_t prims = static_cast<size_t>(std::ranges::count_if(std::filesystem::directory_iterator(content),
-                [](const std::filesystem::directory_entry& entry) { return entry.path().extension() == ".PRIM"; }));
-            require(prims == exported.primsConverted,
-                "The mod has " + std::to_string(prims) + " PRIMs, not " + std::to_string(exported.primsConverted) +
-                    ".");
-
+            const BrickModExport::Exported exported = exportFirstLightMod(*modDirectory, name);
             const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::minutes(15);
             deployed = true;
             std::cout << "[integration] Deploying the mod with Simple Mod Framework and starting its scene...\n";
@@ -421,8 +493,8 @@ namespace {
     // scene and NAVP are used instead.
     void runFirstLightIntegration(const std::filesystem::path& firstLightDirectory,
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputRoot,
-        const std::filesystem::path& hitmanDirectory, const std::filesystem::path& existingRun,
-        const bool keepPlaying) {
+        const std::filesystem::path& hitmanDirectory, const std::filesystem::path& existingRun, const bool keepPlaying,
+        const bool exportOnly) {
         initFirstLightRpkg(firstLightDirectory, blenderExecutable, outputRoot);
         if (!existingRun.empty()) {
             std::cout << "[integration] Loading the scene and NAVP of " << existingRun.string() << "...\n";
@@ -430,7 +502,12 @@ namespace {
             require(Scene::getInstance().game == Scene::GAME_KNT, "The run's scene is not from 007 First Light.");
             Navp::getInstance().loadNavMesh((existingRun / "output.navp").string(), false);
             require(Navp::getInstance().navMesh != nullptr, "Could not load the run's NAVP.");
-            playFirstLightSceneInHitman(hitmanDirectory, keepPlaying);
+            if (exportOnly) {
+                exportFirstLightMod(outputRoot / "mod", "NavKitIntegrationFirstLight");
+                buildTexturedFirstLightSceneMesh(existingRun / "output.nav.json", outputRoot / "scene-mesh");
+            } else {
+                playFirstLightSceneInHitman(hitmanDirectory, keepPlaying);
+            }
             std::cout << "[integration] Passed.\n";
             return;
         }
@@ -515,8 +592,8 @@ int main(const int argc, char** argv) {
                       << "[integration] Game version: " << arguments.gameVersion << '\n';
             if (arguments.game == "knt") {
                 runFirstLightIntegration(arguments.hitmanDirectory, arguments.blenderExecutable,
-                    arguments.outputDirectory, arguments.hitman3Directory, arguments.existingRun,
-                    arguments.keepPlaying);
+                    arguments.outputDirectory, arguments.hitman3Directory, arguments.existingRun, arguments.keepPlaying,
+                    arguments.exportOnly);
             } else {
                 runIntegration(arguments.hitmanDirectory, arguments.blenderExecutable, arguments.outputDirectory,
                     arguments.gameVersion);

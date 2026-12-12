@@ -459,6 +459,21 @@ int Rpkg::extractResourcesFromRpkgs(
     return 0;
 }
 
+std::vector<std::string> Rpkg::references(const std::string& hash) {
+    std::vector<std::string> hashes;
+    RustStringList* list =
+        get_all_referenced_hashes_by_hash_from_rpkg_files(hash.c_str(), partitionManager, Logger::rustLogCallback);
+    if (list == nullptr) {
+        return hashes;
+    }
+    for (uintptr_t i = 0; i < list->length; ++i) {
+        const char* reference = get_string_from_list(list, i);
+        hashes.emplace_back(reference == nullptr ? "" : reference);
+    }
+    free_rust_string_list(list);
+    return hashes;
+}
+
 std::set<std::string> Rpkg::resourceHashesInRpkgs(const std::string& rpkgType) {
     std::set<std::string> hashes;
     RustStringList* list =

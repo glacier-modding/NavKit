@@ -12,12 +12,15 @@
 #include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/FirstLightMaterials.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavKit/util/Threading.h"
 
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -26,6 +29,8 @@
 #include <wx/textdlg.h>
 
 namespace {
+    constexpr uint32_t GROUND_TILE_SIDE = 2048; // the pixels to a side of 256 metres of ground
+
     void writeText(const std::filesystem::path& file, const std::string& text) {
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -184,6 +189,12 @@ std::optional<std::filesystem::path> BrickModExport::smfModDirectory(
     return mods / ("NavKit " + sourceGame + " " + GlacierBrick::fileName(name));
 }
 
+std::filesystem::path BrickModExport::workFolder(
+    const std::string& sourceGame, const std::string& targetGame, const std::string& workName) {
+    return std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "brick-mods" /
+        (GlacierBrick::fileName(sourceGame) + "-to-" + GlacierBrick::fileName(targetGame)) / workName;
+}
+
 BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vector<Json::Mesh>& meshes,
     const std::string& sourceGame, const std::string& targetGame, const std::filesystem::path& content,
     const std::string& workName) {
@@ -195,8 +206,7 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         }
     }
 
-    const std::filesystem::path work = std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) /
-        "brick-mods" / (GlacierBrick::fileName(sourceGame) + "-to-" + GlacierBrick::fileName(targetGame)) / workName;
+    const std::filesystem::path work = workFolder(sourceGame, targetGame, workName);
     const std::filesystem::path sourcePrims = work / "source-prims";
     const std::filesystem::path targetPrims = work / "target-prims";
     std::filesystem::remove_all(work);
@@ -231,7 +241,29 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     }
 
     std::filesystem::create_directories(content);
-    const std::string material = defaultMaterial(targetGame);
+    // The PRIMs' first references are their materials, in slot order.
+    std::map<std::string, std::vector<std::string>> primMaterials;
+    for (const auto& [hash, primMati] : Scene::getInstance().primMatis) {
+        primMaterials[upper(hash)] = primMati.matiHashes;
+    }
+    std::set<std::string> materialHashes;
+    for (const auto& [hash, slots] : converted.materialSlots) {
+        const std::vector<std::string>& materials = primMaterials[hash];
+        materialHashes.insert(
+            materials.begin(), materials.begin() + static_cast<std::ptrdiff_t>(std::min(slots, materials.size())));
+    }
+    Logger::log(NK_INFO, "Converting %zu materials and their textures...", materialHashes.size());
+    const std::filesystem::path textureWork = work / "textures";
+    const auto materials = FirstLightMaterials::read(materialHashes, textureWork);
+    const FirstLightMaterials::Textures textures(FirstLightMaterials::texturesOf(materials), textureWork);
+    const FirstLightMaterials::Written written = FirstLightMaterials::writeMod(materials, textures, content);
+    result.textures = written.textures;
+    if (!written.failures.empty()) {
+        result.warnings.push_back(std::to_string(written.failures.size()) +
+            " textures could not be converted, such as " + written.failures.front() + ".");
+    }
+
+    const std::string plainMaterial = defaultMaterial(targetGame);
     for (const auto& [hash, slots] : converted.materialSlots) {
         const std::filesystem::path source = targetPrims / (hash + ".PRIM");
         const std::string path = GlacierBrick::convertedPrimPath(sourceGame, hash);
@@ -239,8 +271,14 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         const std::filesystem::path file = content / (resourceHash + ".PRIM");
         std::filesystem::copy_file(source, file, std::filesystem::copy_options::overwrite_existing);
         const auto size = static_cast<size_t>(std::filesystem::file_size(file));
-        writeText(file.string() + ".meta.json",
-            GlacierBrick::primMetaJson(path, size, std::vector<std::string>(slots, material)));
+        std::vector<std::string> slotMaterials(slots, plainMaterial);
+        const std::vector<std::string>& sourceMaterials = primMaterials[hash];
+        for (size_t slot = 0; slot < std::min(slots, sourceMaterials.size()); ++slot) {
+            if (const auto found = written.paths.find(sourceMaterials[slot]); found != written.paths.end()) {
+                slotMaterials[slot] = found->second;
+            }
+        }
+        writeText(file.string() + ".meta.json", GlacierBrick::primMetaJson(path, size, slotMaterials));
         result.paths[hash] = path;
         ++result.converted;
     }
@@ -253,6 +291,103 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         }
     }
     return result;
+}
+
+BrickModExport::Ground BrickModExport::writeGround(const std::vector<Json::Terrain>& terrains,
+    const std::string& sourceGame, const std::string& targetGame, const std::filesystem::path& content,
+    const std::string& workName) {
+    Ground ground;
+    if (std::ranges::none_of(terrains, [](const Json::Terrain& terrain) { return !terrain.terrainData.empty(); })) {
+        return ground;
+    }
+    const std::filesystem::path work = workFolder(sourceGame, targetGame, workName) / "terrain";
+    const std::filesystem::path source = work / "source";
+    const std::filesystem::path target = work / "target";
+    std::filesystem::create_directories(target);
+    std::filesystem::create_directories(content);
+    if (!TerrainData::extract(terrains, false, source)) {
+        ground.warnings.emplace_back("Some of the scene's terrain could not be extracted; see the log.");
+    }
+
+    Logger::log(NK_INFO, "Converting the ground of %zu terrains to PRIMs and ALOCs...", terrains.size());
+    std::ostringstream json;
+    json << R"({"terrains":[)";
+    for (size_t index = 0; index < terrains.size(); ++index) {
+        json << (index == 0 ? "" : ",");
+        terrains[index].writeJson(json);
+    }
+    json << "]}";
+    const std::filesystem::path terrainFile = work / "terrains.json";
+    writeText(terrainFile, json.str());
+    const std::vector<std::string> arguments{"-b", "--factory-startup", "-P",
+        FileUtil::getApplicationResourcePath("Glacier2Glb.py").string(), "--", "--convert-terrains",
+        terrainFile.string(), source.string(), target.string(),
+        FileUtil::getApplicationResourcePath("alocgen").string()};
+    const std::filesystem::path log = work / "convert-terrains.log";
+    if (!(runBlender ? runBlender(arguments, log) : runBlenderWithCommandRunner(arguments, log))) {
+        throw std::runtime_error("Blender could not convert the terrains; see the log.");
+    }
+
+    Logger::log(NK_INFO, "Painting the ground...");
+    std::set<std::string> painted;
+    std::mutex mutex;
+    FirstLightMaterials::paintTerrains(terrains, source, work / "textures", GROUND_TILE_SIDE,
+        [&](const std::string& name, const GlacierTexture::Image& image) {
+            FirstLightMaterials::writeModTile(name, image, content);
+            const std::lock_guard lock(mutex);
+            painted.insert(name);
+        });
+
+    std::ifstream results(target / "navkit_converted_terrains.txt");
+    if (!results) {
+        throw std::runtime_error("Blender did not finish converting the terrains; see the log.");
+    }
+    for (std::string line; std::getline(results, line);) {
+        std::istringstream fields(line);
+        std::string tag;
+        fields >> tag;
+        if (tag == "FAILED") {
+            std::string reason;
+            std::getline(fields >> std::ws, reason);
+            ground.warnings.push_back(reason + ".");
+            continue;
+        }
+        size_t terrainIndex = 0;
+        size_t row = 0;
+        size_t column = 0;
+        bool hasCollision = false;
+        GlacierBrick::GroundTile tile;
+        fields >> terrainIndex >> row >> column >> tile.low.x >> tile.low.y >> tile.low.z >> tile.high.x >>
+            tile.high.y >> tile.high.z >> hasCollision;
+        if (tag != "TILE" || !fields || terrainIndex >= terrains.size()) {
+            continue;
+        }
+        const Json::Terrain& terrain = terrains[terrainIndex];
+        const std::string name = FirstLightMaterials::terrainTileName(terrain.terrainData, row, column);
+        tile.name = terrain.name + " " + std::to_string(row) + " " + std::to_string(column);
+        tile.transform = terrain.transform;
+        const auto copy = [&](const std::string& type) {
+            const std::filesystem::path file =
+                content / (GlacierBrick::pathHash(type == "PRIM" ? tile.prim : tile.aloc, targetGame) + "." + type);
+            std::filesystem::copy_file(
+                target / (name + "." + type), file, std::filesystem::copy_options::overwrite_existing);
+            return file;
+        };
+        tile.prim = GlacierBrick::convertedPath(sourceGame, "terrain", name, "prim", "pc_prim");
+        const std::filesystem::path prim = copy("PRIM");
+        writeText(prim.string() + ".meta.json",
+            GlacierBrick::primMetaJson(tile.prim, static_cast<size_t>(std::filesystem::file_size(prim)),
+                {painted.contains(name) ? FirstLightMaterials::materialPath(name) : defaultMaterial(targetGame)}));
+        if (hasCollision) {
+            tile.aloc = GlacierBrick::convertedPath(sourceGame, "terrain", name, "aloc", "pc_aloc");
+            const std::filesystem::path aloc = copy("ALOC");
+            writeText(aloc.string() + ".meta.json",
+                GlacierBrick::metaJson(
+                    tile.aloc, "ALOC", static_cast<size_t>(std::filesystem::file_size(aloc)), targetGame));
+        }
+        ground.tiles.push_back(std::move(tile));
+    }
+    return ground;
 }
 
 BrickModExport::ExportedResources BrickModExport::exportResources(
@@ -269,7 +404,12 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
         writePrimResources(Scene::getInstance().meshes, *sourceGame, targetGame, exported.directory, "resources");
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
+    exported.textures = prims.textures;
     exported.warnings = prims.warnings;
+    const Ground ground =
+        writeGround(Scene::getInstance().terrains, *sourceGame, targetGame, exported.directory, "resources");
+    exported.groundTiles = ground.tiles.size();
+    exported.warnings.insert(exported.warnings.end(), ground.warnings.begin(), ground.warnings.end());
     return exported;
 }
 
@@ -317,7 +457,13 @@ BrickModExport::Exported BrickModExport::exportMod(
     resources.prims = prims.paths;
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
+    exported.textures = prims.textures;
     exported.warnings.insert(exported.warnings.end(), prims.warnings.begin(), prims.warnings.end());
+    Ground ground =
+        writeGround(Scene::getInstance().terrains, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
+    exported.groundTiles = ground.tiles.size();
+    exported.warnings.insert(exported.warnings.end(), ground.warnings.begin(), ground.warnings.end());
+    resources.ground = std::move(ground.tiles);
 
     Logger::log(NK_INFO, "Writing the navmesh as %s's...", targetName.c_str());
     const std::string navpPath = GlacierBrick::resourcePath(name, name, "navp");
@@ -336,8 +482,8 @@ BrickModExport::Exported BrickModExport::exportMod(
 
     writeText(modDirectory / "manifest.json",
         GlacierBrick::smfManifestJson(exported.modId, exported.modName,
-            sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick. Its meshes are " +
-                sourceName + "'s, in one grey material and without collision; 47 walks on the navmesh NavKit built.",
+            sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
+                "'s meshes, textures and ground. Only the ground has collision.",
             partition(targetGame), exported.sceneLoadPath));
     return exported;
 }
@@ -385,9 +531,10 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
                 Logger::log(NK_WARN, "%s", warning.c_str());
             }
             Logger::log(NK_INFO,
-                "Exported %s mod %s with %zu meshes and %zu converted PRIMs. Its scene is %s, in partition %s.",
+                "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures and %zu tiles of ground. Its "
+                "scene is %s, in partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
-                exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+                exported.textures, exported.groundTiles, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework and start its scene in " + targetName +
@@ -432,8 +579,8 @@ void BrickModExport::handleExportResourcesClicked(const std::string& targetGame)
             for (const std::string& warning : exported.warnings) {
                 Logger::log(NK_WARN, "%s", warning.c_str());
             }
-            Logger::log(NK_INFO, "Wrote %zu converted PRIMs to '%s'.", exported.primsConverted,
-                exported.directory.string().c_str());
+            Logger::log(NK_INFO, "Wrote %zu converted PRIMs, %zu textures and %zu tiles of ground to '%s'.",
+                exported.primsConverted, exported.textures, exported.groundTiles, exported.directory.string().c_str());
         } catch (const std::exception& error) {
             Logger::log(NK_ERROR, "Failed to export the %s mod resources: %s", targetName.c_str(), error.what());
             ErrorHandler::openErrorDialog("Error exporting the " + targetName + " mod resources: " + error.what());

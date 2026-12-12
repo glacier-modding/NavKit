@@ -44,6 +44,7 @@
 #include "../../include/NavKit/module/SceneExtract.h"
 #include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/FirstLightMaterials.h"
 #include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavWeakness/NavPower.h"
 
@@ -478,7 +479,15 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
             std::filesystem::u8path(navKitSettings.outputFolder) / TerrainData::FOLDER_NAME);
     }
     std::set<std::string> neededTextHashes{};
-    if (shouldExtractTextures()) {
+    if (shouldExtractTextures() && scene.game == Scene::GAME_KNT) {
+        try {
+            const std::filesystem::path output = std::filesystem::u8path(navKitSettings.outputFolder);
+            FirstLightMaterials::extractScene(
+                output / FirstLightMaterials::SCENE_FOLDER, output / TerrainData::FOLDER_NAME);
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "Error extracting 007 First Light's textures: %s", error.what());
+        }
+    } else if (shouldExtractTextures()) {
         simdjson::ondemand::parser parser;
         Logger::log(NK_INFO, "Extracting texture files from Rpkg files.");
         for (auto& mesh : scene.meshes) {

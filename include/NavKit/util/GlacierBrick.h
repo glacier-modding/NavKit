@@ -2,9 +2,11 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -47,6 +49,17 @@ namespace GlacierBrick {
         std::string game = GAME_HM3;
     };
 
+    /// A part of the ground of a 007 First Light terrain, as NavKit converted it for HITMAN 3.
+    struct GroundTile {
+        std::string name;
+        std::string prim; // IOI path
+        std::string aloc; // IOI path, empty when it has no collision
+        Json::Transform transform;
+        /// The bounds of the PRIM.
+        glm::vec3 low{0.0f};
+        glm::vec3 high{0.0f};
+    };
+
     /// The resources that the brick's entities use, as IOI paths or hashes; empty for one there is none of.
     struct Resources {
         std::string navp;
@@ -59,6 +72,8 @@ namespace GlacierBrick {
         /// of its own that shows its converted PRIM, without collision, and a mesh whose PRIM wasn't converted is left
         /// out.
         std::map<std::string, std::string> prims;
+        /// The ground of the scene's terrains, in a HITMAN 3 brick.
+        std::vector<GroundTile> ground;
     };
 
     struct Result {
@@ -105,6 +120,16 @@ namespace GlacierBrick {
     /// paths, in the order of its objects' material slots.
     [[nodiscard]] std::string primMetaJson(
         const std::string& ioiPath, size_t size, const std::vector<std::string>& materials);
+
+    /// The .meta.json of a HITMAN 3 resource that takes its place in memory when it is loaded, as PRIMs, MATIs, TEXTs
+    /// and TEXDs do, with its @p references: hashes or IOI paths, each with its flag.
+    [[nodiscard]] std::string referencingMetaJson(const std::string& ioiPath, const std::string& resourceType,
+        size_t size, uint32_t videoMemory, const std::vector<std::pair<std::string, std::string>>& references);
+
+    /// The IOI path of what NavKit converts from @p sourceGame, such as
+    /// [assembly:/_pro/scenes/navkit/knt/<folder>/<file>.<extension>].<platformExtension>.
+    [[nodiscard]] std::string convertedPath(const std::string& sourceGame, const std::string& folder,
+        const std::string& file, const std::string& extension, const std::string& platformExtension);
 
     /// The IOI path of the PRIM that NavKit converts from @p sourceGame's PRIM @p primHash, such as
     /// [assembly:/_pro/scenes/navkit/knt/prims/<hash>.prim].pc_prim for a 007 First Light PRIM. It depends only on the

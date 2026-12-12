@@ -1,6 +1,7 @@
 """Run with blender -b --factory-startup --python-exit-code 1 -P this_file."""
 import importlib.util
 import json
+import os
 import struct
 from pathlib import Path
 import tempfile
@@ -296,6 +297,51 @@ class TerrainTests(unittest.TestCase):
         corners = [obj.matrix_world @ vertex.co for vertex in obj.data.vertices]
         self.assertEqual([(min(corner[axis] for corner in corners), max(corner[axis] for corner in corners))
                           for axis in range(3)], [(872, 1000), (-64, 64), (13, 13)])
+
+    @staticmethod
+    def slope_tile(side=32):
+        """A tile that rises by a half a metre to each metre along x."""
+        rows, columns = (grid.ravel() for grid in np.mgrid[0:side + 1, 0:side + 1])
+        corners = (np.arange(side)[:, None] * (side + 1) + np.arange(side)).ravel()
+        triangles = np.concatenate([
+            np.stack([corners, corners + 1, corners + side + 2], 1),
+            np.stack([corners, corners + side + 2, corners + side + 1], 1)])
+        vertices = np.stack([columns, rows, columns / 2], 1).astype(float)
+        normal = np.array([-0.5, 0, 1]) / np.hypot(0.5, 1)
+        return glacier.TerrainTile(0, 0, vertices, triangles, vertices[:, :2] / side, np.tile(normal, (len(rows), 1)))
+
+    def test_terrain_prim_reads_back(self):
+        tile = self.slope_tile()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "tile.PRIM"
+            with open(path, "wb") as file:
+                glacier.terrain_prim(tile).write(glacier.BinaryReader(file))
+            prim = glacier.RenderPrimitive()
+            with open(path, "rb") as file:
+                prim.read(glacier.BinaryReader(file))
+        mesh, = prim.header.object_table
+        vertices = mesh.sub_mesh.vertexBuffer.vertices
+        np.testing.assert_allclose([vertex.position[:3] for vertex in vertices], tile.vertices, atol=1e-4)
+        np.testing.assert_allclose([vertex.uv[0] for vertex in vertices], tile.uvs, atol=1e-3)
+        np.testing.assert_allclose(vertices[0].normal[:3], tile.normals[0], atol=0.01)
+        self.assertEqual(len(mesh.sub_mesh.indices), tile.triangles.size)
+        self.assertEqual(len(mesh.sub_mesh.collision.box_entries), len(tile.triangles) // 32)
+
+    def test_large_tile_is_split(self):
+        tile = self.slope_tile()
+        parts = glacier.split_mesh(tile, tile.triangles, 300)
+        self.assertTrue(all(len(np.unique(part)) <= 300 for part in parts))
+        self.assertEqual(sorted(map(tuple, np.concatenate(parts).tolist())), sorted(map(tuple, tile.triangles.tolist())))
+
+    @unittest.skipUnless(os.environ.get("NAVKIT_TEST_ALOCGEN_DIR"), "NAVKIT_TEST_ALOCGEN_DIR is not set")
+    def test_terrain_collision_reads_back(self):
+        tile = self.slope_tile()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "tile.ALOC")
+            glacier.CollisionWriter(os.environ["NAVKIT_TEST_ALOCGEN_DIR"]).write(tile.vertices, tile.triangles, path)
+            aloc = glacier.read_aloc(path)
+        self.assertEqual(aloc.data_type, glacier.PhysicsDataType.TRIANGLE_MESH)
+        self.assertEqual(aloc.collision_type, glacier.PhysicsCollisionType.STATIC)
 
 
 suite = unittest.TestSuite()

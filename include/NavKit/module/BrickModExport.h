@@ -10,9 +10,11 @@
 #include <vector>
 
 #include "../model/Json.h"
+#include "../util/GlacierBrick.h"
 
 /// Exports the loaded scene, from its source game, as a Simple Mod Framework mod for a target game: a Glacier brick
-/// whose meshes show the source game's PRIMs converted to the target game's, the loaded navmesh as the target game's
+/// whose meshes show the source game's PRIMs converted to the target game's, with their materials and textures, the
+/// ground of the source game's terrains, the loaded navmesh as the target game's
 /// NAVP, and the scene that loads the brick. Games are named as Scene names them: Scene::GAME_HM3 (HITMAN World of
 /// Assassination), Scene::GAME_KNT (007 First Light) and Scene::GAME_HMA (Hitman: Absolution). NavKit converts from 007
 /// First Light to HITMAN 3 so far: canConvert says which pairs it can.
@@ -31,7 +33,7 @@ public:
     [[nodiscard]] static std::string partition(const std::string& targetGame);
     [[nodiscard]] static std::string contentChunk(const std::string& targetGame);
 
-    /// The material of every converted PRIM in @p targetGame, as the source game's materials don't work there. For
+    /// The material in @p targetGame of what has none that NavKit could convert. For
     /// HITMAN 3: [assembly:/_pro/environment/materials/generic/wall/plaster_stucco_paint_gray_a.mi].pc_mi, in super
     /// (chunk0).
     [[nodiscard]] static std::string defaultMaterial(const std::string& targetGame);
@@ -46,6 +48,8 @@ public:
         std::string sceneLoadPath;
         size_t primsConverted = 0;
         size_t primsNotConverted = 0;
+        size_t textures = 0;
+        size_t groundTiles = 0;
         size_t meshCount = 0;
         std::vector<std::string> warnings;
     };
@@ -73,6 +77,8 @@ public:
         std::filesystem::path directory;
         size_t primsConverted = 0;
         size_t primsNotConverted = 0;
+        size_t textures = 0;
+        size_t groundTiles = 0;
         std::vector<std::string> warnings;
     };
 
@@ -113,8 +119,23 @@ private:
         std::map<std::string, std::string> paths;
         size_t converted = 0;
         size_t notConverted = 0;
+        size_t textures = 0;
         std::vector<std::string> warnings;
     };
+
+    struct Ground {
+        std::vector<GlacierBrick::GroundTile> tiles;
+        std::vector<std::string> warnings;
+    };
+
+    /// The folder in the output folder for the files an export named @p workName makes on the way.
+    [[nodiscard]] static std::filesystem::path workFolder(
+        const std::string& sourceGame, const std::string& targetGame, const std::string& workName);
+
+    /// Writes the ground of @p terrains, in tiles, as PRIMs with their textures and, for terrains with collision,
+    /// ALOCs, to @p content.
+    Ground writeGround(const std::vector<Json::Terrain>& terrains, const std::string& sourceGame,
+        const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);
 
     /// Extracts the PRIMs of @p meshes from @p sourceGame's packages, converts them to @p targetGame's in a work folder
     /// named @p workName in the output folder, and writes them with their .meta.json to @p content.

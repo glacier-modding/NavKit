@@ -139,6 +139,12 @@ namespace {
     constexpr const char* GEOMETRY_TEMPLATE =
         "[assembly:/templates/geometrytemplatenocoll.template?/geomentity01.entitytemplate]";
 
+    // A geometry entity with static collision, whose PRIM and ALOC are its own: in super (chunk0).
+    constexpr const char* COLLISION_GEOMETRY = "[assembly:/templates/aspectdummy.aspect](["
+                                               "modules:/zgeomentity.class].entitytype,[modules:/"
+                                               "zstaticphysicsaspect.class].entitytype,[modules:/"
+                                               "zcollisionresourceshapeaspect.class].entitytype)";
+
     constexpr const char* AGENT47_TEMPLATE =
         "[assembly:/_pro/characters/templates/hero/agent47/agent47.template?/agent47_default.entitytemplate]";
     constexpr const char* HERO_SPAWN_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/herospawn.entitytemplate]";
@@ -453,23 +459,46 @@ namespace GlacierBrick {
     }
 
     std::string primMetaJson(const std::string& ioiPath, const size_t size, const std::vector<std::string>& materials) {
+        std::vector<std::pair<std::string, std::string>> references;
+        for (const std::string& material : materials) {
+            references.emplace_back(material, "5F");
+        }
+        return referencingMetaJson(ioiPath, "PRIM", size, 0xFFFFFFFF, references);
+    }
+
+    std::string referencingMetaJson(const std::string& ioiPath, const std::string& resourceType, const size_t size,
+        const uint32_t videoMemory, const std::vector<std::pair<std::string, std::string>>& references) {
         // The reference table is the count, then a flag byte and a hash for each reference.
-        const size_t referenceTableSize = materials.empty() ? 0 : 4 + 9 * materials.size();
+        const size_t referenceTableSize = references.empty() ? 0 : 4 + 9 * references.size();
+        // How the packages store the file: a size has it compressed, and the highest bit scrambled. HITMAN 3 streams
+        // the images of a TEXD straight from the package, so they are neither, and a TEXT, whose images are compressed
+        // already, is only scrambled.
+        const uint32_t storedSize = resourceType == "TEXD" ? 0
+            : resourceType == "TEXT"                       ? 0x80000000u
+                                                           : 0x80000000u + static_cast<uint32_t>(size);
         std::ostringstream json;
         json << R"({"hash_value":")" << pathHash(ioiPath, GAME_HM3) << R"(","hash_path":")" << ioiPath
-             << R"(","hash_offset":0,"hash_size":)" << 0x80000000u + static_cast<uint32_t>(size)
-             << R"(,"hash_resource_type":"PRIM","hash_reference_table_size":)" << referenceTableSize
+             << R"(","hash_offset":0,"hash_size":)" << storedSize << R"(,"hash_resource_type":")" << resourceType
+             << R"(","hash_reference_table_size":)" << referenceTableSize
              << R"(,"hash_reference_table_dummy":0,"hash_size_final":)" << size
-             << R"(,"hash_size_in_memory":4294967295,"hash_size_in_video_memory":4294967295,"hash_reference_data":[)";
-        for (size_t index = 0; index < materials.size(); ++index) {
-            json << (index == 0 ? "" : ",") << R"({"hash":)" << quoted(materials[index]) << R"(,"flag":"5F"})";
+             << R"(,"hash_size_in_memory":4294967295,"hash_size_in_video_memory":)" << videoMemory
+             << R"(,"hash_reference_data":[)";
+        for (size_t index = 0; index < references.size(); ++index) {
+            json << (index == 0 ? "" : ",") << R"({"hash":)" << quoted(references[index].first) << R"(,"flag":)"
+                 << quoted(references[index].second) << "}";
         }
         json << "]}";
         return json.str();
     }
 
+    std::string convertedPath(const std::string& sourceGame, const std::string& folder, const std::string& file,
+        const std::string& extension, const std::string& platformExtension) {
+        return "[assembly:/_pro/scenes/navkit/" + lower(sourceGame) + "/" + folder + "/" + lower(file) + "." +
+            extension + "]." + platformExtension;
+    }
+
     std::string convertedPrimPath(const std::string& sourceGame, const std::string& primHash) {
-        return "[assembly:/_pro/scenes/navkit/" + lower(sourceGame) + "/prims/" + lower(primHash) + ".prim].pc_prim";
+        return convertedPath(sourceGame, "prims", primHash, "prim", "pc_prim");
     }
 
     std::string smfManifestJson(const std::string& id, const std::string& name, const std::string& description,
@@ -547,6 +576,16 @@ namespace GlacierBrick {
         for (const Json::PfSeedPoint& seedPoint : scene.pfSeedPoints) {
             extend({seedPoint.pos.x, seedPoint.pos.y, seedPoint.pos.z});
         }
+        for (const GroundTile& tile : resources.ground) {
+            const Placement placement = placementOf(tile.transform);
+            for (int corner = 0; corner < 8; ++corner) {
+                extend(placement.position +
+                    placement.rotation *
+                        glm::vec3((corner & 1) != 0 ? tile.low.x : tile.high.x,
+                            (corner & 2) != 0 ? tile.low.y : tile.high.y,
+                            (corner & 4) != 0 ? tile.low.z : tile.high.z));
+            }
+        }
         if (low.x > high.x) {
             low = high = glm::vec3(0.0f);
         }
@@ -622,6 +661,27 @@ namespace GlacierBrick {
             entity.properties.push_back(referenceProperty("m_eidParent", inRoom ? room->id : ROOT_ID));
             entities.push_back(std::move(entity));
             ++result.meshCount;
+        }
+
+        // The ground, outside.
+        if (!resources.ground.empty()) {
+            const std::string groundFolder = folder(OUTSIDE_FOLDER, "Terrain");
+            for (size_t index = 0; index < resources.ground.size(); ++index) {
+                const GroundTile& tile = resources.ground[index];
+                const bool hasCollision = !tile.aloc.empty();
+                BrickEntity entity{ids.take({}, "ground:" + std::to_string(index)), groundFolder, tile.name,
+                    assemblyTemplate(hasCollision ? COLLISION_GEOMETRY : GEOMETRY_TEMPLATE, "pc_entitytype"),
+                    assemblyTemplate(hasCollision ? COLLISION_GEOMETRY : GEOMETRY_TEMPLATE, "pc_entityblueprint")};
+                const Placement world = placementOf(tile.transform);
+                entity.properties = {transformProperty(outsideRoom ? relativeTo(outsideRoom->placement, world) : world),
+                    resourceProperty("m_ResourceID", tile.prim)};
+                if (hasCollision) {
+                    entity.properties.push_back(resourceProperty("m_CollisionResourceID", tile.aloc));
+                    entity.properties.push_back(boolProperty("m_bRemovePhysics", false));
+                }
+                entity.properties.push_back(referenceProperty("m_eidParent", outsideRoom ? outsideRoom->id : ROOT_ID));
+                entities.push_back(std::move(entity));
+            }
         }
         if (meshesWithoutPrim > 0) {
             result.warnings.push_back(std::to_string(meshesWithoutPrim) + " of the scene's " +
