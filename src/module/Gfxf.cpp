@@ -1669,14 +1669,22 @@ bool Gfxf::startLoad(const std::string& fileName) {
                 if (isJavaMissingExit(exitCode)) {
                     result.javaMissing = true;
                     result.error = "FFDec CLI could not start: Java was not found (exit code -1).";
-                } else if (exitCode == 0) {
+                } else if (exitCode != 0) {
+                    Logger::log(NK_INFO,
+                        "Showing the map from FFDec's images: FFDec could not export its SVG (exit code %ld).",
+                        exitCode);
+                } else {
                     try {
-                        for (const auto& [layerName, svgFile] : spriteFiles(svgDirectory / "sprites", ".svg")) {
+                        for (const auto& [layerName, svgFile] : spriteFiles(svgDirectory, ".svg")) {
                             const std::vector<unsigned char> bytes = readFileBytes(svgFile);
                             result.layers.push_back(
                                 prepareSvgLayer(layerName, std::string(bytes.begin(), bytes.end()), maximumSide));
                         }
                         result.fromSvg = !result.layers.empty();
+                        if (!result.fromSvg) {
+                            Logger::log(
+                                NK_INFO, "Showing the map from FFDec's images: FFDec exported no map layer SVGs.");
+                        }
                     } catch (const std::exception& error) {
                         Logger::log(
                             NK_INFO, "Showing the map from FFDec's images instead of its SVG: %s", error.what());
