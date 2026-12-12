@@ -53,7 +53,7 @@ namespace GlacierTexture {
     /// @p image at half its size. Its colors are averaged as light when it is @p srgb.
     Image halved(const Image& image, bool srgb);
 
-    /// A texture of @p image and its mips, as BC1, which keeps no alpha, or BC3.
+    /// A texture of @p image and its mips, as BC1, which keeps no alpha, BC3, or BC5, which keeps red and green only.
     Texture encode(const Image& image, Format format, bool srgb);
 
     /// The HITMAN 3 resources of @p texture.

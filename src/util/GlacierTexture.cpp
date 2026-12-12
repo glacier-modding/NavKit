@@ -276,7 +276,16 @@ namespace {
                     }
                 }
                 uint8_t* block = blocks.data() + (static_cast<size_t>(blockY) * blocksWide + blockX) * blockSize;
-                stb_compress_dxt_block(block, pixels.data(), format == Format::BC3 ? 1 : 0, STB_DXT_HIGHQUAL);
+                if (format == Format::BC5) {
+                    std::array<uint8_t, 32> redGreen{};
+                    for (size_t pixel = 0; pixel < 16; ++pixel) {
+                        redGreen[pixel * 2] = pixels[pixel * 4];
+                        redGreen[pixel * 2 + 1] = pixels[pixel * 4 + 1];
+                    }
+                    stb_compress_bc5_block(block, redGreen.data());
+                } else {
+                    stb_compress_dxt_block(block, pixels.data(), format == Format::BC3 ? 1 : 0, STB_DXT_HIGHQUAL);
+                }
             }
         }
         return blocks;
@@ -488,8 +497,8 @@ namespace GlacierTexture {
     }
 
     Texture encode(const Image& image, const Format format, const bool srgb) {
-        if (format != Format::BC1 && format != Format::BC3) {
-            throw std::runtime_error("NavKit only writes BC1 and BC3 textures");
+        if (format != Format::BC1 && format != Format::BC3 && format != Format::BC5) {
+            throw std::runtime_error("NavKit only writes BC1, BC3 and BC5 textures");
         }
         if (image.width == 0 || image.height == 0 ||
             image.rgba.size() != static_cast<size_t>(image.width) * image.height * 4) {

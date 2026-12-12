@@ -34,6 +34,7 @@
 #include <navkit-rpkg-lib.h>
 #include "../include/NavKit/module/Renderer.h"
 #include "../include/NavKit/module/BrickModExport.h"
+#include "../include/NavKit/util/AbsolutionMaterials.h"
 #include "../include/NavKit/module/Scene.h"
 #include "../include/NavKit/module/SceneMesh.h"
 #include "../include/NavKit/render/Mesh.h"
@@ -638,6 +639,30 @@ namespace {
             "the ALOC extraction scene should have only the mesh with an ALOC: " + written.substr(0, 400));
     }
 
+    void testAbsolutionSceneMeshes() {
+        const std::string sent =
+            R"({"alocHash":"","primHash":"80000292BA2C5E17","roomName":"","roomFolderName":"","isWater":false,)"
+            R"("hasCollision":false,"visible":false,"entity":{"id":"00000000000000c1","name":"Fog",)"
+            R"("position":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1},)"
+            R"("scale":{"type":"SVector3","data":{"x":1,"y":1,"z":1}}}})";
+        const auto read = [](const std::string& json) {
+            return readJsonObject<Json::Mesh>(json, [](Json::Mesh& value, auto object) { value.readJson(object); });
+        };
+        std::ostringstream saved;
+        read(sent).writeJson(saved);
+        const Json::Mesh mesh = read(saved.str());
+        check(!mesh.hasCollision && !mesh.isVisible,
+            "a mesh without collision that isn't drawn should be read from what the SDK mod sends and a saved scene");
+        Json::Mesh wall;
+        wall.primHash = "80000292BA2C5E18";
+        std::ostringstream plain;
+        wall.writeJson(plain);
+        check(plain.str().find("hasCollision") == std::string::npos && plain.str().find("visible") == std::string::npos,
+            "other games' meshes should be saved as before: " + plain.str());
+        check(SceneMesh::collidablePrims({mesh, wall}) == std::set<std::string>{wall.primHash},
+            "an Absolution scene mesh should have the PRIMs with collision only");
+    }
+
     void testSceneTerrains() {
         const std::string sent =
             R"({"id":"00000000000000b1","name":"_Terrain","tblu":"00ABCDEF01234567",)"
@@ -802,8 +827,9 @@ namespace {
             "the manifest should add the scene to the partition: " + manifest);
         check(BrickModExport::canConvert(Scene::GAME_KNT, Scene::GAME_HM3) &&
                 !BrickModExport::canConvert(Scene::GAME_HM3, Scene::GAME_KNT) &&
-                !BrickModExport::canConvert(Scene::GAME_HMA, Scene::GAME_HM3),
-            "NavKit should convert 007 First Light scenes to HITMAN 3 only");
+                BrickModExport::canConvert(Scene::GAME_HMA, Scene::GAME_HM3) &&
+                !BrickModExport::canConvert(Scene::GAME_HMA, Scene::GAME_KNT),
+            "NavKit should convert 007 First Light and Hitman: Absolution scenes to HITMAN 3 only");
         check(BrickModExport::contentChunk(Scene::GAME_HM3) == "chunk1" &&
                 BrickModExport::partition(Scene::GAME_HM3) == "base",
             "a HITMAN 3 mod should be in base, chunk1");
@@ -858,6 +884,10 @@ namespace {
         helpers.meshes[0].entity.name = "fx_box_1m";
         check(hiddenCount(GlacierBrick::build(helpers, resources, "Test").json) == hiddenCount(solid) + 1,
             "the plain shape of an effect should not be seen");
+        GlacierBrick::Scene unseen = scene;
+        unseen.meshes[0].isVisible = false;
+        check(hiddenCount(GlacierBrick::build(unseen, resources, "Test").json) == hiddenCount(solid) + 1,
+            "a mesh that its game doesn't draw should not be seen");
         check(result.meshCount == 1 && result.json.find("Missing") == std::string::npos,
             "a mesh whose PRIM wasn't converted should be left out");
         check(result.json.find("geometrytemplatenocoll.template?/geomentity01.entitytemplate].pc_entitytype") !=
@@ -1144,6 +1174,13 @@ namespace {
         const size_t last = decoded.rgba.size() - 4;
         check(decoded.rgba[last] < 5 && decoded.rgba[last + 1] > 250 && decoded.rgba[last + 3] < 5,
             "the right should be clear green");
+
+        const GlacierTexture::Image normals =
+            GlacierTexture::decode(GlacierTexture::encode(image, GlacierTexture::Format::BC5, false));
+        const size_t right = (static_cast<size_t>(normals.width) - 1) * 4;
+        check(normals.rgba[0] == 255 && normals.rgba[1] == 0 && normals.rgba[right] == 0 &&
+                normals.rgba[right + 1] == 255,
+            "a BC5 texture should keep red and green");
 
         // A BC7 block of mode 6 whose two ends are the same colour: 7 bits a channel and a shared lowest bit.
         std::array<uint8_t, 16> block{};
@@ -4086,6 +4123,65 @@ namespace {
         }
         check(threw, "a short MATI should be refused");
 
+        // HITMAN 3's materials have the same layout.
+        GlacierMaterial::Surface light;
+        light.blend = GlacierMaterial::Blend::Additive;
+        light.emissivePower = 1;
+        light.bump = 0.75f;
+        light.emissiveColor = {0.25f, 0.5f, 1};
+        const AbsolutionTexture::MaterialProperties read =
+            AbsolutionTexture::readMaterial(GlacierMaterial::hitmanMaterial("light", light, {"d", "n", "s", "e"}).data);
+        check(read.blend == AbsolutionTexture::MaterialProperties::Blend::Additive && read.drawClass == 0x40C &&
+                read.textures.at("mapTexture2DNormal_01") == 0 && read.textures.at("mapTexture2D_01") == 2 &&
+                read.numbers.at("ConstantVector1D_06_Value") == std::vector<float>{0.75f} &&
+                read.numbers.at("ConstantColorRGB_01_Value") == std::vector<float>{0.25f, 0.5f, 1.0f},
+            "a material's textures, numbers and colors should be read");
+
+        using Properties = AbsolutionTexture::MaterialProperties;
+        using GlacierMaterial::Blend;
+        Properties wall;
+        wall.flags = 0x4444;
+        wall.textures = {{"mapDiffuse_01", 0}, {"mapTextureNormal_01", 1}, {"mapSpecular_01", 2}, {"mapTexture_01", 3}};
+        wall.numbers = {{"Lighting_01_SpecularPower", {20}}, {"TextureNormal_01_BumpScale", {0.5f}}};
+        const AbsolutionMaterials::Surface solid = AbsolutionMaterials::surfaceOf(wall);
+        check(solid.surface.blend == Blend::None && solid.surface.diffuse == "mapDiffuse_01" &&
+                solid.surface.normal == "mapTextureNormal_01" && solid.surface.specular == "mapSpecular_01" &&
+                solid.surface.emissive.empty() && solid.mask.empty() && !solid.isLightEffect,
+            "a lit material should be a solid surface");
+        checkNear(solid.surface.bump, 0.5f);
+        check(solid.surface.maxGloss > 0.4f && solid.surface.maxGloss < 0.5f &&
+                AbsolutionMaterials::glossOf(64) > AbsolutionMaterials::glossOf(6),
+            "a sharper highlight should be glossier");
+        Properties leaves = wall;
+        leaves.flags |= 0x10;
+        leaves.blend = Properties::Blend::Translucent;
+        check(AbsolutionMaterials::surfaceOf(leaves).surface.cutsOut &&
+                AbsolutionMaterials::surfaceOf(leaves).surface.blend == Blend::None,
+            "a lit material that cuts out should be solid where it is not cut out");
+        Properties dirt = wall;
+        dirt.drawClass = 0x21;
+        check(AbsolutionMaterials::surfaceOf(dirt).surface.blend == Blend::Decal &&
+                AbsolutionMaterials::surfaceOf(dirt).mask == "mapTexture_01",
+            "a decal should have the mask of a diffuse texture without alpha");
+        Properties beam;
+        beam.flags = 0x4048;
+        beam.blend = Properties::Blend::Additive;
+        beam.textures = {{"mapTexture_01", 0}};
+        check(AbsolutionMaterials::surfaceOf(beam).isLightEffect, "a beam of light should be a light effect");
+        beam.textures.emplace("mapTextureCube_01", 1);
+        const AbsolutionMaterials::Surface glass = AbsolutionMaterials::surfaceOf(beam);
+        check(!glass.isLightEffect && glass.surface.blend == Blend::Translucent && glass.surface.opacity < 0.5f,
+            "what adds a reflection should be clear glass");
+        Properties screen;
+        screen.flags = 0x4448 & ~0x04u;
+        screen.textures = {{"mapDiffuse_01", 0}};
+        check(AbsolutionMaterials::surfaceOf(screen).surface.emissive == "mapDiffuse_01",
+            "what isn't lit should give off its color");
+        const GlacierTexture::Image white{1, 1, {255, 255, 255, 0}};
+        const GlacierTexture::Image specular = AbsolutionMaterials::specularOf(white, 24);
+        check(specular.rgba[0] > 130 && specular.rgba[0] < 145 && specular.rgba[3] == 255,
+            "a wide highlight's specular color should be a quarter of the light");
+
         // BC1, opaque: red, blue, then two thirds and one third of the way to blue.
         const AbsolutionTexture::Image opaque =
             AbsolutionTexture::decode(buildAbsolutionText(73, buildBc1Block(0xF800, 0x001F)));
@@ -5585,6 +5681,7 @@ void runDomainTests() {
     run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);
     run("Scene lights", testSceneLights);
+    run("Absolution scene meshes without collision or not drawn", testAbsolutionSceneMeshes);
     run("Scene terrains", testSceneTerrains);
     run("JSON material-record round trips", testJsonMaterialRecords);
     run("Pathfinding box aggregation and fallback", testPathfindingBoxAggregation);

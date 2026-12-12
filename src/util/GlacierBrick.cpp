@@ -645,6 +645,9 @@ namespace GlacierBrick {
             }
             return closest;
         };
+        const auto isOutside = [](const Json::Room& room) {
+            return room.isOutside.value_or(lower(room.name).find("outside") != std::string::npos);
+        };
         std::vector<RoomBox> indoorRooms;
         for (size_t index = 0; index < scene.rooms.size(); ++index) {
             const Json::Room& room = scene.rooms[index];
@@ -654,8 +657,7 @@ namespace GlacierBrick {
             const Placement placement = placementOf(room.position, room.rotation);
             entity.properties = {vectorProperty("m_vRoomMin", room.roomExtentMin.data),
                 vectorProperty("m_vRoomMax", room.roomExtentMax.data), transformProperty(placement),
-                boolProperty("m_bIsPrivate", false),
-                boolProperty("m_bOutside", lower(room.name).find("outside") != std::string::npos),
+                boolProperty("m_bIsPrivate", false), boolProperty("m_bOutside", isOutside(room)),
                 referenceProperty("m_eidParent", ROOT_ID, true)};
             if (scene.game == GAME_HM3) {
                 // Without it, the sun doesn't reach into the room.
@@ -663,7 +665,7 @@ namespace GlacierBrick {
             }
             entity.extra = R"(,"subsets":{"Rooms":[")" + std::string(ROOT_ID) + R"("]})";
             const std::string roomId = entity.id;
-            if (lower(room.name).find("outside") == std::string::npos) {
+            if (!isOutside(room)) {
                 const Json::Vec3& roomLow = room.roomExtentMin.data;
                 const Json::Vec3& roomHigh = room.roomExtentMax.data;
                 indoorRooms.push_back(
@@ -740,7 +742,7 @@ namespace GlacierBrick {
             const Json::Vec3& roomLow = room.roomExtentMin.data;
             const Json::Vec3& roomHigh = room.roomExtentMax.data;
             const float volume = (roomHigh.x - roomLow.x) * (roomHigh.y - roomLow.y) * (roomHigh.z - roomLow.z);
-            if (lower(room.name).find("outside") != std::string::npos && volume > outsideVolume) {
+            if (isOutside(room) && volume > outsideVolume) {
                 outsideRoom = *roomById(room.id, {room.position.x, room.position.y, room.position.z});
                 outsideVolume = volume;
             }
@@ -806,7 +808,8 @@ namespace GlacierBrick {
                 entity.properties.push_back(resourceProperty("m_CollisionResourceID", *convertedAloc));
                 entity.properties.push_back(boolProperty("m_bRemovePhysics", false));
             }
-            if (convertedPrim && (resources.hiddenPrims.contains(mesh.primHash) || isHelperMesh(mesh.entity.name))) {
+            if (convertedPrim &&
+                (!mesh.isVisible || resources.hiddenPrims.contains(mesh.primHash) || isHelperMesh(mesh.entity.name))) {
                 entity.properties.push_back(boolProperty("m_bVisible", false));
             }
             const Json::Vec3& scale = mesh.entity.scale.data;

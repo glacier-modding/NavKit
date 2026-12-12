@@ -59,7 +59,8 @@ public:
 
     /// Whether NavKit asks NavKitSDKMod in @p game for the meshes with collision only. HITMAN 3 and 007 First Light
     /// send every mesh, as the brick export and PRIM scene meshes show them all; an ALOC scene mesh leaves out the ones
-    /// without an ALOC. Hitman: Absolution has no ALOCs, so only its mod knows which meshes have collision.
+    /// without an ALOC. Hitman: Absolution has no ALOCs, so only its mod knows which meshes have collision: from v1.7.0
+    /// it sends every mesh and says which ones do, and before that it can only leave the others out.
     [[nodiscard]] static bool requestsOnlyCollidableMeshes(const std::string& game);
 
 private:

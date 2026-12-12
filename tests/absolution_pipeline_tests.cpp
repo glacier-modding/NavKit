@@ -2,10 +2,13 @@
 #include "../include/NavKit/module/NavKitSettings.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
 #include "../include/NavKit/module/Scene.h"
+#include "brick_mod_checks.h"
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -17,8 +20,9 @@
 #include <wx/stdpaths.h>
 
 /// The live-game integration test for Hitman: Absolution: launches the game into a mission through Steam, extracts
-/// the scene through NavKitSDKMod, builds the GLB and .blend from the install's PRIMs, and builds the NMSH. Its output
-/// is kept in <output>/absolution-integration-<time> for review.
+/// the scene through NavKitSDKMod, builds the GLB and .blend from the install's PRIMs, builds the NMSH, exports the
+/// scene as a HITMAN 3 mod and, with --hitman3, plays that in HITMAN 3. Its output is kept in
+/// <output>/absolution-integration-<time> for review.
 namespace {
     using namespace NavKit::LivePipeline;
 
@@ -39,6 +43,11 @@ namespace {
         bool textures = true;
         /// The PRIM levels of detail the GLB is built from: the most detailed only, by default.
         std::string lodMask = "10000000";
+        /// The HITMAN 3 install that the scene is played in, as a HITMAN 3 mod; empty to only write the mod, to the
+        /// folder "mod" of the output.
+        std::filesystem::path hitman3Directory;
+        /// Leave HITMAN running in the mod's scene, and restore Simple Mod Framework once it is closed.
+        bool keepPlaying = false;
     };
 
     std::filesystem::path makeRunDirectory(const std::filesystem::path& outputRoot) {
@@ -71,7 +80,11 @@ namespace {
         for (int index = 1; index < argc; ++index) {
             const std::string_view argument(argv[index]);
             std::string value;
-            if (readOption(argc, argv, index, "--scene", value)) {
+            if (argument == "--keep-playing") {
+                arguments.keepPlaying = true;
+            } else if (readOption(argc, argv, index, "--hitman3", value)) {
+                arguments.hitman3Directory = std::filesystem::u8path(value);
+            } else if (readOption(argc, argv, index, "--scene", value)) {
                 arguments.scenePath = value;
             } else if (readOption(argc, argv, index, "--extracted", value)) {
                 arguments.extractedDirectory = std::filesystem::u8path(value);
@@ -92,7 +105,8 @@ namespace {
         require(positionalArguments.size() <= 3,
             "Usage: NavKitAbsolutionIntegrationTests [Hitman: Absolution directory] [blender.exe] [output directory] "
             "[--scene assembly:/scenes/l01/l01_main.entity] [--extracted <earlier run folder>] "
-            "[--textures true|false] [--lods 10000000] [--interactivemode true|false]");
+            "[--textures true|false] [--lods 10000000] [--hitman3 <HITMAN 3 folder>] [--keep-playing] "
+            "[--interactivemode true|false]");
 
         const ConfiguredPaths configuredPaths = readConfiguredPaths(
             executablePath, std::filesystem::u8path(NAVKIT_TEST_SOURCE_DIR) / "src" / "resource" / "NavKit.ini");
@@ -167,6 +181,28 @@ namespace {
         RecastAdapter::getInstance().tileMesh->cellSize = absolutionCellSize;
         std::cout << "[integration] Building and validating the NMSH...\n";
         buildNmsh(outputDirectory);
+        constexpr const char* modName = "NavKitIntegrationAbsolution";
+        if (arguments.hitman3Directory.empty()) {
+            BrickModChecks::exportMod(outputDirectory / "mod", modName);
+            size_t rooms = 0;
+            for (const auto& file :
+                std::filesystem::directory_iterator(outputDirectory / "mod" / "content" / "chunk1")) {
+                if (file.path().string().ends_with(".entity.json")) {
+                    std::ifstream in(file.path(), std::ios::binary);
+                    const std::string brick((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    const std::string room = "[modules:/zroomentity.class].pc_entitytype";
+                    for (size_t at = brick.find(room); at != std::string::npos; at = brick.find(room, at + 1)) {
+                        ++rooms;
+                    }
+                }
+            }
+            if (rooms != 1) {
+                throw std::runtime_error(
+                    "The brick should have one room that holds the scene, not " + std::to_string(rooms) + ".");
+            }
+        } else {
+            BrickModChecks::playModInHitman(arguments.hitman3Directory, modName, arguments.keepPlaying);
+        }
         std::cout << "[integration] Passed. Artifacts are in " << outputDirectory.string() << '\n';
     }
 } // namespace

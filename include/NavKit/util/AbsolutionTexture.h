@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,25 @@ namespace AbsolutionTexture {
     /// Whether the material cuts out or blends by its texture's alpha: its SRMaterialProperties::MATERIAL_FLAGS
     /// include MF_DISCARD or MF_ALPHA. Throws std::runtime_error when the data is not a material or ends early.
     bool usesAlpha(const std::vector<uint8_t>& mati);
+
+    /// A material's properties, as far as NavKit needs them to make a HITMAN 3 material of it.
+    struct MaterialProperties {
+        /// How the material is drawn over what is behind it.
+        enum class Blend { None, Translucent, Additive, Subtractive };
+
+        // As GlacierMaterial::Material's flags and classes.
+        uint32_t flags = 0;
+        uint32_t drawClass = 0;
+        Blend blend = Blend::None;
+        /// Which of the material's resource references each texture is, by the property's name. Leaves out those the
+        /// material has none for.
+        std::map<std::string, uint32_t> textures;
+        /// The numbers and colors, by the property's name.
+        std::map<std::string, std::vector<float>> numbers;
+    };
+
+    /// Throws std::runtime_error when the data is not a material or ends early.
+    MaterialProperties readMaterial(const std::vector<uint8_t>& mati);
 
     /// The fields of a texture's header that say what it holds.
     struct TextureHeader {

@@ -155,6 +155,9 @@ public:
     /// NavKitSDKMod sends an empty or "null" ALOC hash for one without, which an ALOC scene mesh leaves out.
     static bool hasAloc(const Json::Mesh& mesh);
 
+    /// The PRIMs of the meshes of a Hitman: Absolution scene that have collision, which its scene mesh is built of.
+    static std::set<std::string> collidablePrims(const std::vector<Json::Mesh>& meshes);
+
     /// Writes to @p file a scene with the meshes of @p meshes that have an ALOC, for navkit-rpkg-lib to extract their
     /// ALOCs from: it can't read a "null" ALOC hash. Returns false, having logged why, when it can't be written.
     static bool writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file);

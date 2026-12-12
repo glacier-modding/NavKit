@@ -160,6 +160,12 @@ namespace Json {
         // A water surface, as the Editor SDK mod flags it ("isWater"). Water is kept out of the navmesh and drawn
         // as water on the map GFX.
         bool isWater = false;
+        // Whether the mesh has collision, as NavKitSDKMod says of each mesh of Hitman: Absolution ("hasCollision"),
+        // which has no ALOCs. A scene that doesn't say was extracted with those that have collision only. In the other
+        // games a mesh has collision when it has an ALOC.
+        bool hasCollision = true;
+        // Whether the game draws the mesh, as NavKitSDKMod says of Hitman: Absolution's ("visible").
+        bool isVisible = true;
         // The TEMP and TBLU that the mesh's entity is made from, which a Glacier brick names as its factory and
         // blueprint. Scenes extracted with NavKitSDKMod before v1.4.0 don't have them.
         std::string factory;
@@ -277,6 +283,9 @@ namespace Json {
         Rotation rotation{};
         Vec3Wrapped roomExtentMin{};
         Vec3Wrapped roomExtentMax{};
+        /// Whether the room is outside, for a game whose scene says so (Hitman: Absolution's). In the others, the names
+        /// of the outside rooms do.
+        std::optional<bool> isOutside;
 
         void writeJson(std::ostream& f) const;
 

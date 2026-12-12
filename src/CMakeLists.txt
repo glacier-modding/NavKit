@@ -51,6 +51,7 @@ set(RENDER_SOURCES
         render/stb_image_impl.cpp
 )
 set(UTIL_SOURCES
+        util/AbsolutionMaterials.cpp
         util/AbsolutionPrim.cpp
         util/AbsolutionResources.cpp
         util/AbsolutionTexture.cpp
@@ -69,6 +70,7 @@ set(UTIL_SOURCES
         util/GfxMapStyle.cpp
         util/GfxMapSvg.cpp
         util/GridGenerator.cpp
+        util/HitmanResources.cpp
         util/Math.cpp
         util/NavpDetour.cpp
         util/NavMeshTriangles.cpp

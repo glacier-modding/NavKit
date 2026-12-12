@@ -13,6 +13,7 @@
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/HitmanResources.h"
 #include "../../include/NavKit/util/Threading.h"
 
 namespace {
@@ -29,11 +30,6 @@ namespace {
 
     constexpr uint32_t SCENE_TILE_SIDE = 1024; // the pixels to a side of a tile of the ground
 
-    // Textures of HITMAN 3's chunk0 for what a First Light material has no texture for.
-    constexpr const char* HITMAN_GREY = "003D6525BEE360E1";
-    constexpr const char* HITMAN_FLAT_NORMAL = "0039EC1A8B799A9A";
-    constexpr const char* HITMAN_BLACK = "006BC76DF396C49E"; // its alpha, and so a specular texture's gloss, is 1
-
     // navkit-rpkg-lib converts TEXTs to TGA. It writes a resource as it is when it is asked for a type it doesn't know,
     // and names the file so.
     constexpr const char* RAW_TEXT = "RAWT";
@@ -44,14 +40,6 @@ namespace {
             throw std::runtime_error(path.filename().string() + " is not in the game's files");
         }
         return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    }
-
-    void writeFile(const std::filesystem::path& path, const void* data, const size_t size) {
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-        if (!file) {
-            throw std::runtime_error("could not write '" + path.string() + "'");
-        }
     }
 
     uint8_t byteOf(const float value) {
@@ -226,31 +214,6 @@ namespace {
         return cooked;
     }
 
-    void writeHitmanTexture(const std::string& name, const Texture& texture, const std::filesystem::path& content) {
-        const GlacierTexture::Resource resource = GlacierTexture::write(texture);
-        const auto write = [&](const std::string& path, const std::string& type, const std::vector<uint8_t>& data,
-                               const std::vector<std::pair<std::string, std::string>>& references) {
-            const std::filesystem::path file =
-                content / (GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3) + "." + type);
-            writeFile(file, data.data(), data.size());
-            const std::string meta =
-                GlacierBrick::referencingMetaJson(path, type, data.size(), resource.videoMemory, references);
-            writeFile(file.string() + ".meta.json", meta.data(), meta.size());
-        };
-        const std::string texd = FirstLightMaterials::texturePath(name, "pc_mipblock1");
-        write(texd, "TEXD", resource.texd, {});
-        write(FirstLightMaterials::texturePath(name, "pc_texture"), "TEXT", resource.text, {{texd, "9F"}});
-    }
-
-    void writeHitmanMaterial(const std::string& path, const GlacierMaterial::HitmanMaterial& material,
-        const std::filesystem::path& content) {
-        const std::filesystem::path file = content / (GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3) + ".MATI");
-        writeFile(file, material.data.data(), material.data.size());
-        const std::string meta =
-            GlacierBrick::referencingMetaJson(path, "MATI", material.data.size(), 0xFFFFFFFF, material.references);
-        writeFile(file.string() + ".meta.json", meta.data(), meta.size());
-    }
-
     // Cooks each of the recipes once, in parallel, and gives it to @p write. Returns the names of those that worked.
     template <typename Write> std::set<std::string> cookAll(const std::map<std::string, Recipe>& recipes,
         const FirstLightMaterials::Textures& textures, const uint16_t maxSide, std::vector<std::string>& failures,
@@ -298,11 +261,11 @@ namespace {
 
 namespace FirstLightMaterials {
     std::string texturePath(const std::string& name, const std::string& platformExtension) {
-        return GlacierBrick::convertedPath(GlacierBrick::GAME_KNT, "textures", name, "texture", platformExtension);
+        return HitmanResources::texturePath(GlacierBrick::GAME_KNT, name, platformExtension);
     }
 
     std::string materialPath(const std::string& name) {
-        return GlacierBrick::convertedPath(GlacierBrick::GAME_KNT, "materials", name, "mi", "pc_mi");
+        return HitmanResources::materialPath(GlacierBrick::GAME_KNT, name);
     }
 
     std::map<std::string, Material> read(const std::set<std::string>& hashes, const std::filesystem::path& folder) {
@@ -384,7 +347,7 @@ namespace FirstLightMaterials {
         }
         const std::set<std::string> written = cookAll(allRecipes(recipes), textures, MAX_SIDE, result.failures,
             [&](const std::string& name, const Cooked& cooked) {
-                writeHitmanTexture(name,
+                HitmanResources::writeTexture(GlacierBrick::GAME_KNT, name,
                     cooked.image.rgba.empty() ? cooked.texture
                                               : GlacierTexture::encode(cooked.image, cooked.format, true),
                     content);
@@ -398,14 +361,14 @@ namespace FirstLightMaterials {
             const Recipes& own = recipes[hash];
             const std::string path = materialPath(hash);
             Surface surface = GlacierMaterial::surfaceOf(material);
-            const std::string specular = pathOf(own.specular, HITMAN_BLACK);
-            if (specular == HITMAN_BLACK) {
+            const std::string specular = pathOf(own.specular, HitmanResources::black);
+            if (specular == HitmanResources::black) {
                 surface.setGloss(GlacierMaterial::plainGloss);
             }
-            writeHitmanMaterial(path,
+            HitmanResources::writeMaterial(path,
                 GlacierMaterial::hitmanMaterial(hash, surface,
-                    {pathOf(own.diffuse, HITMAN_GREY), pathOf(own.normal, HITMAN_FLAT_NORMAL), specular,
-                        pathOf(own.emissive, HITMAN_BLACK)}),
+                    {pathOf(own.diffuse, HitmanResources::grey), pathOf(own.normal, HitmanResources::flatNormal),
+                        specular, pathOf(own.emissive, HitmanResources::black)}),
                 content);
             result.paths[hash] = path;
         }
@@ -443,7 +406,7 @@ namespace FirstLightMaterials {
         }
         json << "}";
         const std::string text = json.str();
-        writeFile(folder / SCENE_MATERIALS_FILE, text.data(), text.size());
+        HitmanResources::writeFile(folder / SCENE_MATERIALS_FILE, text.data(), text.size());
         return failures;
     }
 
@@ -466,12 +429,14 @@ namespace FirstLightMaterials {
     }
 
     void writeModTile(const std::string& name, const Image& image, const std::filesystem::path& content) {
-        writeHitmanTexture(name, GlacierTexture::encode(image, Format::BC1, true), content);
+        HitmanResources::writeTexture(
+            GlacierBrick::GAME_KNT, name, GlacierTexture::encode(image, Format::BC1, true), content);
         Surface surface;
         surface.setGloss(GlacierMaterial::plainGloss);
-        writeHitmanMaterial(materialPath(name),
-            GlacierMaterial::hitmanMaterial(
-                name, surface, {texturePath(name, "pc_texture"), HITMAN_FLAT_NORMAL, HITMAN_BLACK, HITMAN_BLACK}),
+        HitmanResources::writeMaterial(materialPath(name),
+            GlacierMaterial::hitmanMaterial(name, surface,
+                {texturePath(name, "pc_texture"), HitmanResources::flatNormal, HitmanResources::black,
+                    HitmanResources::black}),
             content);
     }
 

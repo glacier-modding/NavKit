@@ -1629,12 +1629,7 @@ namespace NavKit::LivePipeline {
         require(lodMask.size() == 8 && lodMask.find_first_not_of("01") == std::string::npos &&
                 lodMask.find('1') != std::string::npos,
             "The level of detail mask needs 8 digits of 0 or 1, at least one of them 1.");
-        std::set<std::string> primHashes;
-        for (const auto& mesh : scene.meshes) {
-            if (!mesh.primHash.empty()) {
-                primHashes.insert(mesh.primHash);
-            }
-        }
+        const std::set<std::string> primHashes = SceneMesh::collidablePrims(scene.meshes);
         require(!primHashes.empty(), "The extracted scene has no PRIMs.");
         LogStream(LogLevel::Detail) << "Extracting " << primHashes.size()
                                     << " PRIMs from the Hitman: Absolution install...\n"

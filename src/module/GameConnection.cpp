@@ -145,7 +145,9 @@ int GameConnection::listNavKitSceneEntities() const {
     static std::atomic<int64_t> nextMessageId = 1;
     const int64_t messageId = nextMessageId++;
     const std::string errorReplyStart = R"({"msgId":)" + std::to_string(messageId) + R"(,"type":"error")";
-    m << R"({"type":"sendNavKitScene","msgId":)" << messageId << R"(,"onlyCollidable":)" << onlyCollidableStr << R"(})";
+    // A mod that knows markCollision sends every mesh after all, and says of each whether it has collision.
+    m << R"({"type":"sendNavKitScene","msgId":)" << messageId << R"(,"onlyCollidable":)" << onlyCollidableStr
+      << R"(,"markCollision":true})";
     const std::string msg = m.str();
     ws->send(msg);
     if (!ws) {

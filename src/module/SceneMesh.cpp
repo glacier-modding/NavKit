@@ -548,12 +548,7 @@ void SceneMesh::extractAbsolutionPrims() {
         Menu::updateMenuState();
         return;
     }
-    std::set<std::string> primHashes;
-    for (const auto& mesh : Scene::getInstance().meshes) {
-        if (!mesh.primHash.empty()) {
-            primHashes.insert(mesh.primHash);
-        }
-    }
+    const std::set<std::string> primHashes = collidablePrims(Scene::getInstance().meshes);
     Logger::log(NK_INFO, "Extracting %zu PRIMs from the Hitman: Absolution install.", primHashes.size());
     try {
         // Earlier GLBs may be of another scene's PRIMs with the same file names, so they are replaced.
@@ -969,6 +964,16 @@ bool SceneMesh::hasAloc(const Json::Mesh& mesh) {
     std::string lower = mesh.alocHash;
     std::ranges::transform(lower, lower.begin(), [](const unsigned char c) { return std::tolower(c); });
     return lower != "null";
+}
+
+std::set<std::string> SceneMesh::collidablePrims(const std::vector<Json::Mesh>& meshes) {
+    std::set<std::string> primHashes;
+    for (const Json::Mesh& mesh : meshes) {
+        if (mesh.hasCollision && !mesh.primHash.empty()) {
+            primHashes.insert(mesh.primHash);
+        }
+    }
+    return primHashes;
 }
 
 bool SceneMesh::writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file) {

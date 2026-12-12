@@ -184,6 +184,9 @@ void Json::Mesh::readJson(simdjson::ondemand::object json) {
     // Older Editor SDK mods do not send the water flag.
     bool water = false;
     isWater = json["isWater"].get_bool().get(water) == simdjson::SUCCESS && water;
+    bool flag = true;
+    hasCollision = json["hasCollision"].get_bool().get(flag) != simdjson::SUCCESS || flag;
+    isVisible = json["visible"].get_bool().get(flag) != simdjson::SUCCESS || flag;
     std::string_view value;
     factory = json["factory"].get_string().get(value) == simdjson::SUCCESS ? std::string(value) : std::string();
     blueprint = json["blueprint"].get_string().get(value) == simdjson::SUCCESS ? std::string(value) : std::string();
@@ -195,6 +198,12 @@ void Json::Mesh::writeJson(std::ostream& f) const {
     f << R"({"alocHash":")" << escaped(alocHash) << R"(","primHash":")" << escaped(primHash) << R"(","roomName":")"
       << escaped(roomName) << R"(","roomFolderName":")" << escaped(roomFolderName) << R"(","isWater":)"
       << (isWater ? "true" : "false");
+    if (!hasCollision) {
+        f << R"(,"hasCollision":false)";
+    }
+    if (!isVisible) {
+        f << R"(,"visible":false)";
+    }
     if (!factory.empty() && !blueprint.empty()) {
         f << R"(,"factory":")" << escaped(factory) << R"(","blueprint":")" << escaped(blueprint) << '"';
     }
@@ -320,6 +329,9 @@ void Json::Room::writeJson(std::ostream& f) const {
     roomExtentMin.writeJson(f, "roomExtentMin");
     f << ",";
     roomExtentMax.writeJson(f, "roomExtentMax");
+    if (isOutside) {
+        f << R"(,"isOutside":)" << (*isOutside ? "true" : "false");
+    }
     f << "}";
 }
 
@@ -330,6 +342,9 @@ void Json::Room::readJson(simdjson::ondemand::object json) {
     position.readJson(positionJson);
     const simdjson::ondemand::object rotationJson = json["rotation"];
     rotation.readJson(rotationJson);
+    if (bool outside = false; json["isOutside"].get_bool().get(outside) == simdjson::SUCCESS) {
+        isOutside = outside;
+    }
     if (json["roomExtentMin"].error() == simdjson::SUCCESS) {
         roomExtentMin.readJson(json["roomExtentMin"]);
     }

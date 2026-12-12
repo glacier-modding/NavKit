@@ -20,6 +20,7 @@ namespace GlacierBrick {
     /// The games a brick can be for, as Scene game IDs.
     inline constexpr const char* GAME_HM3 = "HM3";
     inline constexpr const char* GAME_KNT = "KNT";
+    inline constexpr const char* GAME_HMA = "HMA";
 
     /// What of a NavKit scene goes in the brick.
     struct Scene {

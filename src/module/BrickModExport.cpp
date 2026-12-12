@@ -10,12 +10,16 @@
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/WxApplication.h"
+#include "../../include/NavKit/util/AbsolutionMaterials.h"
+#include "../../include/NavKit/util/AbsolutionPrim.h"
+#include "../../include/NavKit/util/AbsolutionResources.h"
 #include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FirstLightMaterials.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
 #include "../../include/NavKit/util/GlacierMaterial.h"
+#include "../../include/NavKit/util/HitmanResources.h"
 #include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavKit/util/Threading.h"
 
@@ -121,10 +125,91 @@ namespace {
         }
         return readConversionResults(outputDirectory / "navkit_converted_prims.txt");
     }
+    // Writes the Hitman: Absolution PRIMs @p hashes, from the install, to @p outputDirectory. Returns their references,
+    // the first of which are their materials, in slot order.
+    std::map<std::string, std::vector<std::string>> extractAbsolutionPrims(
+        const std::filesystem::path& absolutionFolder, const std::vector<std::string>& hashes,
+        const std::filesystem::path& outputDirectory) {
+        std::set<uint64_t> ids;
+        for (const std::string& hash : hashes) {
+            if (const std::optional<uint64_t> id = AbsolutionPrim::parsePrimHash(hash)) {
+                ids.insert(*id);
+            }
+        }
+        std::map<std::string, std::vector<std::string>> references;
+        for (const auto& [id, location] : AbsolutionResources::findResources(absolutionFolder, ids)) {
+            const std::string name = AbsolutionPrim::resourceIdName(id);
+            try {
+                const std::vector<uint8_t> data = AbsolutionResources::readResource(location);
+                HitmanResources::writeFile(outputDirectory / (name + ".PRIM"), data.data(), data.size());
+            } catch (const std::exception& error) {
+                Logger::log(NK_WARN, "Could not extract PRIM %s: %s.", name.c_str(), error.what());
+                continue;
+            }
+            for (const uint64_t reference : location.references) {
+                references[name].push_back(AbsolutionPrim::resourceIdName(reference));
+            }
+        }
+        return references;
+    }
+
+    // The target game's materials that NavKit wrote, by the hashes of the source game's.
+    struct Materials {
+        std::map<std::string, std::string> paths;
+        std::set<std::string> lightEffects;
+        size_t textures = 0;
+        std::vector<std::string> failures;
+    };
+
+    Materials writeFirstLightMaterials(
+        const std::set<std::string>& hashes, const std::filesystem::path& work, const std::filesystem::path& content) {
+        const auto materials = FirstLightMaterials::read(hashes, work);
+        const FirstLightMaterials::Textures textures(FirstLightMaterials::texturesOf(materials), work);
+        FirstLightMaterials::Written written = FirstLightMaterials::writeMod(materials, textures, content);
+        Materials result{std::move(written.paths), {}, written.textures, std::move(written.failures)};
+        for (const auto& [hash, material] : materials) {
+            if (GlacierMaterial::isLightEffect(material)) {
+                result.lightEffects.insert(hash);
+            }
+        }
+        return result;
+    }
+
+    Materials writeAbsolutionMaterials(const std::filesystem::path& absolutionFolder,
+        const std::set<std::string>& hashes, const std::filesystem::path& content) {
+        std::set<uint64_t> ids;
+        for (const std::string& hash : hashes) {
+            if (const std::optional<uint64_t> id = AbsolutionPrim::parsePrimHash(hash)) {
+                ids.insert(*id);
+            }
+        }
+        const AbsolutionMaterials::Written written = AbsolutionMaterials::writeMod(absolutionFolder, ids, content);
+        Materials result{{}, {}, written.textures, written.failures};
+        for (const auto& [id, path] : written.paths) {
+            result.paths[AbsolutionPrim::resourceIdName(id)] = path;
+        }
+        for (const uint64_t id : written.lightEffects) {
+            result.lightEffects.insert(AbsolutionPrim::resourceIdName(id));
+        }
+        return result;
+    }
+
+    // The meshes of @p sourceGame's scene that go into a mod. Absolution has no ALOCs: the game makes the collision of
+    // a mesh from its PRIM, so here that is named as its ALOC.
+    std::vector<Json::Mesh> meshesToExport(std::vector<Json::Mesh> meshes, const std::string& sourceGame) {
+        if (sourceGame != Scene::GAME_HMA) {
+            return meshes;
+        }
+        std::erase_if(meshes, [](const Json::Mesh& mesh) { return !mesh.isVisible && !mesh.hasCollision; });
+        for (Json::Mesh& mesh : meshes) {
+            mesh.alocHash = mesh.hasCollision ? mesh.primHash : "";
+        }
+        return meshes;
+    }
 } // namespace
 
 bool BrickModExport::canConvert(const std::string& sourceGame, const std::string& targetGame) {
-    return sourceGame == Scene::GAME_KNT && targetGame == Scene::GAME_HM3;
+    return (sourceGame == Scene::GAME_KNT || sourceGame == Scene::GAME_HMA) && targetGame == Scene::GAME_HM3;
 }
 
 std::string BrickModExport::partition(const std::string& targetGame) {
@@ -159,8 +244,11 @@ std::optional<std::string> BrickModExport::convertibleScene(const std::string& t
 bool BrickModExport::canExportResources(const std::string& targetGame) const {
     const std::optional<std::string> sourceGame = convertibleScene(targetGame);
     const NavKitSettings& settings = NavKitSettings::getInstance();
-    return sourceGame && Rpkg::gameVersion == *sourceGame && Rpkg::extractionDataInitComplete &&
-        settings.hasBlenderPath() && settings.hasOutputFolder() && !exporting;
+    // Absolution's resources are not in packages that Rpkg reads.
+    const bool canReadGame = sourceGame &&
+        (*sourceGame == Scene::GAME_HMA ? settings.hasAbsolutionFolder()
+                                        : Rpkg::gameVersion == *sourceGame && Rpkg::extractionDataInitComplete);
+    return canReadGame && settings.hasBlenderPath() && settings.hasOutputFolder() && !exporting;
 }
 
 bool BrickModExport::canExport(const std::string& targetGame) const {
@@ -215,11 +303,22 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     std::filesystem::create_directories(sourcePrims);
     std::filesystem::create_directories(targetPrims);
 
+    const bool isAbsolution = sourceGame == Scene::GAME_HMA;
+    const std::filesystem::path absolutionFolder =
+        std::filesystem::u8path(NavKitSettings::getInstance().absolutionFolder);
     const std::string sourceName = Scene::gameName(sourceGame);
-    Logger::log(
-        NK_INFO, "Extracting the scene's %zu PRIMs from %s's packages...", primHashes.size(), sourceName.c_str());
+    Logger::log(NK_INFO, "Extracting the scene's %zu PRIMs from %s's files...", primHashes.size(), sourceName.c_str());
     const std::vector<std::string> hashes(primHashes.begin(), primHashes.end());
-    Rpkg::extractResourcesFromRpkgs(hashes, "PRIM", sourcePrims);
+    // The PRIMs' first references are their materials, in slot order.
+    std::map<std::string, std::vector<std::string>> primMaterials;
+    if (isAbsolution) {
+        primMaterials = extractAbsolutionPrims(absolutionFolder, hashes, sourcePrims);
+    } else {
+        Rpkg::extractResourcesFromRpkgs(hashes, "PRIM", sourcePrims);
+        for (const auto& [hash, primMati] : Scene::getInstance().primMatis) {
+            primMaterials[upper(hash)] = primMati.matiHashes;
+        }
+    }
     std::vector<std::filesystem::path> extracted;
     for (const std::string& hash : hashes) {
         if (const std::filesystem::path file = sourcePrims / (hash + ".PRIM"); std::filesystem::exists(file)) {
@@ -228,7 +327,7 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     }
     if (extracted.size() < hashes.size()) {
         result.warnings.push_back(std::to_string(hashes.size() - extracted.size()) + " of the scene's " +
-            std::to_string(hashes.size()) + " PRIMs could not be extracted from " + sourceName + "'s packages.");
+            std::to_string(hashes.size()) + " PRIMs could not be extracted from " + sourceName + "'s files.");
     }
 
     Logger::log(NK_INFO, "Converting %zu PRIMs to %s's...", extracted.size(), Scene::gameName(targetGame).c_str());
@@ -243,11 +342,6 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     }
 
     std::filesystem::create_directories(content);
-    // The PRIMs' first references are their materials, in slot order.
-    std::map<std::string, std::vector<std::string>> primMaterials;
-    for (const auto& [hash, primMati] : Scene::getInstance().primMatis) {
-        primMaterials[upper(hash)] = primMati.matiHashes;
-    }
     std::set<std::string> materialHashes;
     for (const auto& [hash, slots] : converted.materialSlots) {
         const std::vector<std::string>& materials = primMaterials[hash];
@@ -255,14 +349,12 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
             materials.begin(), materials.begin() + static_cast<std::ptrdiff_t>(std::min(slots, materials.size())));
     }
     Logger::log(NK_INFO, "Converting %zu materials and their textures...", materialHashes.size());
-    const std::filesystem::path textureWork = work / "textures";
-    const auto materials = FirstLightMaterials::read(materialHashes, textureWork);
-    const FirstLightMaterials::Textures textures(FirstLightMaterials::texturesOf(materials), textureWork);
-    const FirstLightMaterials::Written written = FirstLightMaterials::writeMod(materials, textures, content);
+    const Materials written = isAbsolution ? writeAbsolutionMaterials(absolutionFolder, materialHashes, content)
+                                           : writeFirstLightMaterials(materialHashes, work / "textures", content);
     result.textures = written.textures;
     if (!written.failures.empty()) {
         result.warnings.push_back(std::to_string(written.failures.size()) +
-            " textures could not be converted, such as " + written.failures.front() + ".");
+            " textures or materials could not be converted, such as " + written.failures.front() + ".");
     }
 
     const std::string plainMaterial = defaultMaterial(targetGame);
@@ -284,10 +376,7 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         result.paths[hash] = path;
         if (slots > 0 && sourceMaterials.size() >= slots &&
             std::all_of(sourceMaterials.begin(), sourceMaterials.begin() + static_cast<std::ptrdiff_t>(slots),
-                [&](const std::string& material) {
-                    const auto found = materials.find(material);
-                    return found != materials.end() && GlacierMaterial::isLightEffect(found->second);
-                })) {
+                [&](const std::string& material) { return written.lightEffects.contains(material); })) {
             result.lightEffects.insert(hash);
         }
         ++result.converted;
@@ -319,17 +408,22 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
     if (hashes.empty()) {
         return collision;
     }
+    // Absolution has no ALOCs: its collision is the shape of the PRIMs, which writePrimResources extracted.
+    const bool isAbsolution = sourceGame == Scene::GAME_HMA;
     const std::filesystem::path work = workFolder(sourceGame, targetGame, workName);
-    const std::filesystem::path source = work / "source-alocs";
+    const std::filesystem::path source = work / (isAbsolution ? "source-prims" : "source-alocs");
     const std::filesystem::path target = work / "target-alocs";
     std::filesystem::create_directories(source);
     std::filesystem::create_directories(target);
     std::filesystem::create_directories(content);
-    Logger::log(NK_INFO, "Converting the collision of the scene's meshes, in %zu ALOCs...", hashes.size());
-    Rpkg::extractResourcesFromRpkgs({hashes.begin(), hashes.end()}, "ALOC", source);
+    const std::string type = isAbsolution ? "PRIM" : "ALOC";
+    Logger::log(NK_INFO, "Converting the collision of the scene's meshes, in %zu %ss...", hashes.size(), type.c_str());
+    if (!isAbsolution) {
+        Rpkg::extractResourcesFromRpkgs({hashes.begin(), hashes.end()}, type, source);
+    }
     std::ostringstream list;
     for (const std::string& hash : hashes) {
-        if (const std::filesystem::path file = source / (hash + ".ALOC"); std::filesystem::exists(file)) {
+        if (const std::filesystem::path file = source / (hash + "." + type); std::filesystem::exists(file)) {
             list << file.string() << '\n';
         }
     }
@@ -340,12 +434,12 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
         target.string(), FileUtil::getApplicationResourcePath("alocgen").string()};
     const std::filesystem::path log = work / "convert-alocs.log";
     if (!(runBlender ? runBlender(arguments, log) : runBlenderWithCommandRunner(arguments, log))) {
-        throw std::runtime_error("Blender could not convert the ALOCs; see the log.");
+        throw std::runtime_error("Blender could not convert the collision; see the log.");
     }
 
     std::ifstream results(target / "navkit_converted_alocs.txt");
     if (!results) {
-        throw std::runtime_error("Blender did not finish converting the ALOCs; see the log.");
+        throw std::runtime_error("Blender did not finish converting the collision; see the log.");
     }
     std::vector<std::string> failures;
     for (std::string line; std::getline(results, line);) {
@@ -489,14 +583,13 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
     exported.directory = std::filesystem::is_regular_file(directory / "manifest.json")
         ? directory / "content" / contentChunk(targetGame)
         : directory;
-    const PrimResources prims =
-        writePrimResources(Scene::getInstance().meshes, *sourceGame, targetGame, exported.directory, "resources");
+    const std::vector<Json::Mesh> meshes = meshesToExport(Scene::getInstance().meshes, *sourceGame);
+    const PrimResources prims = writePrimResources(meshes, *sourceGame, targetGame, exported.directory, "resources");
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
     exported.textures = prims.textures;
     exported.warnings = prims.warnings;
-    const Collision collision =
-        writeCollision(Scene::getInstance().meshes, *sourceGame, targetGame, exported.directory, "resources");
+    const Collision collision = writeCollision(meshes, *sourceGame, targetGame, exported.directory, "resources");
     exported.alocsConverted = collision.converted;
     exported.warnings.insert(exported.warnings.end(), collision.warnings.begin(), collision.warnings.end());
     const Ground ground =
@@ -530,8 +623,9 @@ BrickModExport::Exported BrickModExport::exportMod(
     // the target game can't, so they are left out.
     GlacierBrick::Scene brick = BrickExport::brickScene(Scene::getInstance());
     brick.game = targetGame;
+    brick.meshes = meshesToExport(brick.meshes, *sourceGame);
     brick.lights = Scene::getInstance().lights;
-    // First Light's textures are darker than HITMAN's.
+    // The textures of both games are darker than HITMAN's.
     brick.exposureLuminance = 20.0f;
     brick.sunPower = 250.0f;
     if (!brick.scatters.empty() || !brick.crowds.empty() || !brick.voxelSpaces.empty()) {
@@ -541,6 +635,14 @@ BrickModExport::Exported BrickModExport::exportMod(
     brick.scatters.clear();
     brick.crowds.clear();
     brick.voxelSpaces.clear();
+
+    // Hitman: Absolution draws what is in no room wherever the camera is, and each of its rooms has such meshes in it,
+    // such as a deck in a garden's. HITMAN 3 draws a room without them, so its brick is one room that holds the scene.
+    if (*sourceGame == Scene::GAME_HMA) {
+        brick.rooms.clear();
+        brick.roomVolumes.clear();
+        brick.gates.clear();
+    }
 
     // The mod's content, replaced.
     const std::string chunk = contentChunk(targetGame);
@@ -586,7 +688,8 @@ BrickModExport::Exported BrickModExport::exportMod(
     writeText(modDirectory / "manifest.json",
         GlacierBrick::smfManifestJson(exported.modId, exported.modName,
             sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
-                "'s meshes, textures, ground and static collision.",
+                (*sourceGame == Scene::GAME_KNT ? "'s meshes, textures, ground and static collision."
+                                                : "'s meshes, textures and static collision."),
             partition(targetGame), exported.sceneLoadPath));
     return exported;
 }

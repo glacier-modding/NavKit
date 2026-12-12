@@ -18,7 +18,7 @@
 /// ground of the source game's terrains, the loaded navmesh as the target game's
 /// NAVP, and the scene that loads the brick. Games are named as Scene names them: Scene::GAME_HM3 (HITMAN World of
 /// Assassination), Scene::GAME_KNT (007 First Light) and Scene::GAME_HMA (Hitman: Absolution). NavKit converts from 007
-/// First Light to HITMAN 3 so far: canConvert says which pairs it can.
+/// First Light and Hitman: Absolution to HITMAN 3 so far: canConvert says which pairs it can.
 class BrickModExport {
 public:
     static BrickModExport& getInstance() {
@@ -57,7 +57,7 @@ public:
     };
 
     /// Whether the loaded scene can be exported as a mod for @p targetGame: a scene NavKit can convert to it and a
-    /// navmesh are loaded, the scene's game's packages are read, Blender is set, and nothing is being exported.
+    /// navmesh are loaded, the scene's game's files can be read, Blender is set, and nothing is being exported.
     [[nodiscard]] bool canExport(const std::string& targetGame) const;
 
     /// The ID and name of the mod of brick @p name made from a @p sourceGame scene.
@@ -86,7 +86,7 @@ public:
     };
 
     /// Whether the loaded scene's resources can be exported for @p targetGame: a scene NavKit can convert to it is
-    /// loaded, its game's packages are read, Blender is set, and nothing is being exported.
+    /// loaded, its game's files can be read, Blender is set, and nothing is being exported.
     [[nodiscard]] bool canExportResources(const std::string& targetGame) const;
 
     /// Writes only the source game's resources that a @p targetGame mod of the loaded scene needs, extracted from the
@@ -150,11 +150,12 @@ private:
         const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);
 
     /// Extracts the ALOCs of @p meshes from @p sourceGame's packages, converts the static ones to @p targetGame's and
-    /// writes them with their .meta.json to @p content.
+    /// writes them with their .meta.json to @p content. Makes Hitman: Absolution's of the PRIMs that writePrimResources
+    /// extracted.
     Collision writeCollision(const std::vector<Json::Mesh>& meshes, const std::string& sourceGame,
         const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);
 
-    /// Extracts the PRIMs of @p meshes from @p sourceGame's packages, converts them to @p targetGame's in a work folder
+    /// Extracts the PRIMs of @p meshes from @p sourceGame's files, converts them to @p targetGame's in a work folder
     /// named @p workName in the output folder, and writes them with their .meta.json to @p content.
     PrimResources writePrimResources(const std::vector<Json::Mesh>& meshes, const std::string& sourceGame,
         const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);

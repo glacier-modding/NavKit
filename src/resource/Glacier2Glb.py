@@ -3406,6 +3406,9 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
         if mesh_type == "ALOC" and not is_water and not has_aloc(hash_and_entity):
             meshes_without_aloc += 1
             continue
+        # Hitman: Absolution has no ALOCs: its scene says which meshes have collision.
+        if not hash_and_entity.get('hasCollision', True):
+            continue
         if is_water and mesh_type == "ALOC" and prim_hash and not prim_hash.startswith("<"):
             mesh_hash = prim_hash
             water_prim_hashes.add(mesh_hash)
@@ -3788,7 +3791,114 @@ def add_textures(obj, matis, mesh_hash, output_dir, prim_matis, submesh_i, mater
 
 # The PRIM conversions NavKit can make, as (source game, target game), by NavKit's game names: HM3 (HITMAN World of
 # Assassination), KNT (007 First Light) and HMA (Hitman: Absolution).
-PRIM_CONVERSIONS = {("KNT", "HM3")}
+PRIM_CONVERSIONS = {("KNT", "HM3"), ("HMA", "HM3")}
+
+
+# How Hitman: Absolution's PRIMs keep what NavKit reads of them, in a 32-bit layout. The layout is adapted from
+# HitmanAbsolutionEditor (https://github.com/pavledev/HitmanAbsolutionEditor, src/Resources/RenderPrimitive.cpp and
+# include/Glacier/RenderPrimitive), by pavledev, licensed under the GNU General Public License v3.0.
+ABSOLUTION_HIGH_RESOLUTION = 0x200
+ABSOLUTION_LINKED = 1
+ABSOLUTION_WEIGHTED = 2
+ABSOLUTION_STANDARD_UV4 = 5
+
+
+class AbsolutionMesh:
+    """A mesh of a Hitman: Absolution PRIM: its LOD mask, material and flags, and, in NumPy arrays with a row for each,
+    the positions, normals, tangents, bitangents and UV coordinates (vertices, channels, 2) of its vertices, and its
+    triangles."""
+
+    def __init__(self, data, offset, high_resolution):
+        self.sub_type, self.properties, self.lod_mask = struct.unpack_from("<3B", data, offset + 4)
+        self.material_id, = struct.unpack_from("<H", data, offset + 10)
+        sub_mesh_table, = struct.unpack_from("<I", data, offset + 44)
+        scales = struct.unpack_from("<12f", data, offset + 56)
+        position_scale, position_bias = np.array(scales[:3]), np.array(scales[4:7])
+        uv_scale, uv_bias = np.array(scales[8:10]), np.array(scales[10:12])
+        sub_mesh, = struct.unpack_from("<I", data, sub_mesh_table)
+        vertex_count, vertices, index_count, indices = struct.unpack_from("<4I", data, sub_mesh + 44)
+        # The number of UV channels is 0 in some PRIMs that have UV coordinates.
+        uv_channels = max(data[sub_mesh + 66], 1)
+        position_type = ("position", "<f4", 3) if high_resolution else ("position", "<i2", 4)
+        uv_type = ("uv", "<i2", (uv_channels, 2))
+        if self.sub_type in (ABSOLUTION_LINKED, ABSOLUTION_WEIGHTED):
+            # The positions, then the bone weights of a weighted mesh, then the rest.
+            positions = np.frombuffer(data, np.dtype([position_type]), vertex_count, vertices)
+            vertices += positions.nbytes + (8 * vertex_count if self.sub_type == ABSOLUTION_WEIGHTED else 0)
+            rest = np.frombuffer(data, np.dtype([("normal", "u1", 4), ("tangent", "u1", 4), ("bitangent", "u1", 4),
+                                                 uv_type, ("color", "u1", 4)]), vertex_count, vertices)
+        else:
+            rest = np.frombuffer(data, np.dtype([position_type, ("normal", "u1", 4), ("color", "u1", 4),
+                                                 ("tangent", "u1", 4), ("bitangent", "u1", 4), uv_type]),
+                                 vertex_count, vertices)
+            positions = rest
+        self.positions = positions["position"][:, :3].astype(np.float64)
+        if not high_resolution:
+            self.positions = self.positions / 32767 * position_scale + position_bias
+        self.normals, self.tangents, self.bitangents = (
+            rest[name].astype(np.float64) * 2 / 255 - 1 for name in ("normal", "tangent", "bitangent"))
+        self.uvs = rest["uv"] / 32767 * uv_scale + uv_bias
+        self.triangles = np.frombuffer(data, "<u2", index_count // 3 * 3, indices).reshape(-1, 3)
+        if self.triangles.size and self.triangles.max() >= vertex_count:
+            raise ValueError("a mesh has an index past its vertices")
+
+
+def read_absolution_prim(path):
+    """The meshes of the Hitman: Absolution PRIM at @p path."""
+    with open(os.fsencode(path), "rb") as file:
+        data = file.read()
+    header, = struct.unpack_from("<I", data, 0)
+    if struct.unpack_from("<H", data, header + 2)[0] != 1:
+        raise ValueError("it is not a Hitman: Absolution PRIM")
+    flags, = struct.unpack_from("<I", data, header + 4)
+    object_count, object_table = struct.unpack_from("<2I", data, header + 12)
+    meshes = []
+    for offset in struct.unpack_from("<%dI" % object_count, data, object_table):
+        # The others are no meshes, such as speed trees.
+        if struct.unpack_from("<H", data, offset + 2)[0] == 2 and data[offset + 4] <= ABSOLUTION_STANDARD_UV4:
+            mesh = AbsolutionMesh(data, offset, bool(flags & ABSOLUTION_HIGH_RESOLUTION))
+            if len(mesh.triangles) > 0:
+                meshes.append(mesh)
+    return meshes
+
+
+def absolution_prim(path):
+    """The RenderPrimitive, for HITMAN 3, of the Hitman: Absolution PRIM at @p path."""
+    meshes = read_absolution_prim(path)
+    if any(mesh.sub_type == ABSOLUTION_WEIGHTED for mesh in meshes):
+        raise ValueError("its meshes are weighted, which NavKit can't convert")
+    prim = RenderPrimitive()
+    prim.header = PrimObjectHeader()
+    prim.header.property_flags = PrimObjectHeaderPropertyFlags(0b10)
+    for source in meshes:
+        mesh = PrimMesh()
+        mesh.prim_object.lodmask = source.lod_mask
+        mesh.prim_object.material_id = source.material_id
+        mesh.prim_object.color1 = [0, 0, 0, 0]
+        # The axes that a billboard doesn't turn around, which both games keep in the same bits.
+        mesh.prim_object.properties = PrimObjectPropertyFlags(source.properties & 0b111)
+        # 16 bits of a wide mesh, such as a level's ground, would show as gaps to the ones beside it.
+        if np.ptp(source.positions, axis=0).max() > 60:
+            mesh.prim_object.properties.setHighResolution()
+        sub_mesh = mesh.sub_mesh
+        sub_mesh.prim_object = copy.deepcopy(mesh.prim_object)
+        sub_mesh.prim_object.prims = Prims(0)
+        sub_mesh.indices = source.triangles.ravel().tolist()
+        for position, normal, tangent, bitangent, uvs in zip(
+                source.positions.tolist(), source.normals.tolist(), source.tangents.tolist(),
+                source.bitangents.tolist(), source.uvs.tolist()):
+            vertex = Vertex()
+            vertex.position = [*position, 1]
+            vertex.normal = normal
+            vertex.tangent = tangent
+            vertex.bitangent = bitangent
+            vertex.uv = uvs
+            # White, as convert_prim says.
+            vertex.color = [255, 255, 255, 255]
+            sub_mesh.vertexBuffer.vertices.append(vertex)
+        add_bullet_boxes(sub_mesh)
+        prim.header.object_table.append(mesh)
+    return prim
 
 
 def convert_prim(source_game, target_game, source_path, output_path):
@@ -3797,6 +3907,13 @@ def convert_prim(source_game, target_game, source_path, output_path):
     its materials, one for each slot."""
     if (source_game, target_game) not in PRIM_CONVERSIONS:
         raise ValueError("NavKit can't convert %s PRIMs to %s's" % (source_game, target_game))
+    if source_game == "HMA":
+        prim = absolution_prim(source_path)
+        if not prim.header.object_table:
+            raise ValueError("it has no meshes")
+        with open(os.fsencode(output_path), "wb") as file:
+            prim.write(BinaryReader(file))
+        return max(obj.prim_object.material_id for obj in prim.header.object_table) + 1
     with open(os.fsencode(source_path), "rb") as file:
         prim = RenderPrimitive()
         prim.read(BinaryReader(file))
@@ -4010,10 +4127,29 @@ def static_collision(path):
         bpy.data.collections.remove(collection)
 
 
+def prim_collision(path):
+    """The points and triangles of a Hitman: Absolution PRIM's most detailed LOD, which the game's static collision is
+    made from as it has no ALOCs; None for one that has none."""
+    meshes = read_absolution_prim(path)
+    # A PRIM can have no mesh for the first LOD.
+    detailed = next(([mesh for mesh in meshes if mesh.lod_mask & 1 << lod] for lod in range(8)
+                     if any(mesh.lod_mask & 1 << lod for mesh in meshes)), [])
+    if not detailed:
+        return None
+    starts = np.cumsum([0] + [len(mesh.positions) for mesh in detailed[:-1]])
+    points, indices = np.unique(np.concatenate([mesh.positions for mesh in detailed]).astype(np.float32), axis=0,
+                                return_inverse=True)
+    triangles = indices.ravel()[np.concatenate([mesh.triangles + start for mesh, start in zip(detailed, starts)])]
+    sides = points[triangles]
+    areas = np.linalg.norm(np.cross(sides[:, 1] - sides[:, 0], sides[:, 2] - sides[:, 0]), axis=1)
+    triangles = triangles[areas > 1e-8]
+    return (points, triangles) if len(triangles) > 0 else None
+
+
 def convert_alocs(list_path, output_dir, alocgen_dir):
-    """Writes the shape of each static 007 First Light ALOC in the file at list_path, one path a line, as a HITMAN 3 ALOC
-    of the same file name to output_dir. Writes a line for each, once all are done, to navkit_converted_alocs.txt:
-    "CONVERTED <file name>", "NOT_STATIC <file name>" or "FAILED <reason>"."""
+    """Writes the shape of each static 007 First Light ALOC, or Hitman: Absolution PRIM, in the file at list_path, one
+    path a line, as a HITMAN 3 ALOC of the same name to output_dir. Writes a line for each, once all are done, to
+    navkit_converted_alocs.txt: "CONVERTED <file name>", "NOT_STATIC <file name>" or "FAILED <reason>"."""
     with open(list_path, encoding="utf-8") as file:
         paths = [line.strip() for line in file if line.strip()]
     os.makedirs(output_dir, exist_ok=True)
@@ -4027,9 +4163,10 @@ def convert_alocs(list_path, output_dir, alocgen_dir):
         writer = None
         lines.append("FAILED The meshes have no collision, as alocgen can't be used: " + str(error))
     for path in paths if writer is not None else []:
-        name = os.path.basename(path)
+        base, extension = os.path.splitext(os.path.basename(path))
+        name = base + ".ALOC"
         try:
-            shape = static_collision(path)
+            shape = prim_collision(path) if extension.upper() == ".PRIM" else static_collision(path)
             if shape is None:
                 lines.append("NOT_STATIC " + name)
                 continue

@@ -84,6 +84,7 @@ option(NAVKIT_BUILD_DEMO_MOD_GENERATOR "Build the NavKit Demo Mod generator and 
 if (NAVKIT_BUILD_INTEGRATION_TESTS)
     add_executable(NavKitIntegrationTests
             pipeline_tests.cpp
+            brick_mod_checks.cpp
     )
     target_link_libraries(NavKitIntegrationTests PRIVATE
             NavKitBulk
@@ -93,15 +94,18 @@ if (NAVKIT_BUILD_INTEGRATION_TESTS)
             NAVKIT_TEST_ALOCGEN_DIR="${ALOCGEN_RUNTIME_DIR}"
     )
 
-    # The same end-to-end run for Hitman: Absolution: the scene, GLB, .blend and NMSH.
+    # The same end-to-end run for Hitman: Absolution: the scene, GLB, .blend and NMSH, and
+    # the scene as a HITMAN 3 mod.
     add_executable(NavKitAbsolutionIntegrationTests
             absolution_pipeline_tests.cpp
+            brick_mod_checks.cpp
     )
     target_link_libraries(NavKitAbsolutionIntegrationTests PRIVATE
             NavKitBulk
     )
     target_compile_definitions(NavKitAbsolutionIntegrationTests PRIVATE
             NAVKIT_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+            NAVKIT_TEST_ALOCGEN_DIR="${ALOCGEN_RUNTIME_DIR}"
     )
 endif ()
 if (NAVKIT_BUILD_DEMO_MOD_GENERATOR)

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -61,7 +62,15 @@ namespace AbsolutionTexture {
         constexpr uint32_t propertyTexture = fourcc("TEXT");
         constexpr uint32_t propertyName = fourcc("NAME");
         constexpr uint32_t propertyTextureId = fourcc("TXID");
+        constexpr uint32_t propertyBinder = fourcc("BIND");
+        constexpr uint32_t propertyRenderState = fourcc("RSTA");
+        constexpr uint32_t propertyNumber = fourcc("FLTV");
+        constexpr uint32_t propertyColor = fourcc("COLO");
+        constexpr uint32_t propertyValue = fourcc("VALU");
+        constexpr uint32_t propertyBlends = fourcc("BENA");
+        constexpr uint32_t propertyBlendMode = fourcc("BMOD");
         // PROPERTY_TYPE.
+        constexpr uint32_t typeFloat = 0;
         constexpr uint32_t typeChar = 1;
         constexpr uint32_t typeUint32 = 2;
         constexpr uint32_t typeList = 3;
@@ -69,11 +78,52 @@ namespace AbsolutionTexture {
         // is the third.
         constexpr size_t propertyListField = 28;
         constexpr size_t materialClassFlagsField = 8;
+        constexpr size_t drawClassField = 12;
         // SRMaterialProperties::MATERIAL_FLAGS::MF_DISCARD and MF_ALPHA.
         constexpr uint32_t materialDiscard = 16;
         constexpr uint32_t materialAlpha = 8192;
         // How deep a property list may nest, against looping data.
         constexpr int maxPropertyDepth = 16;
+
+        // An SProperty.
+        struct Property {
+            uint32_t name = 0;
+            uint32_t data = 0;
+            uint32_t size = 0;
+            uint32_t type = 0;
+
+            Property(const Reader& reader, const size_t offset) :
+                name(reader.read<uint32_t>(offset)), data(reader.read<uint32_t>(offset + 4)),
+                size(reader.read<uint32_t>(offset + 8)), type(reader.read<uint32_t>(offset + 12)) {}
+
+            [[nodiscard]] std::vector<Property> children(const Reader& reader) const {
+                std::vector<Property> properties;
+                if (type == typeList) {
+                    reader.require(data, static_cast<size_t>(size) * propertySize);
+                    for (size_t child = 0; child < size; ++child) {
+                        properties.emplace_back(reader, data + child * propertySize);
+                    }
+                }
+                return properties;
+            }
+
+            [[nodiscard]] uint32_t integer(const Reader& reader) const {
+                // A single value is kept in lData itself.
+                return size == 1 ? data : reader.read<uint32_t>(data);
+            }
+
+            [[nodiscard]] std::vector<float> floats(const Reader& reader) const {
+                if (size == 1) {
+                    return {std::bit_cast<float>(data)};
+                }
+                reader.require(data, static_cast<size_t>(size) * sizeof(float));
+                std::vector<float> values(size);
+                for (size_t index = 0; index < size; ++index) {
+                    values[index] = reader.read<float>(data + index * sizeof(float));
+                }
+                return values;
+            }
+        };
 
         struct TextureProperty {
             std::string name;
@@ -321,6 +371,50 @@ namespace AbsolutionTexture {
         const Reader reader(mati, "MATI");
         const uint32_t flags = reader.read<uint32_t>(reader.read<uint32_t>(0) + materialClassFlagsField);
         return (flags & (materialDiscard | materialAlpha)) != 0;
+    }
+
+    MaterialProperties readMaterial(const std::vector<uint8_t>& mati) {
+        const Reader reader(mati, "MATI");
+        const size_t header = reader.read<uint32_t>(0);
+        MaterialProperties material;
+        material.flags = reader.read<uint32_t>(header + materialClassFlagsField);
+        material.drawClass = reader.read<uint32_t>(header + drawClassField);
+        // The instance has a list that binds the shader's render states, textures, numbers and colors.
+        const Property instance(reader, reader.read<uint32_t>(header + propertyListField));
+        for (const Property& binder : instance.children(reader)) {
+            if (binder.name != propertyBinder) {
+                continue;
+            }
+            for (const Property& binding : binder.children(reader)) {
+                std::string name;
+                std::string blendMode;
+                bool blends = false;
+                uint32_t texture = 0xFFFFFFFF;
+                std::vector<float> values;
+                for (const Property& field : binding.children(reader)) {
+                    if (field.name == propertyName && field.type == typeChar) {
+                        name = reader.string(field.data);
+                    } else if (field.name == propertyBlendMode && field.type == typeChar) {
+                        blendMode = reader.string(field.data);
+                    } else if (field.name == propertyBlends && field.type == typeUint32) {
+                        blends = field.integer(reader) != 0;
+                    } else if (field.name == propertyTextureId && field.type == typeUint32) {
+                        texture = field.integer(reader);
+                    } else if (field.name == propertyValue && field.type == typeFloat) {
+                        values = field.floats(reader);
+                    }
+                }
+                if (binding.name == propertyRenderState && blends) {
+                    using enum MaterialProperties::Blend;
+                    material.blend = blendMode == "ADD" ? Additive : blendMode == "SUB" ? Subtractive : Translucent;
+                } else if (binding.name == propertyTexture && texture != 0xFFFFFFFF) {
+                    material.textures.emplace(name, texture);
+                } else if (binding.name == propertyNumber || binding.name == propertyColor) {
+                    material.numbers.emplace(name, std::move(values));
+                }
+            }
+        }
+        return material;
     }
 
     TextureHeader readHeader(const std::vector<uint8_t>& text) {
