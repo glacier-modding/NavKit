@@ -211,10 +211,10 @@ namespace NavKit::LivePipeline {
     inline constexpr std::string_view ABSOLUTION_STEAM_APP_ID = "203140";
 
     /// Sets up a Hitman: Absolution install so the next launch starts the story mission @p scenePath with NavKitSDKMod
-    /// loaded, until restore() or destruction, which put back sdk.ini, mods.ini and mods/NavKitSDKMod.ini as they
-    /// were. NavKitSDKMod's [general] auto_load_scene starts the mission once the main menu is up; the game cannot boot
-    /// straight into a mission. Also enables the SDK's SkipIntro mod and turns off its update check, whose dialog would
-    /// stop the launch.
+    /// loaded, until restore() or destruction, which put back HMA.ini, sdk.ini, mods.ini and mods/NavKitSDKMod.ini
+    /// as they were. NavKitSDKMod's [general] auto_load_scene starts the mission once the main menu is up; the game
+    /// cannot boot straight into a mission. Also enables the SDK's SkipIntro mod and turns off the game's launcher and
+    /// the SDK's update check, whose dialog would stop the launch.
     class ScopedAbsolutionStartScene {
     public:
         ScopedAbsolutionStartScene(const std::filesystem::path& absolutionDirectory, const std::string& scenePath);
@@ -230,8 +230,8 @@ namespace NavKit::LivePipeline {
         bool restored = false;
     };
 
-    /// Launches Hitman: Absolution through Steam, presses Play in its launcher, and connects to NavKitSDKMod, trying
-    /// every second.
+    /// Launches Hitman: Absolution through Steam and connects to NavKitSDKMod, trying every second. The game has a
+    /// launcher that waits for Play unless ScopedAbsolutionStartScene set it up.
     void launchAbsolutionAndWaitForNavKitSDKMod(const std::filesystem::path& absolutionDirectory, Deadline deadline);
 
     /// Requests a normal shutdown of every HMA.exe from @p absolutionDirectory, and ends any still running 10 seconds

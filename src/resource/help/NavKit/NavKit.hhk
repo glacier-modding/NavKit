@@ -37,6 +37,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game"><param name="Local" value="extract.htm#extract-scene-from-game"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene from game and build GLB"><param name="Local" value="extract.htm#extract-scene-from-game-and-build-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Extract Scene, build navp and airg"><param name="Local" value="extract.htm#extract-scene-build-navp-and-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Extract whole Mission from Hitman: Absolution"><param name="Local" value="extract.htm#extract-whole-mission-from-hitman-absolution"></object>
 <li><object type="text/sitemap"><param name="Name" value="Faces"><param name="Local" value="voxl.htm#voxl-faces"></object>
 <li><object type="text/sitemap"><param name="Name" value="File"><param name="Local" value="file.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Flow arrows"><param name="Local" value="crmd.htm#flow-arrows"></object>

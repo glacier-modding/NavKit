@@ -29,15 +29,19 @@ public:
 
     void handleExtractFromGameAndBuildAllClicked();
 
+    /// Extracts every part of the mission running in Hitman: Absolution, which loads one at a time, as one scene.
+    void handleExtractWholeMissionClicked();
+
     bool alsoBuildGlb;
     bool alsoBuildAll;
 
     std::optional<std::jthread> backgroundWorker;
 
-    void extractScene();
+    void extractScene(bool wholeMission = false);
 
     void finalizeExtractScene();
 
 private:
-    static void extractFromGame(const std::function<void()>& callback, const std::function<void()>& errorCallback);
+    static void extractFromGame(
+        bool wholeMission, const std::function<void()>& callback, const std::function<void()>& errorCallback);
 };

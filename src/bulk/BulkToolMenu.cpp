@@ -13,6 +13,8 @@ namespace NavKit::BulkToolMenu {
         settings->Append(ID_BULK_TOOL_SETTINGS, "&Bulk Tool Settings");
         bar->Append(settings, "&Settings");
         auto* tools = new wxMenu();
+        tools->Append(ID_FILL_MODS, "&Fill Downloaded Mods...");
+        tools->AppendSeparator();
         tools->Append(ID_OPEN_NAVKIT, "Open &NavKit");
         bar->Append(tools, "&Tools");
         auto* help = new wxMenu();

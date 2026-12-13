@@ -4,8 +4,11 @@
 #include "../include/NavKit/bulk/BulkGenerator.h"
 #include "../include/NavKit/bulk/LivePipeline.h"
 #include "../include/NavKit/bulk/MissionList.h"
+#include "../include/NavKit/bulk/ModResources.h"
 #include "../include/NavKit/module/Gfxf.h"
 #include "../include/NavKit/module/Project.h"
+#include "../include/NavKit/module/Scene.h"
+#include "../include/NavKit/util/GlacierBrick.h"
 
 #include <cstdint>
 #include <cstring>
@@ -756,6 +759,46 @@ namespace {
         check(throwsWith([&] { enableSmfMod(smf, mod); }, "Could not read"), "a broken config.json");
         checkEqual(readFile(smf / "config.json"), "{loadOrder:['x',}", "a file that could not be read is unchanged");
     }
+    void testFillMods() {
+        using namespace NavKit::ModResources;
+        const fs::path folder = fs::temp_directory_path() / "navkit-fill-mods-test";
+        fs::remove_all(folder);
+        const fs::path mod = folder / "mod";
+        const fs::path content = mod / "content" / "chunk1";
+        fs::create_directories(content);
+        const auto write = [](const fs::path& file, const std::string& text) { std::ofstream(file) << text; };
+        const std::string prim = "[assembly:/_pro/scenes/navkit/hma/prims/8000.prim].pc_prim";
+        const std::string material = "[assembly:/_pro/scenes/navkit/knt/materials/a.mi].pc_mi";
+        write(content / "brick.entity.json",
+            "\"" + prim + "\" \"" + material + "\" \"" + prim + "\" \"[assembly:/_pro/a.prim].pc_prim\"");
+        Check check = checkContent(content);
+        checkEqual(check.references, size_t{3}, "references to converted files");
+        ::check(check.missing == std::vector<std::string>{prim, material}, "the missing files should be named once");
+        const std::string file = GlacierBrick::pathHash(prim, Scene::GAME_HM3) + ".PRIM";
+        write(content / file, "x");
+        check = checkContent(content);
+        checkEqual(check.missing.size(), size_t{2}, "a PRIM without its .meta.json is missing");
+        write(content / (file + ".meta.json"), "{}");
+        check = checkContent(content);
+        ::check(check.missing == std::vector<std::string>{material}, "the PRIM should be found");
+
+        const fs::path scene = mod / "scene" / "output.nav.json";
+        fs::create_directories(scene.parent_path());
+        write(scene, "{}");
+        ::check(!modOfScene(scene), "a folder without manifest.json is no mod");
+        Installs installs{folder, {}, folder / "blender.exe"};
+        ::check(problem({scene, mod}, installs).find("manifest.json") != std::string::npos, "no mod folder");
+        write(mod / "manifest.json", "{}");
+        ::check(modOfScene(scene) == mod, "the scene is in the mod");
+        ::check(problem({scene, mod}, installs).find("Blender") != std::string::npos, "no Blender");
+        write(installs.blender, "");
+        checkEqual(problem({scene, mod}, installs), "", "nothing in the way");
+        ::check(problem({folder / "other.nav.json", mod}, installs).find("no scene") != std::string::npos, "no scene");
+        installs.absolution.clear();
+        ::check(problem({scene, mod}, installs).find("Absolution") != std::string::npos, "no game folder");
+        fs::remove_all(folder);
+    }
+
     void testCancel() {
         namespace live = NavKit::LivePipeline;
         live::resetCancel();
@@ -838,6 +881,7 @@ int main() {
     runTest("enable SMF mod with options and comments", testEnableSmfModWithOptionsAndComments);
     runTest("enable SMF mod keeps chosen options", testEnableSmfModKeepsChosenOptions);
     runTest("enable SMF mod errors", testEnableSmfModErrors);
+    runTest("fill downloaded mods", testFillMods);
     runTest("cancel", testCancel);
 
     std::cout << (failures == 0 ? "All bulk generation tests passed.\n"

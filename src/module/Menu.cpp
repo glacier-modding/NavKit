@@ -165,6 +165,8 @@ wxMenuBar* Menu::createMenuBar() {
     extract->Append(IDM_EXTRACT_SCENE, "Extract &Scene from game");
     extract->Append(IDM_EXTRACT_SCENE_AND_BUILD_GLB, "Extract Scene from game and build &GLB");
     extract->Append(IDM_EXTRACT_SCENE_AND_BUILD_ALL, "Extract Scene, build &navp and airg");
+    extract->AppendSeparator();
+    extract->Append(IDM_EXTRACT_WHOLE_MISSION, "Extract whole &Mission from Hitman: Absolution");
     bar->Append(extract, "&Extract");
 
     auto* build = new wxMenu();
@@ -357,6 +359,7 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_EXTRACT_SCENE, sceneExtract.canExtractFromGame());
     setMenuItemEnabled(IDM_EXTRACT_SCENE_AND_BUILD_GLB, sceneExtract.canExtractFromGameAndBuildGlb());
     setMenuItemEnabled(IDM_EXTRACT_SCENE_AND_BUILD_ALL, sceneExtract.canExtractFromGameAndBuildAll());
+    setMenuItemEnabled(IDM_EXTRACT_WHOLE_MISSION, sceneExtract.canExtractFromGame());
 
     bool isStairs = false;
     if (isAreaSelected) {
@@ -382,11 +385,11 @@ void Menu::updateMenuState() {
                  IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP, IDM_FILE_SAVE_NMSH, IDM_FILE_SAVE_AIRG, IDM_FILE_SAVE_CRMD,
                  IDM_FILE_SAVE_GFXF, IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS, IDM_EDIT_NAVP_PLANNER_EXCLUDED,
                  IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT, IDM_EXTRACT_SCENE,
-                 IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL, IDM_BUILD_GLB_FROM_SCENE,
-                 IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE, IDM_BUILD_BLEND_AND_GLB_FROM_SCENE,
-                 IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG, IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL,
-                 IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG, IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS,
-                 IDM_FILE_OPEN_SCDA, IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
+                 IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL, IDM_EXTRACT_WHOLE_MISSION,
+                 IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE,
+                 IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG,
+                 IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL, IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG,
+                 IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS, IDM_FILE_OPEN_SCDA, IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
             setMenuItemEnabled(menuId, false);
         }
     }
@@ -766,6 +769,9 @@ int Menu::handleMenuClicked(const int menuId) {
         break;
     case IDM_EXTRACT_SCENE_AND_BUILD_ALL:
         sceneExtract.handleExtractFromGameAndBuildAllClicked();
+        break;
+    case IDM_EXTRACT_WHOLE_MISSION:
+        sceneExtract.handleExtractWholeMissionClicked();
         break;
 
     case IDM_HELP_ABOUT: {

@@ -371,12 +371,9 @@ namespace NavKit::LivePipeline {
             return text;
         }
 
-        /// Starts the game @p steamAppId through Steam, then connects to NavKitSDKMod, trying every second. When
-        /// @p startStep is given, it is called every second until it returns true, before this returns: a step the
-        /// game needs to start, which can still be waiting after NavKitSDKMod is up.
+        /// Starts the game @p steamAppId through Steam, then connects to NavKitSDKMod, trying every second.
         void launchThroughSteamAndWaitForNavKitSDKMod(const std::filesystem::path& steamExecutable,
-            const std::string_view steamAppId, const std::string& gameName, const Deadline deadline,
-            const std::function<bool()>& startStep = {}) {
+            const std::string_view steamAppId, const std::string& gameName, const Deadline deadline) {
             throwIfCancelled();
             const std::string launchFailed =
                 "Could not start " + gameName + " through Steam.exe -applaunch " + std::string(steamAppId) + ".";
@@ -407,27 +404,19 @@ namespace NavKit::LivePipeline {
 
             GameConnection& gameConnection = GameConnection::getInstance();
             WaitReporter reporter(gameName);
-            bool connected = false;
-            bool started = !startStep;
             while (std::chrono::steady_clock::now() < deadline) {
                 throwIfCancelled();
                 const auto attemptStart = std::chrono::steady_clock::now();
-                started = started || startStep();
-                if (!connected && gameConnection.connectToGame(false) == 0) {
-                    connected = true;
+                if (gameConnection.connectToGame(false) == 0) {
                     LogStream(LogLevel::Detail)
                         << "Connected to NavKitSDKMod (" << GameConnection::NAVKIT_SDK_MOD_URL << ").\n";
-                }
-                if (connected && started) {
                     return;
                 }
                 std::this_thread::sleep_until(std::min(attemptStart + std::chrono::seconds(1), deadline));
                 reporter.report();
             }
 
-            throw std::runtime_error(connected
-                    ? gameName + " did not get past its launcher before the timeout."
-                    : "Could not connect to NavKitSDKMod in " + gameName + " before the timeout.");
+            throw std::runtime_error("Could not connect to NavKitSDKMod in " + gameName + " before the timeout.");
         }
 
         /// Requests a normal shutdown of every process running @p executable and waits for each to exit. With
@@ -468,73 +457,6 @@ namespace NavKit::LivePipeline {
             throw std::runtime_error("Closing " + gameName + " is only supported on Windows.");
 #endif
         }
-
-#ifdef _WIN32
-        struct AbsolutionWindowSearch {
-            std::vector<DWORD> processIds;
-            HWND window = nullptr;
-        };
-
-        BOOL CALLBACK findAbsolutionWindow(const HWND window, const LPARAM parameter) {
-            auto& search = *reinterpret_cast<AbsolutionWindowSearch*>(parameter);
-            DWORD processId = 0;
-            GetWindowThreadProcessId(window, &processId);
-            wchar_t className[64]{};
-            if (std::ranges::find(search.processIds, processId) != search.processIds.end() && IsWindowVisible(window) &&
-                GetClassNameW(window, className, 64) > 0 && std::wstring_view(className) == L"Hitman: Absolution") {
-                search.window = window;
-                return FALSE;
-            }
-            return TRUE;
-        }
-
-        /// Presses Play in Hitman: Absolution's launcher, the first window HMA.exe shows, which is not the game's
-        /// window: once the launcher is on screen, sends it Enter, which picks the highlighted Play, and again every 5
-        /// seconds while that window stays open. Leaves every later window alone. Returns true once the launcher has
-        /// closed.
-        class AbsolutionLauncherPresser {
-        public:
-            explicit AbsolutionLauncherPresser(std::filesystem::path executable) : executable(std::move(executable)) {}
-
-            bool operator()() {
-                if (done) {
-                    return true;
-                }
-                AbsolutionWindowSearch search{findHitmanProcesses(executable)};
-                if (search.processIds.empty()) {
-                    return false;
-                }
-                EnumWindows(findAbsolutionWindow, reinterpret_cast<LPARAM>(&search));
-                const auto now = std::chrono::steady_clock::now();
-                if (launcher == nullptr) {
-                    if (search.window != nullptr) {
-                        // The launcher only takes input once it has drawn.
-                        launcher = search.window;
-                        nextPress = now + std::chrono::seconds(2);
-                    }
-                    return false;
-                }
-                if (!IsWindow(launcher) || !IsWindowVisible(launcher)) {
-                    LogStream(LogLevel::Detail) << "The Hitman: Absolution launcher closed; the game is starting.\n";
-                    done = true;
-                    return true;
-                }
-                if (now >= nextPress) {
-                    LogStream(LogLevel::Detail) << "Pressing Play in the Hitman: Absolution launcher.\n";
-                    PostMessageW(launcher, WM_KEYDOWN, VK_RETURN, 0x001C0001);
-                    PostMessageW(launcher, WM_KEYUP, VK_RETURN, static_cast<LPARAM>(0xC01C0001));
-                    nextPress = now + std::chrono::seconds(5);
-                }
-                return false;
-            }
-
-        private:
-            std::filesystem::path executable;
-            HWND launcher = nullptr;
-            std::chrono::steady_clock::time_point nextPress;
-            bool done = false;
-        };
-#endif
 
         std::optional<std::string> readWholeFile(const std::filesystem::path& path) {
             if (!std::filesystem::is_regular_file(path)) {
@@ -1552,7 +1474,8 @@ namespace NavKit::LivePipeline {
         const std::filesystem::path sdkIni = absolutionDirectory / "sdk.ini";
         const std::filesystem::path modsIni = absolutionDirectory / "mods.ini";
         const std::filesystem::path navKitSdkModIni = absolutionDirectory / "mods" / "NavKitSDKMod.ini";
-        for (const std::filesystem::path& file : {sdkIni, modsIni, navKitSdkModIni}) {
+        const std::filesystem::path gameIni = absolutionDirectory / "HMA.ini";
+        for (const std::filesystem::path& file : {sdkIni, modsIni, navKitSdkModIni, gameIni}) {
             originals.emplace_back(file, readWholeFile(file));
         }
 
@@ -1560,6 +1483,10 @@ namespace NavKit::LivePipeline {
             withIniValues(readWholeFile(navKitSdkModIni).value_or(""), "general", {{"auto_load_scene", scenePath}}));
         writeWholeFile(
             sdkIni, withIniValues(readWholeFile(sdkIni).value_or(""), "general", {{"disable_update_check", "true"}}));
+        // Without its splash screen the game has no launcher either, which waits for someone to press Play, and crashes
+        // the game when it closes while it is in front and another program gets there.
+        writeWholeFile(
+            gameIni, withIniValues(readWholeFile(gameIni).value_or(""), "application", {{"EnableSplashScreen", "0"}}));
         std::string mods = readWholeFile(modsIni).value_or("");
         for (const std::string mod : {"NavKitSDKMod", "SkipIntro"}) {
             if (!hasIniSection(mods, mod)) {
@@ -1596,14 +1523,8 @@ namespace NavKit::LivePipeline {
         const std::filesystem::path& absolutionDirectory, const Deadline deadline) {
         require(std::filesystem::is_regular_file(absolutionDirectory / "HMA.exe"),
             "The supplied Hitman: Absolution directory has no HMA.exe.");
-#ifdef _WIN32
-        AbsolutionLauncherPresser pressPlay(absolutionDirectory / "HMA.exe");
-        const std::function<bool()> startStep = std::ref(pressPlay);
-#else
-        const std::function<bool()> startStep;
-#endif
-        launchThroughSteamAndWaitForNavKitSDKMod(findSteamExecutable(absolutionDirectory), ABSOLUTION_STEAM_APP_ID,
-            "Hitman: Absolution", deadline, startStep);
+        launchThroughSteamAndWaitForNavKitSDKMod(
+            findSteamExecutable(absolutionDirectory), ABSOLUTION_STEAM_APP_ID, "Hitman: Absolution", deadline);
     }
 
     void closeAbsolution(const std::filesystem::path& absolutionDirectory) {

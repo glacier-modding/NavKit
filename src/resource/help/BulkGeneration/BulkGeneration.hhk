@@ -5,6 +5,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Command line"><param name="Local" value="command-line.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Deploying and checking"><param name="Local" value="deploying-and-checking.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="File types"><param name="Local" value="file-types.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="Fill Downloaded Mods"><param name="Local" value="fill-downloaded-mods.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Game files output directory"><param name="Local" value="game-files-output-directory.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Log, warnings and work files"><param name="Local" value="log-warnings-and-work-files.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Menus"><param name="Local" value="menus.htm"></object>

@@ -6,16 +6,13 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
-#include <iterator>
-#include <map>
 #include <optional>
-#include <regex>
-#include <set>
 #include <stdexcept>
 #include <thread>
 
 #include "../include/NavKit/bulk/BulkGenerator.h"
 #include "../include/NavKit/bulk/LivePipeline.h"
+#include "../include/NavKit/bulk/ModResources.h"
 #include "../include/NavKit/module/GameConnection.h"
 #include "../include/NavKit/module/NavKitSettings.h"
 #include "../include/NavKit/module/Scene.h"
@@ -64,32 +61,10 @@ namespace BrickModChecks {
             "The mod has " + std::to_string(prims) + " PRIMs, not " +
                 std::to_string(exported.primsConverted + exported.groundTiles) + ".");
         // Each texture, material, ALOC and PRIM of the mod that another of its files references is in it.
-        std::set<std::string> files;
-        for (const auto& entry : std::filesystem::directory_iterator(content)) {
-            files.insert(entry.path().filename().string());
-        }
-        const auto requireFile = [&](const std::string& path, const std::string& type) {
-            const std::string file = GlacierBrick::pathHash(path, Scene::GAME_HM3) + "." + type;
-            require(files.contains(file) && files.contains(file + ".meta.json"), "The mod has no " + path + ".");
-        };
-        size_t references = 0;
-        const std::regex ownPath(R"(\[assembly:/_pro/scenes/navkit/)" + GlacierBrick::fileName(exported.sourceGame) +
-            R"(/[^\]]*\]\.pc_(\w+))");
-        const std::map<std::string, std::string> types{
-            {"prim", "PRIM"}, {"aloc", "ALOC"}, {"mi", "MATI"}, {"texture", "TEXT"}, {"mipblock1", "TEXD"}};
-        for (const std::string& file : files) {
-            if (!file.ends_with(".json")) {
-                continue;
-            }
-            const std::vector<char> data = NavKit::Bulk::readBinaryFile(content / file);
-            const std::string text(data.begin(), data.end());
-            for (std::sregex_iterator match(text.begin(), text.end(), ownPath), end; match != end; ++match) {
-                requireFile(match->str(), types.at((*match)[1]));
-                ++references;
-            }
-        }
+        const NavKit::ModResources::Check check = NavKit::ModResources::checkContent(content);
+        require(check.missing.empty(), "The mod has no " + (check.missing.empty() ? "" : check.missing.front()) + ".");
         std::cout << "[integration] The mod has " << exported.textures << " textures and " << exported.groundTiles
-                  << " tiles of ground; checked " << references << " references.\n";
+                  << " tiles of ground; checked " << check.references << " references.\n";
         require(exported.textures > 0, "No textures were converted.");
         std::cout << "[integration] The mod has the collision of " << exported.alocsConverted << " ALOCs.\n";
         require(exported.alocsConverted > 0, "No collision was converted.");

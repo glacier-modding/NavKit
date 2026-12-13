@@ -33,6 +33,7 @@
 #include "../include/NavKit/module/Rpkg.h"
 #include <navkit-rpkg-lib.h>
 #include "../include/NavKit/module/Renderer.h"
+#include "../include/NavKit/module/AbsolutionMission.h"
 #include "../include/NavKit/module/BrickModExport.h"
 #include "../include/NavKit/util/AbsolutionMaterials.h"
 #include "../include/NavKit/module/Scene.h"
@@ -5658,6 +5659,69 @@ namespace {
         }
         run(name, test);
     }
+
+    void testAbsolutionMissionMerge() {
+        check(!AbsolutionMission::readStatus(R"({"type":"hitmanEntity"})"), "another message is no mission status");
+        const auto status = AbsolutionMission::readStatus(
+            R"({"msgId":3,"type":"missionParts","scene":"assembly:/a.entity","currentPart":1,"started":true,"parts":[)"
+            R"({"part":0,"name":"Gates","sections":["a","b"],"seedPoints":[{"id":"1","name":"Jump"}]},)"
+            R"({"part":1,"name":"House","sections":["b","c"],"seedPoints":[]},)"
+            R"({"part":2,"name":"Again","sections":["c","b"],"seedPoints":[]},)"
+            R"({"part":3,"name":"End","sections":["c"],"seedPoints":[]}]})");
+        check(status && status->scene == "assembly:/a.entity" && status->currentPart == 1 && status->started &&
+                status->parts.size() == 4 &&
+                status->parts[0].seedPoints == std::vector<std::string>{R"({"id":"1","name":"Jump"})"},
+            "the mission status should be read");
+        const std::vector<AbsolutionMission::Part> parts = AbsolutionMission::partsToExtract(status->parts);
+        check(parts.size() == 2 && parts[0].name == "Gates" && parts[1].name == "House",
+            "a part with nothing that another lacks should be left out");
+
+        const auto mesh = [](const std::string& prim, const int treeIndex, const std::string& x,
+                              const std::string& flags = "") {
+            return R"({"alocHash":"","primHash":")" + prim + R"(","roomName":"","roomFolderName":"","isWater":false,)" +
+                "\"treeIndex\":" + std::to_string(treeIndex) + "," + flags +
+                R"("entity":{"id":"1","name":"m","position":{"x":)" + x +
+                R"(,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"type":"SVector3","data":)"
+                R"({"x":1,"y":1,"z":1}}}})";
+        };
+        const std::string light = R"({"id":"L","name":"l","properties":{"m_bVisible":{"type":"bool","data":)";
+        const auto scene = [&](const std::string& meshes, const std::string& lights) {
+            return R"({"version":1,"game":"HMA","meshes":[)" + meshes + R"(],"pfSeedPoints":[],"lights":[)" + lights +
+                "]}";
+        };
+        const AbsolutionMission::Merged merged = AbsolutionMission::mergeScenes(
+            {scene(mesh("A", 1, "0", R"("hasCollision":false,)") + "," + mesh("B", 2, "5") + "," + mesh("B", 3, "6"),
+                 light + "false}}}," + light + "true}}}"),
+                // A has gone elsewhere, B's third is new but where another is, and C is new.
+                scene(mesh("A", 1, "9") + "," + mesh("B", 2, "5") + "," + mesh("B", 4, "6.001") + "," +
+                        mesh("C", 5, "5", R"("visible":false,)"),
+                    light + "true}}}," + light + "true}}}")},
+            {R"({"id":"J","name":"Jump","position":{"x":1,"y":2,"z":3},"rotation":{"x":0,"y":0,"z":0,"w":1}})"});
+        check(merged.meshes == 4 && merged.duplicates == 3, "a mesh of two parts should be in the mission once");
+
+        simdjson::ondemand::parser parser;
+        const simdjson::padded_string json(merged.json);
+        simdjson::ondemand::document document = parser.iterate(json);
+        const Json::Meshes meshes(document["meshes"].get_array().value());
+        check(meshes.meshes.size() == 4 && meshes.meshes[0].primHash == "A" && meshes.meshes[3].primHash == "C" &&
+                meshes.meshes[0].entity.position.x == 0.0f,
+            "each mesh should be where the first part has it");
+        check(meshes.meshes[0].hasCollision && !meshes.meshes[3].isVisible && meshes.meshes[1].isVisible,
+            "a mesh should collide when it does in one of the parts");
+        check(Json::PfSeedPoints(document["pfSeedPoints"].get_array().value()).entities.size() == 1,
+            "the jump points should be seed points");
+        const Json::Lights lights(document["lights"].get_array().value());
+        check(lights.lights.size() == 2 && lights.lights[0].visible,
+            "a light should be on when it is in one of the parts");
+
+        bool threw = false;
+        try {
+            (void)AbsolutionMission::mergeScenes({R"({"meshes":[)"}, {});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "half a scene should not be merged");
+    }
 } // namespace
 
 void runDomainTests() {
@@ -5781,6 +5845,7 @@ void runDomainTests() {
     run("Project rejects invalid Airg spacing", testProjectRejectsInvalidAirgSpacing);
     run("Edited rpkg sources become generated", testEditedRpkgSourcesBecomeGenerated);
     run("Scene clear resets loading", testSceneClearResetsLoading);
+    run("Absolution mission parts merge into one scene", testAbsolutionMissionMerge);
     run("Rpkg display names", testRpkgDisplayNames);
     run("Project captures loaded sources", testProjectCapturesLoadedSources);
     run("Project save and open", testSaveAndOpenProject);

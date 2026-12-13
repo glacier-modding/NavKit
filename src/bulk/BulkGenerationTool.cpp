@@ -1,12 +1,14 @@
 // NavKit Bulk Generation Tool: generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of vanilla missions and
 // writes them in the Simple Mod Framework layout <game files output>/<chunk>/<mission>/<hash>.<type>, and can keep each
 // mission's source files in a separate folder. When the game files output folder is an SMF mod's content folder, it
-// deploys the mod and verifies the deployed files once the queue is finished.
+// deploys the mod and verifies the deployed files once the queue is finished. It also makes the files that a mod shared
+// without the game's files needs, from the scene the mod was made of.
 
 #include "../../include/NavKit/bulk/BulkGenerator.h"
 #include "../../include/NavKit/bulk/BulkToolMenu.h"
 #include "../../include/NavKit/bulk/LivePipeline.h"
 #include "../../include/NavKit/bulk/MissionList.h"
+#include "../../include/NavKit/bulk/ModResources.h"
 #include "../../include/NavKit/NavKitConfig.h"
 #include "../../include/NavKit/module/HelpViewer.h"
 #include "../../include/NavKit/module/Logger.h"
@@ -39,6 +41,7 @@
 #include <wx/dcbuffer.h>
 #include <wx/dialog.h>
 #include <wx/dirdlg.h>
+#include <wx/filedlg.h>
 #include <wx/display.h>
 #include <wx/frame.h>
 #include <wx/graphics.h>
@@ -106,6 +109,8 @@ namespace {
         bool closeWhenDone = false;
         bool keepSceneFiles = false;
         bool saveProjects = false;
+        /// Downloaded mods to fill in, instead of a queue.
+        std::vector<NavKit::ModResources::Job> fillMods;
     };
 
     /// Where a mission is, as a fraction of its work, when each phase starts; from the measured average phase times.
@@ -408,6 +413,7 @@ namespace {
             Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
             Bind(wxEVT_MENU, [this](wxCommandEvent&) { openNavKitSettings(); }, BulkToolMenu::ID_NAVKIT_SETTINGS);
             Bind(wxEVT_MENU, [this](wxCommandEvent&) { openBulkToolSettings(); }, BulkToolMenu::ID_BULK_TOOL_SETTINGS);
+            Bind(wxEVT_MENU, [this](wxCommandEvent&) { openFillMods(); }, BulkToolMenu::ID_FILL_MODS);
             Bind(
                 wxEVT_MENU, [this](wxCommandEvent&) { Menu::openSiblingApplication("NavKit.exe", this); },
                 BulkToolMenu::ID_OPEN_NAVKIT);
@@ -701,9 +707,10 @@ namespace {
             const bool busy = scanning || running || !loaded || closing;
             startButton->Enable(!busy);
             scanButton->Enable(!busy);
-            pauseButton->Enable(running && !pauseRequested && !closing);
+            pauseButton->Enable(running && !filling && !pauseRequested && !closing);
             GetMenuBar()->Enable(BulkToolMenu::ID_NAVKIT_SETTINGS, !busy);
             GetMenuBar()->Enable(BulkToolMenu::ID_BULK_TOOL_SETTINGS, !busy);
+            GetMenuBar()->Enable(BulkToolMenu::ID_FILL_MODS, !busy);
         }
 
         void refreshQueueList() {
@@ -910,6 +917,9 @@ namespace {
                 const wxString message = scanning
                     ? "The mission scan is still running.\n\nClose the tool anyway? The scan stops and its results "
                       "are not saved."
+                    : filling
+                    ? "A mod is being filled in.\n\nClose the tool anyway? The tool's processes are stopped, and the "
+                      "mod keeps the files it has so far. Fill it in again to finish it."
                     : deploying
                     ? "Simple Mod Framework is deploying the mod.\n\nClose the tool anyway? The deployment is "
                       "stopped part way, so the game may be left with a partly deployed mod until you deploy again."
@@ -1168,6 +1178,10 @@ namespace {
             if (!toQueue.empty()) {
                 addToQueue(toQueue);
             }
+            if (!automation.fillMods.empty()) {
+                startFillingMods(automation.fillMods);
+                return;
+            }
             if (automation.start) {
                 wxCommandEvent event;
                 onStart(event);
@@ -1358,11 +1372,166 @@ namespace {
                 }
                 const bool paused = pauseRequested;
                 running = false;
+                filling = false;
                 pauseRequested = false;
                 updateButtons();
                 if (automation.closeWhenDone && !paused) {
                     Close(true);
                 }
+            });
+        }
+
+        // ------------------------------------------------------------------------------------------------- filling
+        // mods
+
+        /// The game installs that NavKit's settings have, which the tool shares.
+        NavKit::ModResources::Installs installs() const {
+            const PersistedSettings& settings = PersistedSettings::getInstance();
+            return {std::filesystem::u8path(settings.getValue("NavKit", "absolution", "")),
+                std::filesystem::u8path(settings.getValue("NavKit", "firstLight", "")), blenderExecutable};
+        }
+
+        /// Asks which mods to fill in, and the scene each was made of.
+        void openFillMods() {
+            if (scanning || running || !loaded) {
+                return;
+            }
+            wxDialog dialog(this, wxID_ANY, "Fill Downloaded Mods", wxDefaultPosition, wxSize(820, 420),
+                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+            auto* layout = new wxBoxSizer(wxVERTICAL);
+            auto* explanation = new wxStaticText(&dialog, wxID_ANY,
+                "Makes the models, textures and collision that a mod made with NavKit of a 007 First Light or Hitman: "
+                "Absolution level was shared without, from your own copy of that game. Add the NavKit scene "
+                "(.nav.json) that came with each mod, and the mod's folder.");
+            layout->Add(explanation, 0, wxEXPAND | wxALL, 12);
+            auto* middle = new wxBoxSizer(wxHORIZONTAL);
+            auto* list = new wxListBox(&dialog, wxID_ANY, wxDefaultPosition, wxSize(-1, 200), 0, nullptr,
+                wxLB_EXTENDED | wxLB_NEEDED_SB | wxLB_HSCROLL);
+            middle->Add(list, 1, wxEXPAND | wxRIGHT, 8);
+            auto* buttons = new wxBoxSizer(wxVERTICAL);
+            auto* add = new wxButton(&dialog, wxID_ANY, "Add Scenes...");
+            add->SetToolTip("Choose .nav.json files. The tool asks for the mod's folder of each that isn't in one.");
+            auto* remove = new wxButton(&dialog, wxID_ANY, "Remove");
+            buttons->Add(add, 0, wxEXPAND | wxBOTTOM, 6);
+            buttons->Add(remove, 0, wxEXPAND);
+            middle->Add(buttons, 0);
+            layout->Add(middle, 1, wxEXPAND | wxLEFT | wxRIGHT, 12);
+            layout->Add(dialog.CreateButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 12);
+            wxWindow* start = dialog.FindWindow(wxID_OK);
+            start->SetLabel("Start");
+            start->Enable(false);
+
+            std::vector<NavKit::ModResources::Job> jobs;
+            const auto refresh = [&] {
+                list->Clear();
+                for (const NavKit::ModResources::Job& job : jobs) {
+                    list->Append(wxString::FromUTF8(utf8(job.sceneFile) + "  >  " + utf8(job.modDirectory)));
+                }
+                start->Enable(!jobs.empty());
+            };
+            add->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+                wxFileDialog files(&dialog, "Choose the scenes that the mods were made of", "", "",
+                    "NavKit scenes (*.nav.json)|*.nav.json|JSON files (*.json)|*.json",
+                    wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
+                if (files.ShowModal() != wxID_OK) {
+                    return;
+                }
+                wxArrayString paths;
+                files.GetPaths(paths);
+                for (const wxString& path : paths) {
+                    NavKit::ModResources::Job job{std::filesystem::path(path.ToStdWstring()), {}};
+                    if (const auto mod = NavKit::ModResources::modOfScene(job.sceneFile)) {
+                        job.modDirectory = *mod;
+                    } else {
+                        wxDirDialog folder(&dialog,
+                            "Choose the folder of the mod made of " + wxString(job.sceneFile.filename().wstring()),
+                            modsDirectory(), wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+                        if (folder.ShowModal() != wxID_OK) {
+                            continue;
+                        }
+                        job.modDirectory = std::filesystem::path(folder.GetPath().ToStdWstring());
+                    }
+                    if (const std::string problem = NavKit::ModResources::problem(job, installs()); !problem.empty()) {
+                        wxMessageBox(wxString::FromUTF8(problem), toolTitle, wxOK | wxICON_INFORMATION, &dialog);
+                        continue;
+                    }
+                    jobs.push_back(std::move(job));
+                }
+                refresh();
+            });
+            remove->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+                for (int index = static_cast<int>(jobs.size()) - 1; index >= 0; --index) {
+                    if (list->IsSelected(index)) {
+                        jobs.erase(jobs.begin() + index);
+                    }
+                }
+                refresh();
+            });
+            dialog.SetSizer(layout);
+            explanation->Wrap(dialog.GetClientSize().x - 24);
+            dialog.Layout();
+            dialog.SetMinSize(wxSize(560, 340));
+            dialog.CentreOnParent();
+            if (dialog.ShowModal() == wxID_OK && !jobs.empty()) {
+                startFillingMods(std::move(jobs));
+            }
+        }
+
+        /// Simple Mod Framework's Mods folder, where a downloaded mod most likely is, or empty.
+        wxString modsDirectory() const {
+            const std::filesystem::path mods = hitmanDirectory / "Simple Mod Framework" / "Mods";
+            return std::filesystem::is_directory(mods) ? wxString(mods.wstring()) : wxString();
+        }
+
+        void startFillingMods(std::vector<NavKit::ModResources::Job> jobs) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+            running = true;
+            filling = true;
+            pauseRequested = false;
+            updateButtons();
+            setProgress(0.0);
+            const std::filesystem::path work =
+                std::filesystem::path(wxStandardPaths::Get().GetTempDir().ToStdWstring()) / "NavKitBulkGeneration" /
+                ("mods-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
+            worker = std::thread([this, jobs = std::move(jobs), installs = installs(), work] {
+                // Loading the settings starts NavKit's own RPKG scan, which must not overlap this one.
+                Rpkg::backgroundWorker.reset();
+                size_t done = 0;
+                for (size_t index = 0; index < jobs.size(); ++index) {
+                    const NavKit::ModResources::Job& job = jobs[index];
+                    const std::string name = utf8(job.modDirectory.filename());
+                    const std::filesystem::path workDirectory = work / std::to_string(index);
+                    setProgress(static_cast<double>(index) / static_cast<double>(jobs.size()));
+                    logOperation("Filling in " + name + " from " + utf8(job.sceneFile) + ".");
+                    try {
+                        const NavKit::ModResources::Filled filled = NavKit::ModResources::fill(
+                            job, installs, workDirectory, [this, &name](const std::string& step) {
+                                logOperation(name + ": " + step + ".");
+                                setStatus(name + ": " + step + "...");
+                            });
+                        for (const std::string& warning : filled.warnings) {
+                            appendLog(LogLevel::Warning, name + ": " + warning);
+                        }
+                        logOperation("Filled in " + name + ": " + std::to_string(filled.prims) + " models, " +
+                            std::to_string(filled.textures) + " textures, " + std::to_string(filled.alocs) +
+                            " collision meshes and " + std::to_string(filled.groundTiles) + " tiles of ground.");
+                        std::error_code ignored;
+                        std::filesystem::remove_all(workDirectory, ignored);
+                        ++done;
+                    } catch (const NavKit::LivePipeline::Cancelled&) {
+                        break;
+                    } catch (const std::exception& error) {
+                        appendLog(LogLevel::Error,
+                            name + " failed: " + error.what() + " Its work files are in " + utf8(workDirectory) + ".");
+                    }
+                }
+                setProgress(1.0);
+                const std::string summary = "Done: filled in " + std::to_string(done) + " of " +
+                    std::to_string(jobs.size()) + " mods. Deploy them with Simple Mod Framework.";
+                logOperation(summary);
+                finishRun(closing ? "Closing..." : summary);
             });
         }
 
@@ -1418,6 +1587,8 @@ namespace {
         /// Set once closing was confirmed while work was running; the worker stops and the window then closes.
         std::atomic<bool> closing = false;
         std::atomic<bool> deploying = false;
+        /// Set, with running, while downloaded mods are being filled in.
+        std::atomic<bool> filling = false;
         /// While closing, stops any process a step started after the cancel.
         wxTimer closeTimer;
         std::atomic<int> logLevel = 0;
@@ -1450,6 +1621,9 @@ namespace {
                     automation.smfV3Directory = value();
                 } else if (argument == "--queue") {
                     automation.queue.push_back(value());
+                } else if (argument == "--fill-mod") {
+                    const std::string scene = value();
+                    automation.fillMods.push_back({std::filesystem::u8path(scene), std::filesystem::u8path(value())});
                 } else if (argument == "--start") {
                     automation.start = true;
                 } else if (argument == "--close-when-done") {

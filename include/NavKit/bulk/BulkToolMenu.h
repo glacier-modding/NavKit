@@ -11,6 +11,7 @@ namespace NavKit::BulkToolMenu {
         ID_ABOUT,
         ID_NAVKIT_SETTINGS,
         ID_BULK_TOOL_SETTINGS,
+        ID_FILL_MODS,
         ID_OPEN_NAVKIT
     };
 

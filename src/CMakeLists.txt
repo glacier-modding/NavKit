@@ -15,6 +15,7 @@ set(NAVWEAKNESS_SOURCES
         extern/NavWeakness/NavWeakness.cpp
 )
 set(MODULE_SOURCES
+        module/AbsolutionMission.cpp
         module/Airg.cpp
         module/BrickExport.cpp
         module/Crmd.cpp
@@ -343,6 +344,7 @@ add_library(NavKitBulk STATIC
         bulk/BulkGenerator.cpp
         bulk/LivePipeline.cpp
         bulk/MissionList.cpp
+        bulk/ModResources.cpp
         bulk/BulkToolMenu.cpp
 )
 target_link_libraries(NavKitBulk PUBLIC

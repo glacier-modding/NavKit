@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include "../../include/NavKit/module/SceneExtract.h"
+#include "../../include/NavKit/module/AbsolutionMission.h"
 #include "../../include/NavKit/module/ProcessFlow.h"
 #include "../../include/NavKit/model/Json.h"
 #include "../../include/NavKit/module/GameConnection.h"
@@ -65,14 +66,36 @@ void SceneExtract::handleExtractFromGameAndBuildAllClicked() {
     extractScene();
 }
 
-void SceneExtract::extractFromGame(const std::function<void()>& callback, const std::function<void()>& errorCallback) {
+void SceneExtract::handleExtractWholeMissionClicked() {
+    Gui& gui = Gui::getInstance();
+    gui.showLog = true;
+    alsoBuildGlb = false;
+    alsoBuildAll = false;
+    extractScene(true);
+}
+
+void SceneExtract::extractFromGame(
+    const bool wholeMission, const std::function<void()>& callback, const std::function<void()>& errorCallback) {
     GameConnection& gameConnection = GameConnection::getInstance();
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const std::filesystem::path scenePath =
         std::filesystem::u8path(navKitSettings.outputFolder) / Scene::OUTPUT_SCENE_FILE_NAME;
     if (!NavKit::ProcessFlow::extractScene(
             scenePath, [&gameConnection] { return gameConnection.connectToGame(); },
-            [&gameConnection] { return gameConnection.listNavKitSceneEntities(); },
+            [&gameConnection, wholeMission] {
+                if (!wholeMission) {
+                    return gameConnection.listNavKitSceneEntities();
+                }
+                try {
+                    AbsolutionMission::extract(gameConnection);
+                    return 0;
+                } catch (const std::exception& error) {
+                    Logger::log(NK_ERROR,
+                        "Could not extract the whole mission: %s. Start the mission in Hitman: Absolution first.",
+                        error.what());
+                    return 1;
+                }
+            },
             [&gameConnection] { return gameConnection.closeConnection(); })) {
         errorCallback();
         return;
@@ -80,13 +103,13 @@ void SceneExtract::extractFromGame(const std::function<void()>& callback, const 
     callback();
 }
 
-void SceneExtract::extractScene() {
-    Logger::log(NK_INFO, "Extracting scene from game...");
+void SceneExtract::extractScene(const bool wholeMission) {
+    Logger::log(NK_INFO, wholeMission ? "Extracting the whole mission from game..." : "Extracting scene from game...");
     GameConnection& gameConnection = GameConnection::getInstance();
     extractingFromGame = true;
 
     backgroundWorker.emplace(
-        extractFromGame,
+        extractFromGame, wholeMission,
         [this] {
             Logger::log(NK_INFO, "Finished extracting scene from game to nav.json file.");
             extractingFromGame = false;

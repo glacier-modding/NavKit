@@ -1,4 +1,6 @@
 #include "../include/NavKit/bulk/LivePipeline.h"
+#include "../include/NavKit/module/AbsolutionMission.h"
+#include "../include/NavKit/module/GameConnection.h"
 #include "../include/NavKit/module/NavKitSettings.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
 #include "../include/NavKit/module/Scene.h"
@@ -39,6 +41,8 @@ namespace {
         std::string scenePath{defaultScene};
         /// A folder of an earlier run whose extracted scene is used instead of launching the game.
         std::filesystem::path extractedDirectory;
+        /// Extract every part of the mission, rather than the one it starts in.
+        bool wholeMission = true;
         /// Whether the PRIMs' diffuse textures go into the GLB.
         bool textures = true;
         /// The PRIM levels of detail the GLB is built from: the most detailed only, by default.
@@ -88,6 +92,9 @@ namespace {
                 arguments.scenePath = value;
             } else if (readOption(argc, argv, index, "--extracted", value)) {
                 arguments.extractedDirectory = std::filesystem::u8path(value);
+            } else if (readOption(argc, argv, index, "--whole-mission", value)) {
+                require(value == "true" || value == "false", "--whole-mission only accepts true or false.");
+                arguments.wholeMission = value == "true";
             } else if (readOption(argc, argv, index, "--textures", value)) {
                 require(value == "true" || value == "false", "--textures only accepts true or false.");
                 arguments.textures = value == "true";
@@ -105,7 +112,8 @@ namespace {
         require(positionalArguments.size() <= 3,
             "Usage: NavKitAbsolutionIntegrationTests [Hitman: Absolution directory] [blender.exe] [output directory] "
             "[--scene assembly:/scenes/l01/l01_main.entity] [--extracted <earlier run folder>] "
-            "[--textures true|false] [--lods 10000000] [--hitman3 <HITMAN 3 folder>] [--keep-playing] "
+            "[--whole-mission true|false] [--textures true|false] [--lods 10000000] [--hitman3 <HITMAN 3 folder>] "
+            "[--keep-playing] "
             "[--interactivemode true|false]");
 
         const ConfiguredPaths configuredPaths = readConfiguredPaths(
@@ -153,7 +161,14 @@ namespace {
             launchAbsolutionAndWaitForNavKitSDKMod(absolutionDirectory, deadline);
             waitForMissionToLoad(arguments.scenePath, deadline, std::string(ABSOLUTION_MENU_SCENE_PREFIX));
             std::cout << "[integration] Extracting the active mission from Hitman: Absolution...\n";
-            extractSceneFromRunningGame(outputDirectory, deadline);
+            if (arguments.wholeMission) {
+                AbsolutionMission::extract(GameConnection::getInstance());
+                require(GameConnection::getInstance().closeConnection() == 0,
+                    "Could not close the NavKitSDKMod connection.");
+                loadExtractedScene(outputDirectory);
+            } else {
+                extractSceneFromRunningGame(outputDirectory, deadline);
+            }
             closeAbsolution(absolutionDirectory);
             startScene.restore();
             // Absolution has no PF seed points; NavKitSDKMod sends where 47 started, so pruning keeps what he can

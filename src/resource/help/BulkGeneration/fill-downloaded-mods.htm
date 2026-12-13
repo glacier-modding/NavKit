@@ -1,0 +1,13 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Fill Downloaded Mods</title>
+</head>
+<body>
+<h1>Fill Downloaded Mods</h1>
+<p>A HITMAN 3 mod that NavKit made of a 007 First Light or Hitman: Absolution level needs models, textures and collision from that game, so it can be shared without them, together with the NavKit scene (.nav.json) it was made of. Tools &gt; Fill Downloaded Mods makes those files from your own copy of the game, for one mod or several.</p>
+<p>Press Add Scenes and choose the .nav.json files. For a scene that is in a mod's folder, the tool uses that mod; for any other, it asks for the folder of the mod that was made of it, the one with manifest.json, such as a folder in Simple Mod Framework's Mods folder. Press Start. The tool loads each scene, extracts what its meshes use from the game's files, converts it for HITMAN 3 with Blender, and writes it to the mod's content\chunk1 folder. No game is started. Files that the mod has already are kept.</p>
+<p>At the end the tool checks that the mod has every converted file it uses, and warns when some are missing, which means that the scene isn't the one the mod was made of. Then deploy the mod with Simple Mod Framework.</p>
+<p>Set the Absolution Directory or First Light Directory, for the game the level is from, and the Blender Executable in Settings &gt; NavKit Settings first.</p>
+</body>
+</html>
