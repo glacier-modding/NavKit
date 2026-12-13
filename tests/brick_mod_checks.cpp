@@ -51,7 +51,8 @@ namespace BrickModChecks {
             std::cout << "[integration] Warning: " << warning << '\n';
         }
         std::cout << "[integration] The mod has " << exported.meshCount << " meshes and " << exported.primsConverted
-                  << " converted PRIMs (" << exported.primsNotConverted << " not converted).\n";
+                  << " converted PRIMs (" << exported.primsNotConverted << " not converted) and " << exported.crowds
+                  << " crowds.\n";
         require(exported.primsConverted > 0, "No PRIMs were converted.");
         require(exported.meshCount > 0, "The mod's brick has no meshes.");
         const std::filesystem::path content = modDirectory / "content" / BrickModExport::contentChunk(Scene::GAME_HM3);

@@ -1452,6 +1452,120 @@ namespace {
             "crowd volume indices should be written as an index array");
     }
 
+    std::string absolutionCrowdJson(const std::string& id, const std::string& volumes) {
+        return R"({"id":")" + id +
+            R"(","name":"Market",)"
+            R"("transform":{"x":{"x":0,"y":1,"z":0},"y":{"x":-1,"y":0,"z":0},"z":{"x":0,"y":0,"z":1},)"
+            R"("t":{"x":10,"y":20,"z":1}},"globalSize":{"x":40,"y":30,"z":4},"cellSize":0.5,"navMeshShrink":0,)"
+            R"("generatorOffset":1,"smoothenExitFlows":true,"flowCandidates":"EVERYONE",)" +
+            volumes +
+            R"(,"inclusionBoxes":[],"panicOnlyBoxes":[],"flowBoxes":[],"flowBoxesTwoWay":[],"exclusionShapes":[],)"
+            R"("inclusionShapes":[],"panicOnlyShapes":[],"splineFlows":[],)"
+            R"("teleports":[{"id":"00000000000000e1","name":"Door","exitZone":{"id":"00000000000000e2","name":"Zone",)"
+            R"("position":{"x":1,"y":2,"z":3},"rotation":{"x":0,"y":0,"z":0,"w":1},)"
+            R"("scale":{"type":"SVector3","data":{"x":1,"y":2,"z":3}}},"enterZone":null,)"
+            R"("exitActionAmbient":"STAY","exitActionScared":"LEAVE_CROWD"}],)"
+            R"("groupBoxes":[{"id":"00000000000000e3","name":"Stall","position":{"x":5,"y":6,"z":7},)"
+            R"("rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"type":"SVector3","data":{"x":3,"y":4,"z":5}},)"
+            R"("groupSize":{"type":"uint32","data":25}}],"crowdSize":100,"idleRate":0.25,)"
+            R"("actorTemplates":[{"id":"a1","name":"CHAR_1","isMale":true},{"id":"a2","name":"CHAR_2","isMale":true},)"
+            R"({"id":"a3","name":"CHAR_3","isMale":false}]})";
+    }
+
+    Json::Crowd readCrowdJson(const std::string& json) {
+        return readJsonObject<Json::Crowd>(
+            json, [](Json::Crowd& value, simdjson::ondemand::object object) { value.readJson(object); });
+    }
+
+    void testAbsolutionCrowds() {
+        const std::string volumes = R"("exclusionBoxes":[1],"exclusionSpheres":[0])";
+        const Json::Crowd loaded = readCrowdJson(absolutionCrowdJson("00000000000000c1", volumes));
+        std::ostringstream saved;
+        loaded.writeJson(saved);
+        const Json::Crowd crowd = readCrowdJson(saved.str());
+        check(crowd.crowdSize == 100 && crowd.idleRate == 0.25f && crowd.actorTemplates.size() == 3 &&
+                crowd.actorTemplates[1].isMale && !crowd.actorTemplates[2].isMale,
+            "what only an Absolution crowd has should round trip: " + saved.str());
+
+        // Two parts of a mission that have other boxes before the crowd's own.
+        const auto part = [&](const std::string& boxes, const std::string& crowds) {
+            const auto box = [](const char id) {
+                return std::string(R"({"id":")") + id +
+                    R"(","name":"Box","position":{"x":0,"y":0,"z":0},)"
+                    R"("rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"type":"SVector3","data":{"x":1,"y":1,"z":1}}})";
+            };
+            std::string json = R"({"meshes":[],"crowds":[)" + crowds +
+                R"(],"volumeSpheres":[{"id":"S","name":"S"}],)"
+                R"("volumeBoxes":[)";
+            for (const char id : boxes) {
+                json += (json.back() == '[' ? "" : ",") + box(id);
+            }
+            return json + "]}";
+        };
+        const AbsolutionMission::Merged merged = AbsolutionMission::mergeScenes(
+            {part("AB", absolutionCrowdJson("c1", volumes)),
+                part("CDB", absolutionCrowdJson("c1", volumes) + "," + absolutionCrowdJson("c2", volumes))},
+            {});
+        simdjson::ondemand::parser parser;
+        const simdjson::padded_string json(merged.json);
+        simdjson::ondemand::document document = parser.iterate(json);
+        const Json::Crowds crowds(document["crowds"].get_array().value());
+        check(crowds.crowds.size() == 2 && crowds.crowds[0].exclusionBoxIndices == std::vector<size_t>{1} &&
+                crowds.crowds[1].exclusionBoxIndices == std::vector<size_t>{3} &&
+                crowds.crowds[1].exclusionSphereIndices == std::vector<size_t>{0},
+            "a crowd should be in the mission once, with its own boxes: " + merged.json);
+
+        // Those in no group are in one that is all over the crowd, below the others.
+        GlacierBrick::Scene scene;
+        scene.game = GlacierBrick::GAME_HM3;
+        scene.crowds = {GlacierBrick::crowdWithEveryoneInGroups(crowd)};
+        const std::vector<Json::CrowdGroupBox>& groups = scene.crowds[0].groupBoxes;
+        check(groups.size() == 2 && groups[0].groupSize == 75 && groups[1].groupSize == 25,
+            "a HITMAN 3 crowd should have as many people as Absolution's");
+        checkNear(groups[0].position.y, 20.0f);
+        checkNear(groups[0].scale.data.x, 40.0f);
+        checkNear(std::abs(groups[0].rotation.z), std::sqrt(0.5f), 0.0001f);
+        GlacierBrick::Resources resources;
+        resources.crowdMaps = {"[assembly:/_pro/scenes/navkit/test/crowd.crmd].pc_crmd"};
+        const GlacierBrick::Result brick = GlacierBrick::build(scene, resources, "Test");
+        simdjson::dom::parser domParser;
+        simdjson::dom::element root;
+        check(domParser.parse(brick.json).get(root) == simdjson::SUCCESS, "the brick should be JSON");
+        const simdjson::dom::element properties = root["entities"]["00000000000000c1"]["properties"];
+        const auto count = [&](const std::string& name) { return properties[name]["value"].get_array().size(); };
+        check(count("m_aCrowdGroupBoxes") == 2 && count("m_aCrowdTeleports") == 1 && count("m_aActorTemplates") == 16,
+            "the crowd should have its groups, teleports and people: " + simdjson::minify(properties));
+        const auto occurrences = [&](const std::string& text) {
+            size_t found = 0;
+            for (size_t at = brick.json.find(text); at != std::string::npos; at = brick.json.find(text, at + 1)) {
+                ++found;
+            }
+            return found;
+        };
+        check(occurrences("crowd_casual_f_") > occurrences("crowd_casual_m_") / 4 &&
+                occurrences("crowd_casual_m_") > occurrences("crowd_casual_f_"),
+            "a crowd with more men than women should have more men");
+        check(occurrences("crowd_casual_f_1.") == 0 && occurrences("crowd_casual_f_6_c.") == 0,
+            "the people should be ones that HITMAN can have in a crowd");
+        check(occurrences(R"("value":"LEAVE_CROWD")") == 1 && occurrences("zroomproxyentity.class].pc_entitytype") == 1,
+            "the crowd should leave through its teleports and be drawn in the outside room");
+        for (const simdjson::dom::element actor : properties["m_aActorTemplates"]["value"].get_array()) {
+            const std::string id(actor.get_string().value());
+            check(root["entities"][id]["properties"]["m_animationLibrary"].error() == simdjson::SUCCESS,
+                "each of the people should have animations");
+        }
+        const std::string manifest =
+            GlacierBrick::smfManifestJson("id", "name", "text", "base", "path", brick.gameResources, 1);
+        check(!brick.gameResources.empty() && domParser.parse(manifest).get(root) == simdjson::SUCCESS &&
+                root["dependencies"].get_array().size() == brick.gameResources.size() &&
+                manifest.find(R"({"runtimeID":"00CC6576DF93EE0F")") != std::string::npos &&
+                manifest.find(R"("toChunk":1})") != std::string::npos,
+            "the mod should bring the crowd's people and animations into its chunk: " + manifest);
+        check(std::ranges::none_of(brick.warnings,
+                  [](const std::string& warning) { return warning.find("no actors") != std::string::npos; }),
+            "a crowd with people should not be warned about");
+    }
+
     void testJsonVolumeShapeRoundTrip() {
         const std::string editorJson =
             R"({"id":"shape-id","name":"Shape","tblu":"00EF",)"
@@ -5741,6 +5855,7 @@ void runDomainTests() {
     run("Glacier brick of a terrain's ground", testGlacierBrickGround);
     run("Glacier brick rooms, gates and lights", testGlacierBrickRoomsAndLights);
     run("Glacier brick room volumes", testGlacierBrickRoomVolumes);
+    run("Absolution crowds", testAbsolutionCrowds);
     run("Glacier textures", testGlacierTextures);
     run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);

@@ -96,8 +96,17 @@ namespace GlacierBrick {
         std::string sceneJson;
         size_t entityCount = 0;
         size_t meshCount = 0;
+        /// The IOI paths of the game's own resources that the brick uses and that only some of the game's chunks have,
+        /// which a mod with the brick has to bring into its own chunk: what its crowds of Hitman: Absolution's are made
+        /// of.
+        std::vector<std::string> gameResources;
         std::vector<std::string> warnings;
     };
+
+    /// @p crowd of a Hitman: Absolution scene as one that HITMAN 3 fills with as many people. The people of a HITMAN 3
+    /// crowd are those of its groups, so those that are in no group are put in one that is all over the crowd. That is
+    /// its first, as a crowd map gives a cell to the last group that is there.
+    [[nodiscard]] Json::Crowd crowdWithEveryoneInGroups(Json::Crowd crowd);
 
     /// The brick of @p scene, named @p name, whose entities use @p resources.
     [[nodiscard]] Result build(const Scene& scene, const Resources& resources, const std::string& name);
@@ -150,9 +159,12 @@ namespace GlacierBrick {
     [[nodiscard]] std::string convertedPrimPath(const std::string& sourceGame, const std::string& primHash);
 
     /// The manifest.json of a Simple Mod Framework mod, @p id and @p name, whose content folder "content" has a brick
-    /// and its scene, which loads from @p sceneLoadPath and which the mod adds to partition @p partition.
+    /// and its scene, which loads from @p sceneLoadPath and which the mod adds to partition @p partition. The mod
+    /// brings
+    /// @p gameResources, IOI paths of the game's own resources, into chunk @p chunk.
     [[nodiscard]] std::string smfManifestJson(const std::string& id, const std::string& name,
-        const std::string& description, const std::string& partition, const std::string& sceneLoadPath);
+        const std::string& description, const std::string& partition, const std::string& sceneLoadPath,
+        const std::vector<std::string>& gameResources = {}, int chunk = 1);
 
     /// The .metadata.json of a resource without references, for Simple Mod Framework v3.
     [[nodiscard]] std::string metadataJson(const std::string& ioiPath, const std::string& resourceType);

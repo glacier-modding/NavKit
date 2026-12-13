@@ -1,6 +1,7 @@
 #include "../../include/NavKit/module/BrickModExport.h"
 
 #include "../../include/NavKit/module/BrickExport.h"
+#include "../../include/NavKit/module/Crmd.h"
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
@@ -599,6 +600,36 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
     return exported;
 }
 
+void BrickModExport::writeCrowdMaps(std::vector<Json::Crowd>& crowds, const std::string& targetGame,
+    const std::filesystem::path& content, const std::string& name, GlacierBrick::Resources& resources,
+    Exported& exported) {
+    std::vector<Json::Crowd> written;
+    for (const Json::Crowd& loaded : crowds) {
+        const Json::Crowd crowd = GlacierBrick::crowdWithEveryoneInGroups(loaded);
+        Logger::log(NK_INFO, "Building the crowd map of %s...", crowd.name.c_str());
+        const std::string path =
+            GlacierBrick::resourcePath(name, name + "_crowd_" + std::to_string(written.size() + 1), "crmd");
+        const std::filesystem::path file = content / (GlacierBrick::pathHash(path, targetGame) + ".CRMD");
+        try {
+            const CrowdMapBuilder::Report report = Crmd::getInstance().writeCrmdForCrowd(crowd, file.string());
+            if (report.walkableCells == 0) {
+                throw std::runtime_error("the navmesh is nowhere in it");
+            }
+        } catch (const std::exception& error) {
+            std::error_code ignored;
+            std::filesystem::remove(file, ignored);
+            exported.warnings.push_back("The crowd " + crowd.name + " is not in the brick: " + error.what());
+            continue;
+        }
+        writeText(file.string() + ".meta.json",
+            GlacierBrick::metaJson(path, "CRMD", static_cast<size_t>(std::filesystem::file_size(file)), targetGame));
+        resources.crowdMaps.push_back(path);
+        written.push_back(crowd);
+    }
+    crowds = std::move(written);
+    exported.crowds = crowds.size();
+}
+
 BrickModExport::Exported BrickModExport::exportMod(
     const std::filesystem::path& modDirectory, const std::string& name, const std::string& targetGame) {
     const std::optional<std::string> sourceGame = convertibleScene(targetGame);
@@ -619,8 +650,8 @@ BrickModExport::Exported BrickModExport::exportMod(
     const std::string sourceName = Scene::gameName(*sourceGame);
     const std::string targetName = Scene::gameName(targetGame);
 
-    // The brick is the target game's. The source game's scatters, crowds and voxel spaces use its own resources, which
-    // the target game can't, so they are left out.
+    // The brick is the target game's. The source game's scatters and voxel spaces use its own resources, which the
+    // target game can't, so they are left out. Hitman: Absolution's crowds are ones of the target game's people.
     GlacierBrick::Scene brick = BrickExport::brickScene(Scene::getInstance());
     brick.game = targetGame;
     brick.meshes = meshesToExport(brick.meshes, *sourceGame);
@@ -628,12 +659,15 @@ BrickModExport::Exported BrickModExport::exportMod(
     // The textures of both games are darker than HITMAN's.
     brick.exposureLuminance = 20.0f;
     brick.sunPower = 250.0f;
-    if (!brick.scatters.empty() || !brick.crowds.empty() || !brick.voxelSpaces.empty()) {
-        exported.warnings.push_back("The scene's scatters, crowds and voxel spaces use " + sourceName +
-            "'s resources, so they are not in the " + targetName + " brick.");
+    const bool hasCrowds = *sourceGame == Scene::GAME_HMA;
+    if (!brick.scatters.empty() || (!hasCrowds && !brick.crowds.empty()) || !brick.voxelSpaces.empty()) {
+        exported.warnings.push_back(std::string("The scene's scatters") + (hasCrowds ? "" : ", crowds") +
+            " and voxel spaces use " + sourceName + "'s resources, so they are not in the " + targetName + " brick.");
     }
     brick.scatters.clear();
-    brick.crowds.clear();
+    if (!hasCrowds) {
+        brick.crowds.clear();
+    }
     brick.voxelSpaces.clear();
 
     // Hitman: Absolution draws what is in no room wherever the camera is, and each of its rooms has such meshes in it,
@@ -679,6 +713,8 @@ BrickModExport::Exported BrickModExport::exportMod(
             navpPath, "NAVP", static_cast<size_t>(std::filesystem::file_size(navpFile)), targetGame));
     resources.navp = navpPath;
 
+    writeCrowdMaps(brick.crowds, targetGame, content, name, resources, exported);
+
     const GlacierBrick::Result result = GlacierBrick::build(brick, resources, name);
     writeText(content / (GlacierBrick::fileName(name) + ".entity.json"), result.json);
     writeText(content / ("scene_" + GlacierBrick::fileName(name) + ".entity.json"), result.sceneJson);
@@ -690,7 +726,7 @@ BrickModExport::Exported BrickModExport::exportMod(
             sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
                 (*sourceGame == Scene::GAME_KNT ? "'s meshes, textures, ground and static collision."
                                                 : "'s meshes, textures and static collision."),
-            partition(targetGame), exported.sceneLoadPath));
+            partition(targetGame), exported.sceneLoadPath, result.gameResources, std::stoi(chunk.substr(5))));
     return exported;
 }
 

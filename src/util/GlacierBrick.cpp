@@ -187,6 +187,51 @@ namespace {
     }
 
     constexpr const char* CROWD_TEMPLATE = "[assembly:/_pro/design/gamecore/crowd.template?/crowd.entitytemplate]";
+    // The people of Hitman: Absolution's crowds. Its own characters are not converted, so these are the people in
+    // everyday clothes of HITMAN's Miami, which are the closest to those of its mostly American missions.
+    constexpr const char* CROWD_CHARACTERS =
+        "[assembly:/_pro/characters/templates/flamingo/char_flamingo_crowd.template?/char_flamingo_crowd_casual_";
+    // Not its f_1 and f_6_c, whose blueprints have no ZCrowdActorEntity, so HITMAN leaves them out of a crowd.
+    constexpr const char* CROWD_MEN[] = {
+        "m_1_a", "m_3_a", "m_4_a", "m_5_a", "m_7", "m_8_b", "m_9_a", "m_10_a", "m_11_a", "m_12_a"};
+    constexpr const char* CROWD_WOMEN[] = {
+        "f_2_a", "f_2_b", "f_3_a", "f_4_a", "f_5_a", "f_6_a", "f_7_a", "f_8_a", "f_9_a", "f_12_a"};
+    constexpr size_t CROWD_CHARACTER_COUNT = 16;
+    constexpr const char* CROWD_GROUP_TEMPLATE =
+        "[assembly:/_pro/design/gamecore/crowd.template?/crowdgroup.entitytemplate]";
+    constexpr const char* CROWD_RIG = "[assembly:/geometry/characters/_export_rigs/crowdrig~~.xml].pc_rtr";
+
+    /// How a crowd's men or women move.
+    struct CrowdAnimations {
+        const char* name;
+        const char* base;
+        const char* activities;
+    };
+    constexpr CrowdAnimations MEN_ANIMATIONS{"Men",
+        "[assembly:/templates/crowd/crowdanimlibraries.template?/animlib_mr_base.entitytemplate]",
+        "[assembly:/templates/crowd/crowdanimlibraries_activities.template?/"
+        "animationlibrary_mr_activities.entitytemplate]"};
+    constexpr CrowdAnimations WOMEN_ANIMATIONS{"Women",
+        "[assembly:/templates/crowd/crowdanimlibraries.template?/animlib_fr_base.entitytemplate]",
+        "[assembly:/templates/crowd/crowdanimlibraries_activities.template?/"
+        "animationlibrary_fr_activities.entitytemplate]"};
+
+    /// How many of CROWD_CHARACTER_COUNT characters are men, for as many of them as there are in @p crowd.
+    size_t menInCrowd(const Json::Crowd& crowd) {
+        const size_t count = crowd.actorTemplates.size();
+        const size_t men =
+            static_cast<size_t>(std::ranges::count_if(crowd.actorTemplates, &Json::CrowdActorTemplate::isMale));
+        if (count == 0) {
+            return CROWD_CHARACTER_COUNT / 2;
+        }
+        // There are ten of each, so a crowd of only men or women has fewer characters.
+        if (men == 0 || men == count) {
+            return men == 0 ? 0 : std::size(CROWD_MEN);
+        }
+        return std::clamp((men * CROWD_CHARACTER_COUNT + count / 2) / count,
+            CROWD_CHARACTER_COUNT - std::size(CROWD_WOMEN), std::size(CROWD_MEN));
+    }
+
     // The ZVoxelSpaceEntity's own factory and blueprint, whose IOI paths are not known.
     constexpr const char* VOXEL_SPACE_FACTORY = "0052E5B3D8FA929F";
     constexpr const char* VOXEL_SPACE_BLUEPRINT = "000E996BD14C7043";
@@ -287,12 +332,13 @@ namespace {
         return {name, "SEntityTemplateReference", quoted(id), postInit};
     }
 
-    Property referencesProperty(const std::string& name, const std::vector<std::string>& ids) {
+    Property referencesProperty(
+        const std::string& name, const std::vector<std::string>& ids, const bool postInit = true) {
         std::string value = "[";
         for (size_t index = 0; index < ids.size(); ++index) {
             value += (index == 0 ? "" : ",") + quoted(ids[index]);
         }
-        return {name, "TArray<SEntityTemplateReference>", value + "]", true};
+        return {name, "TArray<SEntityTemplateReference>", value + "]", postInit};
     }
 
     Property resourceProperty(const std::string& name, const std::string& resource) {
@@ -594,11 +640,42 @@ namespace GlacierBrick {
     }
 
     std::string smfManifestJson(const std::string& id, const std::string& name, const std::string& description,
-        const std::string& partition, const std::string& sceneLoadPath) {
+        const std::string& partition, const std::string& sceneLoadPath, const std::vector<std::string>& gameResources,
+        const int chunk) {
+        std::string dependencies;
+        for (const std::string& resource : gameResources) {
+            dependencies += (dependencies.empty() ? R"(,"dependencies":[)" : ",") + std::string(R"({"runtimeID":)") +
+                quoted(pathHash(resource, GAME_HM3)) + R"(,"comment":)" + quoted(resource) + R"(,"toChunk":)" +
+                std::to_string(chunk) + "}";
+        }
+        if (!dependencies.empty()) {
+            dependencies += "]";
+        }
         return R"({"id":)" + quoted(id) + R"(,"name":)" + quoted(name) + R"(,"description":)" + quoted(description) +
             R"(,"authors":["NavKit"],"version":"1.0.0","frameworkVersion":"2.33.6","contentFolders":["content"],)" +
             R"("packagedefinition":[{"type":"entity","partition":)" + quoted(partition) + R"(,"path":)" +
-            quoted("[" + sceneLoadPath + "].entitytemplate") + "}]}";
+            quoted("[" + sceneLoadPath + "].entitytemplate") + "}]" + dependencies + "}";
+    }
+
+    Json::Crowd crowdWithEveryoneInGroups(Json::Crowd crowd) {
+        int others = crowd.crowdSize.value_or(0);
+        for (const Json::CrowdGroupBox& group : crowd.groupBoxes) {
+            others -= group.groupSize;
+        }
+        if (others <= 0) {
+            return crowd;
+        }
+        Json::CrowdGroupBox everywhere;
+        everywhere.name = crowd.name + " Everywhere";
+        const Placement placement = placementOf(crowd.transform);
+        const glm::quat rotation = glm::quat_cast(placement.rotation);
+        everywhere.position = {placement.position.x, placement.position.y, placement.position.z};
+        everywhere.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
+        everywhere.scale.type = "SVector3";
+        everywhere.scale.data = crowd.globalSize;
+        everywhere.groupSize = others;
+        crowd.groupBoxes.insert(crowd.groupBoxes.begin(), std::move(everywhere));
+        return crowd;
     }
 
     std::string metadataJson(const std::string& ioiPath, const std::string& resourceType) {
@@ -1044,7 +1121,123 @@ namespace GlacierBrick {
             entities.push_back(std::move(entity));
         }
 
-        // Crowds, with their crowd maps. Their actors and flows are for the brick's author to add.
+        // Crowds, with their crowd maps. The actors and flows of a HITMAN 3 scene's are for the brick's author to add;
+        // a Hitman: Absolution scene says who is in its crowds.
+        std::map<std::string, std::string> crowdAnimations;
+        const auto useOfGame = [&result](const std::string& resource) {
+            if (std::ranges::find(result.gameResources, resource) == result.gameResources.end()) {
+                result.gameResources.push_back(resource);
+            }
+        };
+        const auto addFromTemplate = [&](const std::string& key, const std::string& name, const std::string& path,
+                                         std::vector<Property> properties) {
+            BrickEntity entity{ids.take({}, key), NPCS_FOLDER, name, path + ".pc_entitytype",
+                path + ".pc_entityblueprint", std::move(properties)};
+            useOfGame(entity.factory);
+            useOfGame(entity.blueprint);
+            entities.push_back(std::move(entity));
+            return entities.back().id;
+        };
+        // The entity with the animations of the crowds' men or women.
+        const auto animationsOf = [&](const CrowdAnimations& animations) {
+            std::string& id = crowdAnimations[animations.name];
+            if (id.empty()) {
+                const std::string key = std::string("crowdanimations:") + animations.name;
+                const std::string who = std::string("Crowd ") + animations.name;
+                const std::string base = addFromTemplate(key + ":base", who + " Animations", animations.base, {});
+                const std::string activities =
+                    addFromTemplate(key + ":activities", who + " Activities", animations.activities, {});
+                BrickEntity entity{ids.take({}, key), NPCS_FOLDER, who,
+                    moduleFactory("zanimationlibrarycomposite", scene.game),
+                    moduleBlueprint("zanimationlibrarycomposite", scene.game)};
+                entity.properties = {{"m_libraries", "TArray<SEntityTemplateReference>",
+                                         "[" + quoted(base) + R"(,{"ref":)" + quoted(activities) +
+                                             R"(,"externalScene":null,"exposedEntity":"m_aAnimations"}])"},
+                    resourceProperty("m_rigResourceID", CROWD_RIG)};
+                useOfGame(CROWD_RIG);
+                id = entity.id;
+                entities.push_back(std::move(entity));
+            }
+            return id;
+        };
+        const auto populate = [&](const Json::Crowd& crowd, BrickEntity& entity) {
+            const std::string key = "crowd:" + entity.id;
+            useOfGame(entity.factory);
+            useOfGame(entity.blueprint);
+            std::vector<std::string> actors;
+            const size_t men = menInCrowd(crowd);
+            const size_t women = std::min(CROWD_CHARACTER_COUNT - men, std::size(CROWD_WOMEN));
+            const auto addActors = [&](const char* const* characters, const size_t count, const CrowdAnimations& how) {
+                for (size_t index = 0; index < count; ++index) {
+                    const std::string character = characters[index];
+                    actors.push_back(addFromTemplate(key + ":" + character, entity.name + " " + character,
+                        CROWD_CHARACTERS + character + ".entitytemplate]",
+                        {referenceProperty("m_animationLibrary", animationsOf(how))}));
+                }
+            };
+            addActors(CROWD_MEN, men, MEN_ANIMATIONS);
+            addActors(CROWD_WOMEN, women, WOMEN_ANIMATIONS);
+            entity.properties.push_back(referencesProperty("m_aActorTemplates", actors, false));
+
+            std::vector<std::string> groups;
+            for (size_t index = 0; index < crowd.groupBoxes.size(); ++index) {
+                const Json::CrowdGroupBox& group = crowd.groupBoxes[index];
+                const std::string path = CROWD_GROUP_TEMPLATE;
+                BrickEntity box{ids.take(group.id, key + ":group:" + std::to_string(index)), NPCS_FOLDER,
+                    displayName(group.name, "Crowd Group"), path + ".pc_entitytype", path + ".pc_entityblueprint"};
+                box.properties = {transformProperty(placementOf(group.position, group.rotation)),
+                    vectorProperty("m_vGlobalSize", group.scale.data),
+                    {"m_nGroupSize", "uint32", std::to_string(std::max(group.groupSize, 0))},
+                    floatProperty("m_nIdleRatio", crowd.idleRate), referenceProperty("m_eidParent", ROOT_ID, true)};
+                useOfGame(box.factory);
+                useOfGame(box.blueprint);
+                groups.push_back(box.id);
+                entities.push_back(std::move(box));
+            }
+            entity.properties.push_back(referencesProperty("m_aCrowdGroupBoxes", groups, false));
+
+            std::vector<std::string> teleports;
+            for (size_t index = 0; index < crowd.teleports.size(); ++index) {
+                const Json::CrowdTeleport& teleport = crowd.teleports[index];
+                const std::string teleportKey = key + ":teleport:" + std::to_string(index);
+                BrickEntity exit{ids.take(teleport.id, teleportKey), NPCS_FOLDER,
+                    displayName(teleport.name, "Crowd Teleport"), moduleFactory("zcrowdteleportentity", scene.game),
+                    moduleBlueprint("zcrowdteleportentity", scene.game)};
+                for (const auto& [property, zone] :
+                    {std::pair{"m_rExitZone", &teleport.exitZone}, {"m_rEnterZone", &teleport.enterZone}}) {
+                    if (!*zone) {
+                        continue;
+                    }
+                    const Json::Entity& place = **zone;
+                    BrickEntity box{ids.take(place.id, teleportKey + ":" + property), exit.id,
+                        displayName(place.name, "Crowd Teleport Zone"), moduleFactory("zboxvolumeentity", scene.game),
+                        moduleBlueprint("zboxvolumeentity", scene.game)};
+                    box.properties = {transformProperty(placementOf(place.position, place.rotation)),
+                        vectorProperty("m_vGlobalSize", place.scale.data),
+                        referenceProperty("m_eidParent", ROOT_ID, true)};
+                    exit.properties.push_back(referenceProperty(property, box.id));
+                    entities.push_back(std::move(box));
+                }
+                exit.properties.push_back({"m_eExitActionAmbient", "TeleportActionType",
+                    quoted(Json::teleportActionName(teleport.exitActionAmbient))});
+                exit.properties.push_back({"m_eExitActionScared", "TeleportActionType",
+                    quoted(Json::teleportActionName(teleport.exitActionScared))});
+                teleports.push_back(exit.id);
+                entities.push_back(std::move(exit));
+            }
+            if (!teleports.empty()) {
+                entity.properties.push_back(referencesProperty("m_aCrowdTeleports", teleports));
+            }
+            // The room that its people are drawn in.
+            if (outsideRoom) {
+                BrickEntity proxy{ids.take({}, key + ":room"), NPCS_FOLDER, entity.name + " Room",
+                    moduleFactory("zroomproxyentity", scene.game), moduleBlueprint("zroomproxyentity", scene.game)};
+                proxy.properties = {referencesProperty("m_Clients", {entity.id}),
+                    referenceProperty("m_TargetRoom", outsideRoom->id), referenceProperty("m_eidParent", ROOT_ID)};
+                entities.push_back(std::move(proxy));
+            }
+        };
+        bool crowdsWithoutActors = false;
         if (isKnt && !scene.crowds.empty()) {
             result.warnings.push_back(
                 "NavKit doesn't know 007 First Light's crowd template, so the crowds are not in the brick.");
@@ -1060,9 +1253,14 @@ namespace GlacierBrick {
                 entity.properties.push_back(resourceProperty("m_pCrowdMapResource", resources.crowdMaps[index]));
             }
             entity.properties.push_back(referenceProperty("m_eidParent", ROOT_ID));
+            if (crowd.crowdSize) {
+                populate(crowd, entity);
+            } else {
+                crowdsWithoutActors = true;
+            }
             entities.push_back(std::move(entity));
         }
-        if (!scene.crowds.empty() && !isKnt) {
+        if (crowdsWithoutActors) {
             result.warnings.push_back(
                 "The crowds have no actors: add actor templates to m_aActorTemplates of each crowd in the brick.");
         }

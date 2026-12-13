@@ -53,6 +53,7 @@ public:
         size_t alocsConverted = 0;
         size_t groundTiles = 0;
         size_t meshCount = 0;
+        size_t crowds = 0;
         std::vector<std::string> warnings;
     };
 
@@ -116,6 +117,12 @@ public:
 
 private:
     BrickModExport() = default;
+
+    /// Writes the crowd map of each of @p crowds, a Hitman: Absolution scene's, to @p content, and turns them into ones
+    /// for the brick. A crowd that the navmesh doesn't reach is left out.
+    static void writeCrowdMaps(std::vector<Json::Crowd>& crowds, const std::string& targetGame,
+        const std::filesystem::path& content, const std::string& name, GlacierBrick::Resources& resources,
+        Exported& exported);
 
     struct PrimResources {
         /// The converted PRIMs' IOI paths, by the scene's PRIM hashes, as they are written in the scene and upper case.

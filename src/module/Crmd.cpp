@@ -907,7 +907,8 @@ void Crmd::buildCrmds(const std::vector<Json::Crowd>& crowds, const CrowdMapBuil
     Menu::updateMenuState();
 }
 
-CrowdMapBuilder::Report Crmd::buildCrmdForCrowd(const Json::Crowd& crowd) {
+CrowdMapBuilder::CrowdMap Crmd::buildMap(
+    const Json::Crowd& crowd, const bool needsGlb, CrowdMapBuilder::Report& report) const {
     const Navp& navp = Navp::getInstance();
     if (!navp.state.loaded || navp.navMesh == nullptr) {
         throw std::runtime_error("A Navp must be loaded to build a Crmd.");
@@ -915,19 +916,29 @@ CrowdMapBuilder::Report Crmd::buildCrmdForCrowd(const Json::Crowd& crowd) {
     std::vector<glm::dvec3> glbTriangles;
     if (snapHeightsToGlb) {
         const InputGeometry* inputGeom = RecastAdapter::getInstance().inputGeom;
-        if (inputGeom == nullptr || inputGeom->getMesh() == nullptr) {
+        const GlbMesh* mesh = inputGeom != nullptr ? inputGeom->getMesh() : nullptr;
+        if (mesh != nullptr) {
+            glbTriangles = CrowdMapBuilder::groundTrianglesNearCrowd(
+                crowd, mesh->getVerts(), mesh->getTris(), mesh->getTriCount());
+        } else if (needsGlb) {
             throw std::runtime_error("A GLB must be loaded to snap Crmd heights to it.");
         }
-        const GlbMesh* mesh = inputGeom->getMesh();
-        glbTriangles =
-            CrowdMapBuilder::groundTrianglesNearCrowd(crowd, mesh->getVerts(), mesh->getTris(), mesh->getTriCount());
     }
     const Scene& scene = Scene::getInstance();
+    return CrowdMapBuilder::build(crowd, {scene.volumeBoxes, scene.volumeSpheres, scene.volumeShapes},
+        collectNavmeshTriangles(*navp.navMesh), glbTriangles, report);
+}
+
+CrowdMapBuilder::Report Crmd::buildCrmdForCrowd(const Json::Crowd& crowd) {
     CrowdMapBuilder::Report report;
-    const CrowdMapBuilder::CrowdMap map =
-        CrowdMapBuilder::build(crowd, {scene.volumeBoxes, scene.volumeSpheres, scene.volumeShapes},
-            collectNavmeshTriangles(*navp.navMesh), glbTriangles, report);
-    setCrowdMap(map, crowd.name, crowdKey(crowd));
+    setCrowdMap(buildMap(crowd, true, report), crowd.name, crowdKey(crowd));
+    return report;
+}
+
+CrowdMapBuilder::Report Crmd::writeCrmdForCrowd(const Json::Crowd& crowd, const std::string& fileName) const {
+    CrowdMapBuilder::Report report;
+    const std::unique_ptr<SCrowdMapData> map = toCrowdMapData(buildMap(crowd, false, report));
+    writeBytes(serializeCrowdMap(*map), fileName);
     return report;
 }
 
@@ -1094,6 +1105,10 @@ void Crmd::saveCrmd(const std::string& fileName, const size_t index) const {
         }
         bytes = serializeCrowdMap(*crowdMaps[index]->data);
     }
+    writeBytes(bytes, fileName);
+}
+
+void Crmd::writeBytes(const std::vector<uint8_t>& bytes, const std::string& fileName) {
     std::ofstream stream(fileName, std::ios::binary | std::ios::trunc);
     if (!stream) {
         throw std::runtime_error("Could not open CRMD file for writing: " + fileName);

@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -89,6 +90,10 @@ namespace {
             if (parser.parse(scene).get(fields) != SUCCESS) {
                 throw std::runtime_error("the scene of a part of the mission is not complete");
             }
+            // A crowd names the boxes and spheres of its scene by their index, which is another one in the mission.
+            std::optional<simdjson::dom::array> crowds;
+            std::vector<size_t> boxes;
+            std::vector<size_t> spheres;
             for (const auto [key, value] : fields) {
                 const std::string name(key);
                 if (!lists.contains(name) && !values.contains(name)) {
@@ -100,9 +105,20 @@ namespace {
                 } else if (name == "meshes") {
                     lists[name];
                     addMeshes(elements);
+                } else if (name == "volumeBoxes") {
+                    boxes = addElements(name, elements);
+                } else if (name == "volumeSpheres") {
+                    spheres = addElements(name, elements);
+                } else if (name == "crowds") {
+                    crowds = elements;
                 } else {
                     addElements(name, elements);
                 }
+            }
+            if (crowds) {
+                addElements("crowds", *crowds, [&](const simdjson::dom::element crowd) {
+                    return withVolumes(simdjson::minify(crowd), boxes, spheres);
+                });
             }
         }
 
@@ -199,9 +215,40 @@ namespace {
             }
         }
 
-        /// Adds the elements that no scene before had, by their IDs, which a scene can have more than once.
-        void addElements(const std::string& name, const simdjson::dom::array elements) {
+        /// @p crowd, whose boxes and spheres are now at the indices that @p boxes and @p spheres have for them.
+        static std::string withVolumes(
+            const std::string& crowdJson, const std::vector<size_t>& boxes, const std::vector<size_t>& spheres) {
+            simdjson::ondemand::parser parser;
+            const simdjson::padded_string json(crowdJson);
+            simdjson::ondemand::document document = parser.iterate(json);
+            Json::Crowd crowd;
+            crowd.readJson(document.get_object().value());
+            const auto move = [](std::vector<size_t>& indices, const std::vector<size_t>& moved) {
+                std::erase_if(indices, [&](const size_t index) { return index >= moved.size(); });
+                for (size_t& index : indices) {
+                    index = moved[index];
+                }
+            };
+            for (std::vector<size_t>* indices : {&crowd.exclusionBoxIndices, &crowd.inclusionBoxIndices,
+                     &crowd.panicOnlyBoxIndices, &crowd.flowBoxIndices, &crowd.flowBoxTwoWayIndices}) {
+                move(*indices, boxes);
+            }
+            move(crowd.exclusionSphereIndices, spheres);
+            std::ostringstream out;
+            crowd.writeJson(out);
+            return out.str();
+        }
+
+        static std::string minified(const simdjson::dom::element element) {
+            return simdjson::minify(element);
+        }
+
+        /// Adds the elements that no scene before had, by their IDs, which a scene can have more than once, as
+        /// @p toJson writes them. Returns where each of them is in the mission's list.
+        std::vector<size_t> addElements(const std::string& name, const simdjson::dom::array elements,
+            const std::function<std::string(simdjson::dom::element)>& toJson = minified) {
             auto& list = lists[name];
+            std::vector<size_t> indices;
             std::map<std::string, size_t> seen;
             for (const simdjson::dom::element element : elements) {
                 std::string_view id;
@@ -213,14 +260,16 @@ namespace {
                 bool visible = true;
                 (void)element["properties"]["m_bVisible"]["data"].get(visible);
                 const auto [found, added] = elementsByKey.try_emplace(key, list.size(), visible);
+                indices.push_back(found->second.first);
                 if (added) {
-                    list.push_back(simdjson::minify(element));
+                    list.push_back(toJson(element));
                 } else if (visible && !found->second.second) {
                     // A light that only a later part turns on.
-                    list[found->second.first] = simdjson::minify(element);
+                    list[found->second.first] = toJson(element);
                     found->second.second = true;
                 }
             }
+            return indices;
         }
 
         std::vector<std::string> order;

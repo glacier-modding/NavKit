@@ -88,6 +88,10 @@ public:
     /// thread, and adds it to the loaded Crmds. Throws on failure; does not open dialogs.
     CrowdMapBuilder::Report buildCrmdForCrowd(const Json::Crowd& crowd);
 
+    /// Builds the crowd map for @p crowd as buildCrmdForCrowd does and writes it to @p fileName, without adding it to
+    /// the loaded Crmds. Heights are snapped to the GLB only when one is loaded. Throws on failure.
+    CrowdMapBuilder::Report writeCrmdForCrowd(const Json::Crowd& crowd, const std::string& fileName) const;
+
     /// The loaded crowd map's dimensions, used to compare generated and official maps.
     struct Summary {
         uint32_t cellsX = 0;
@@ -117,6 +121,9 @@ private:
     static void rebuildRenderGeometry(LoadedCrowdMap& crowdMap);
     void addCrowdMap(std::unique_ptr<SCrowdMapData> data, const std::string& name, const std::string& sourceKey,
         const std::string& crowdKey, const FileSource& fileSource);
+    [[nodiscard]] CrowdMapBuilder::CrowdMap buildMap(
+        const Json::Crowd& crowd, bool needsGlb, CrowdMapBuilder::Report& report) const;
+    static void writeBytes(const std::vector<uint8_t>& bytes, const std::string& fileName);
     void saveCrmdAndReport(const std::string& fileName, size_t index);
     void buildCrmds(const std::vector<Json::Crowd>& crowds, const CrowdMapBuilder::SceneVolumes& sceneVolumes,
         const std::vector<glm::dvec3>& navmeshTriangles, const std::vector<std::vector<glm::dvec3>>& glbTriangles);

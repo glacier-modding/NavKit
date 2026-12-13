@@ -754,6 +754,9 @@ namespace Json {
         std::vector<Terrain> terrains{};
     };
 
+    /// The name of @p action, as the games and the scene have it.
+    [[nodiscard]] const char* teleportActionName(TeleportActionType action);
+
     class CrowdTeleport : public CrowdEntityIdentity {
     public:
         std::optional<Entity> exitZone{};
@@ -793,6 +796,16 @@ namespace Json {
         void writeJson(std::ostream& f) const;
     };
 
+    /// One of the characters that a Hitman: Absolution crowd is made of.
+    class CrowdActorTemplate : public CrowdEntityIdentity {
+    public:
+        bool isMale = false;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
     class Crowd : public CrowdEntityIdentity {
     public:
         Transform transform{};
@@ -814,6 +827,11 @@ namespace Json {
         std::vector<CrowdTeleport> teleports{};
         std::vector<CrowdGroupBox> groupBoxes{};
         std::vector<CrowdSplineFlow> splineFlows{};
+        // What only Hitman: Absolution's crowds have: how many people are in it, the part of them who stand still, and
+        // its characters. The people of a HITMAN 3 crowd are only those of its groups.
+        std::optional<int> crowdSize{};
+        float idleRate = 0;
+        std::vector<CrowdActorTemplate> actorTemplates{};
 
         void readJson(simdjson::ondemand::object json);
 

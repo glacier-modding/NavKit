@@ -200,8 +200,11 @@ namespace {
         if (arguments.hitman3Directory.empty()) {
             BrickModChecks::exportMod(outputDirectory / "mod", modName);
             size_t rooms = 0;
+            size_t crowds = 0;
+            size_t crowdMaps = 0;
             for (const auto& file :
                 std::filesystem::directory_iterator(outputDirectory / "mod" / "content" / "chunk1")) {
+                crowdMaps += file.path().string().ends_with(".CRMD") ? 1 : 0;
                 if (file.path().string().ends_with(".entity.json")) {
                     std::ifstream in(file.path(), std::ios::binary);
                     const std::string brick((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -209,11 +212,20 @@ namespace {
                     for (size_t at = brick.find(room); at != std::string::npos; at = brick.find(room, at + 1)) {
                         ++rooms;
                     }
+                    const std::string crowd = "/crowd.entitytemplate].pc_entitytype";
+                    for (size_t at = brick.find(crowd); at != std::string::npos; at = brick.find(crowd, at + 1)) {
+                        ++crowds;
+                    }
                 }
             }
             if (rooms != 1) {
                 throw std::runtime_error(
                     "The brick should have one room that holds the scene, not " + std::to_string(rooms) + ".");
+            }
+            const size_t sceneCrowds = Scene::getInstance().crowds.size();
+            if (crowds != sceneCrowds || crowdMaps != sceneCrowds) {
+                throw std::runtime_error("The scene has " + std::to_string(sceneCrowds) + " crowds, but the mod has " +
+                    std::to_string(crowds) + " with " + std::to_string(crowdMaps) + " crowd maps.");
             }
         } else {
             BrickModChecks::playModInHitman(arguments.hitman3Directory, modName, arguments.keepPlaying);

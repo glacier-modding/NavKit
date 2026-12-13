@@ -1309,6 +1309,17 @@ Json::Terrains::Terrains(simdjson::ondemand::array terrainsJson) {
     }
 }
 
+const char* Json::teleportActionName(const TeleportActionType action) {
+    switch (action) {
+    case TeleportActionType::TELEPORT:
+        return "TELEPORT";
+    case TeleportActionType::LEAVE_CROWD:
+        return "LEAVE_CROWD";
+    default:
+        return "STAY";
+    }
+}
+
 void Json::CrowdTeleport::readJson(simdjson::ondemand::object json) {
     CrowdEntityIdentity::readJson(json);
     exitZone = readNullableObject<Entity>(json, "exitZone");
@@ -1378,6 +1389,17 @@ void Json::CrowdSplineFlow::writeJson(std::ostream& f) const {
     f << "}";
 }
 
+void Json::CrowdActorTemplate::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    isMale = getValue(json, "isMale");
+}
+
+void Json::CrowdActorTemplate::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    f << R"("isMale":)" << (isMale ? "true" : "false") << "}";
+}
+
 void Json::Crowd::readJson(simdjson::ondemand::object json) {
     CrowdEntityIdentity::readJson(json);
     readObject(json, "transform", transform);
@@ -1399,6 +1421,11 @@ void Json::Crowd::readJson(simdjson::ondemand::object json) {
     teleports = readArray<CrowdTeleport>(json, "teleports");
     groupBoxes = readArray<CrowdGroupBox>(json, "groupBoxes");
     splineFlows = readArray<CrowdSplineFlow>(json, "splineFlows");
+    if (int64_t value = 0; json["crowdSize"].get_int64().get(value) == simdjson::SUCCESS) {
+        crowdSize = static_cast<int>(value);
+        idleRate = getValue(json, "idleRate");
+        actorTemplates = readArray<CrowdActorTemplate>(json, "actorTemplates");
+    }
 }
 
 void Json::Crowd::writeJson(std::ostream& f) const {
@@ -1423,6 +1450,10 @@ void Json::Crowd::writeJson(std::ostream& f) const {
     writeArray(f, "teleports", teleports);
     writeArray(f, "groupBoxes", groupBoxes);
     writeArray(f, "splineFlows", splineFlows);
+    if (crowdSize) {
+        f << R"(,"crowdSize":)" << *crowdSize << R"(,"idleRate":)" << idleRate;
+        writeArray(f, "actorTemplates", actorTemplates);
+    }
     f << "}";
 }
 
