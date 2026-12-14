@@ -12,6 +12,7 @@
 #include "../model/FileSource.h"
 #include "../model/ResourceState.h"
 #include "../model/ReasoningGrid.h"
+#include "../util/AbsolutionResources.h"
 
 struct Vec3;
 class ReasoningGrid;
@@ -91,6 +92,11 @@ public:
 
     static bool extractAirgFromRpkgs(const std::string& hash);
 
+    /// Lists the AI grids (AIRG) of the Hitman: Absolution install set in NavKit Settings, to extract and load one.
+    void showOpenAirgFromAbsolutionDialog();
+
+    static bool extractAirgFromAbsolution(const AbsolutionResources::LevelResource& resource);
+
     [[nodiscard]] bool canLoad() const;
 
     [[nodiscard]] bool canSave() const;
@@ -116,6 +122,8 @@ public:
 
     static wxDialog* hAirgDialog;
     static wxDialog* hExtractAirgDialog;
+    static wxDialog* hAbsolutionAirgDialog;
+    static std::vector<AbsolutionResources::LevelResource> absolutionAirgs;
 
     std::string loadedAirgText;
 

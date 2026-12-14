@@ -43,10 +43,12 @@ namespace AbsolutionPrim {
     };
 
     /// Writes the meshes as a GLB, one node per mesh named by subMeshNodeName, converted to glTF's Y up, with their
-    /// texture coordinates. A mesh whose material ID @p textures has gets a material drawing that image. Throws
-    /// std::runtime_error when the GLB cannot be written.
+    /// texture coordinates. A mesh whose material ID @p textures has gets a material drawing that image, and one whose
+    /// material ID @p materialNames has gets a plain material of that name. Throws std::runtime_error when the GLB
+    /// cannot be written.
     void writeGlb(const std::vector<SubMesh>& subMeshes, const std::string& primName, const std::filesystem::path& path,
-        const std::map<uint16_t, MeshTexture>& textures = {});
+        const std::map<uint16_t, MeshTexture>& textures = {},
+        const std::map<uint16_t, std::string>& materialNames = {});
 
     /// A runtime resource ID as the scene and file names write it, such as "80000292BA2C5E17".
     std::string resourceIdName(uint64_t resourceId);

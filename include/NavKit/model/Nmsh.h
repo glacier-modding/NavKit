@@ -86,8 +86,8 @@ public:
     static bool hasMagic(const uint8_t* data, size_t size);
 
     /// A NavPower Navp as an NMSH: one polygon per area, wound counter-clockwise, with the areas' shared vertices
-    /// merged. Each polygon gets its own group, the plane it lies in. Steps areas are RM_STAIRS polygons, the others
-    /// RM_NONE.
+    /// merged. Each polygon gets its own group, the plane it lies in. Its annotations are the area's region mask, with
+    /// RM_STAIRS for a Steps area, or RM_NONE for an area with neither.
     ///
     /// When @p original is the NMSH the nav mesh was made from (toNavMesh) and its polygons still have the same corners
     /// and neighbors, its vertices, groups and annotations are kept and only the stairs bits follow the areas, so an
@@ -96,6 +96,7 @@ public:
     [[nodiscard]] static Nmsh fromNavMesh(const NavPower::NavMesh& navMesh, const Nmsh* original = nullptr);
 
     /// The mesh as a NavPower Navp: one area per polygon, wound clockwise as NavPower areas are, with stairs polygons
-    /// made Steps areas. It is finalized and ready to use or write.
+    /// made Steps areas and the other annotations as the areas' region masks. It is finalized and ready to use or
+    /// write.
     [[nodiscard]] NavPower::NavMesh toNavMesh() const;
 };

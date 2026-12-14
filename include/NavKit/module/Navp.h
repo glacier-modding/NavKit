@@ -99,11 +99,11 @@ public:
     /// Lists the navmeshes (NMSH) of the Hitman: Absolution install set in NavKit Settings, to extract and load one.
     void showOpenNavpFromAbsolutionDialog();
 
-    static bool extractNavpFromAbsolution(const AbsolutionResources::NavMeshResource& resource);
+    static bool extractNavpFromAbsolution(const AbsolutionResources::LevelResource& resource);
 
     static wxDialog* hAbsolutionNavpDialog;
 
-    static std::vector<AbsolutionResources::NavMeshResource> absolutionNavMeshes;
+    static std::vector<AbsolutionResources::LevelResource> absolutionNavMeshes;
 
     void buildAreaMaps();
 

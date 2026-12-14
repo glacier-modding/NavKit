@@ -154,6 +154,10 @@ void Json::Entity::readJson(simdjson::ondemand::object json) {
         const simdjson::ondemand::object scaleJson = json["scale"];
         scale.readJson(scaleJson);
     }
+    uint64_t regionMaskValue = 0;
+    regionMask = json["regionMask"].get_uint64().get(regionMaskValue) == simdjson::SUCCESS
+        ? static_cast<uint32_t>(regionMaskValue)
+        : 0;
 }
 
 void Json::Entity::writeJson(std::ostream& f) const {
@@ -235,6 +239,9 @@ void Json::PfBox::writeJson(std::ostream& f) const {
         type.writeJson(f);
         f << ",";
     }
+    if (regionMask != 0) {
+        f << R"("regionMask":)" << regionMask << ",";
+    }
     const Vec3Wrapped scaleJson("SVector3", scale);
     scaleJson.writeJson(f);
     f << "}";
@@ -254,11 +261,19 @@ void Json::PfBoxes::readPathfindingBBoxes() {
     scene.includeBox = {};
     scene.exclusionBoxes.clear();
     scene.plannerExcludedBridgeBoxes.clear();
+    scene.regionBoxes.clear();
     bool includeBoxFound = false;
     for (Entity& entity : entities) {
         if (entity.name.starts_with(PLANNER_EXCLUDED_BRIDGE_NAME_PREFIX)) {
             scene.plannerExcludedBridgeBoxes.emplace_back(
                 entity.id, entity.name, entity.position, entity.scale.data, entity.rotation, entity.type);
+            continue;
+        }
+        if (entity.type.data == REGION_TYPE) {
+            if (entity.regionMask != 0) {
+                scene.regionBoxes.emplace_back(entity.id, entity.name, entity.position, entity.scale.data,
+                    entity.rotation, entity.type, entity.regionMask);
+            }
             continue;
         }
         if (entity.id == "48b22d0153942122" && abs(entity.position.x - -26.9811001) < 0.1) {

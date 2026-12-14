@@ -12,6 +12,9 @@
 #include "../include/NavKit/model/Nmsh.h"
 #include "../include/NavKit/util/NavMeshTriangles.h"
 #include "../include/NavWeakness/NavWeakness.h"
+#include "../include/NavKit/model/GlbMesh.h"
+#include "../include/NavKit/util/AbsolutionCollision.h"
+#include "../include/NavKit/util/AbsolutionLevel.h"
 #include "../include/NavKit/util/AbsolutionPrim.h"
 #include "../include/NavKit/util/AbsolutionResources.h"
 #include "../include/NavKit/util/AbsolutionTexture.h"
@@ -4428,10 +4431,10 @@ namespace {
 
     /// Finds every navmesh of the Hitman: Absolution install in NAVKIT_ABSOLUTION_FOLDER and loads each as a Navp.
     void testAbsolutionNavMeshes(const std::filesystem::path& absolutionFolder) {
-        const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
+        const std::vector<AbsolutionResources::LevelResource> navMeshes =
             AbsolutionResources::findNavMeshes(absolutionFolder);
         check(!navMeshes.empty(), "an Absolution install should have navmeshes");
-        for (const AbsolutionResources::NavMeshResource& resource : navMeshes) {
+        for (const AbsolutionResources::LevelResource& resource : navMeshes) {
             const Nmsh nmsh = Nmsh::parse(AbsolutionResources::readResource(resource));
             NavPower::NavMesh navMesh = nmsh.toNavMesh();
             const size_t areaCount = navMesh.m_aSections.at(0).m_aNavGraphs.at(0).m_areas.size();
@@ -4495,9 +4498,12 @@ namespace {
             }
             check(polygon.group == polygonIndex, "each polygon should have its own group");
         }
-        check(
-            converted.polygons[0].annotations == Nmsh::RM_STAIRS && converted.polygons[1].annotations == Nmsh::RM_NONE,
-            "Steps areas should be stairs and the others RM_NONE");
+        check(converted.polygons[0].annotations == Nmsh::RM_STAIRS &&
+                converted.polygons[1].annotations == Nmsh::RM_USER_1,
+            "Steps areas should be stairs and the others keep their region mask");
+        areas[1].m_regionMask = 0;
+        check(Nmsh::fromNavMesh(navMesh).polygons[1].annotations == Nmsh::RM_NONE,
+            "an area that is not stairs and has no region mask should be RM_NONE");
         check(converted.groups.size() == 3, "there should be a group per polygon and the bounds");
         checkNear(converted.groups[0][2], 1.0f);
         checkNear(converted.groups[0][3], -3.0f);
@@ -4517,11 +4523,11 @@ namespace {
 
     /// Every NMSH of the install saves back to the bytes it was loaded from.
     void testAbsolutionNavMeshRoundTrip(const std::filesystem::path& absolutionFolder) {
-        const std::vector<AbsolutionResources::NavMeshResource> navMeshes =
+        const std::vector<AbsolutionResources::LevelResource> navMeshes =
             AbsolutionResources::findNavMeshes(absolutionFolder);
         check(!navMeshes.empty(), "an Absolution install should have navmeshes");
         size_t identical = 0;
-        for (const AbsolutionResources::NavMeshResource& resource : navMeshes) {
+        for (const AbsolutionResources::LevelResource& resource : navMeshes) {
             const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
             const Nmsh nmsh = Nmsh::parse(data);
             const bool same = nmsh.serialize() == data;
@@ -4535,8 +4541,477 @@ namespace {
             const Nmsh converted = Nmsh::parse(Nmsh::fromNavMesh(navMesh).serialize());
             check(converted.polygons.size() == nmsh.polygons.size(),
                 resource.displayName() + " converted from its Navp should keep its polygons");
+            check(std::ranges::equal(
+                      converted.polygons, nmsh.polygons, {}, &Nmsh::Polygon::annotations, &Nmsh::Polygon::annotations),
+                resource.displayName() + " converted from its Navp should keep its region masks");
         }
         std::cout << "  " << identical << " of " << navMeshes.size() << " NMSHs saved back unchanged" << std::endl;
+    }
+
+    /// A Hitman: Absolution AIRG of three waypoints in a row, the second of which sees both others standing, and the
+    /// first crouched.
+    std::vector<uint8_t> buildAbsolutionAirg() {
+        std::vector<uint8_t> data(16 + 0x88, 0);
+        std::memcpy(data.data(), "BIN2", 4);
+        const auto put = [&data](const size_t offset, const auto value) {
+            std::memcpy(data.data() + offset, &value, sizeof(value));
+        };
+        const auto putArray = [&](const size_t offset, const std::vector<uint8_t>& bytes) {
+            while (data.size() % 4 != 0) {
+                data.push_back(0);
+            }
+            const size_t begin = data.size();
+            data.insert(data.end(), bytes.begin(), bytes.end());
+            for (size_t pointer = 0; pointer < 3; ++pointer) {
+                const size_t position = offset + pointer * 4;
+                put(position, static_cast<uint32_t>((pointer == 0 ? begin : data.size()) - position));
+            }
+        };
+        constexpr size_t root = 16;
+        std::vector<uint8_t> waypoints(3 * 32, 0xFF);
+        for (uint16_t index = 0; index < 3; ++index) {
+            const std::array<float, 4> position = {1.0f + 2.25f * static_cast<float>(index), 1.0f, 0.5f, 1.0f};
+            std::memcpy(waypoints.data() + index * 32 + 16, position.data(), sizeof(position));
+            if (index < 2) {
+                const auto next = static_cast<uint16_t>(index + 1);
+                std::memcpy(waypoints.data() + index * 32 + 2 * 2, &next, sizeof(next));
+            }
+            if (index > 0) {
+                const auto previous = static_cast<uint16_t>(index - 1);
+                std::memcpy(waypoints.data() + index * 32 + 6 * 2, &previous, sizeof(previous));
+            }
+        }
+        putArray(root, waypoints);
+        // Crouched, bit to + from * 3: 1 sees 0. Standing, the pairs 0-1, 0-2 and 1-2.
+        putArray(root + 0x0c, {0x08, 0x00});
+        put(root + 0x18, uint32_t{9});
+        putArray(root + 0x1c, {0x05});
+        put(root + 0x28, uint32_t{4});
+        put(root + 0x60, 6.75f);
+        put(root + 0x64, 2.25f);
+        put(root + 0x70, uint32_t{3});
+        put(root + 0x74, 2.25f);
+        put(root + 0x80, uint32_t{3});
+        put(root + 0x84, uint32_t{3});
+        return data;
+    }
+
+    void testAbsolutionAirg() {
+        const std::filesystem::path folder = uniqueTestFolder("navkit-absolution-airg");
+        const std::filesystem::path path = folder / "row.AIRG";
+        const auto write = [&path](const std::vector<uint8_t>& bytes) {
+            std::ofstream file(path, std::ios::binary | std::ios::trunc);
+            file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        };
+        const std::vector<uint8_t> data = buildAbsolutionAirg();
+        write(data);
+        ReasoningGrid grid;
+        grid.readAirg(path);
+        check(grid.isAbsolution() && grid.m_nNodeCount == 3 && grid.m_WaypointList.size() == 3,
+            "an Absolution AIRG should load its waypoints");
+        checkNear(grid.m_Properties.fGridSpacing, 2.25f);
+        checkNear(grid.m_WaypointList[2].vPos.x, 5.5f);
+        check(grid.m_Properties.nGridWidth == 3, "an Absolution AIRG should load its grid width");
+        check(grid.m_WaypointList[0].nNeighbors[2] == 1 && grid.m_WaypointList[0].nNeighbors[6] == 65535 &&
+                grid.m_WaypointList[2].nNeighbors[6] == 1,
+            "an Absolution AIRG should load its waypoints' connections");
+        const auto sees = [&grid](const int from, const int to, const bool low, const bool high) {
+            const std::optional<WaypointVisibility> visibility = grid.getVisibility(from, to);
+            return visibility && visibility->low == low && visibility->high == high;
+        };
+        check(sees(1, 0, true, true) && sees(0, 1, false, true) && sees(0, 2, false, false) &&
+                sees(2, 1, false, true) && sees(1, 1, true, true),
+            "an Absolution AIRG should say which waypoints see each other");
+        check(!grid.getVisibility(0, 3), "a waypoint that does not exist should have no visibility");
+
+        grid.writeAirg(path);
+        check(readTestFile(path) == data, "an unchanged Absolution AIRG should save back to the same bytes");
+        grid.m_WaypointList[0].nNeighbors[2] = 65535;
+        grid.writeAirg(path);
+        ReasoningGrid edited;
+        edited.readAirg(path);
+        check(edited.m_WaypointList[0].nNeighbors[2] == 65535 && edited.m_WaypointList[1].nNeighbors[6] == 0,
+            "a connection removed from an Absolution AIRG should stay removed");
+
+        const auto rejects = [&](const std::vector<uint8_t>& bytes) {
+            write(bytes);
+            try {
+                ReasoningGrid().readAirg(path);
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        check(rejects({data.begin(), data.begin() + 100}), "an Absolution AIRG that ends early should be rejected");
+        std::vector<uint8_t> wrongCount = data;
+        wrongCount[16 + 0x84] = 4;
+        check(rejects(wrongCount), "an Absolution AIRG whose node count is wrong should be rejected");
+        std::filesystem::remove_all(folder);
+    }
+
+    /// Every AIRG of the install loads, and saves back to the bytes it was loaded from.
+    void testAbsolutionAirgs(const std::filesystem::path& absolutionFolder) {
+        const std::vector<AbsolutionResources::LevelResource> airgs =
+            AbsolutionResources::findReasoningGrids(absolutionFolder);
+        check(!airgs.empty(), "an Absolution install should have AIRGs");
+        const std::filesystem::path folder = uniqueTestFolder("navkit-absolution-airgs");
+        size_t waypoints = 0;
+        for (const AbsolutionResources::LevelResource& resource : airgs) {
+            const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
+            const std::filesystem::path path = folder / resource.fileName();
+            {
+                std::ofstream file(path, std::ios::binary);
+                file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+            }
+            ReasoningGrid grid;
+            grid.readAirg(path);
+            const size_t count = grid.m_WaypointList.size();
+            check(grid.m_LowVisibilityBits.m_nSize == count * count,
+                resource.displayName() + " should have a crouched visibility bit for each ordered pair of waypoints");
+            grid.writeAirg(path);
+            check(readTestFile(path) == data, resource.displayName() + " should save back unchanged");
+            waypoints += count;
+        }
+        std::cout << "  " << airgs.size() << " AIRGs with " << waypoints << " waypoints" << std::endl;
+        std::filesystem::remove_all(folder);
+    }
+
+    /// An ALOC with a triangle mesh on the actors' stairs layer and a box, which is 2 by 4 by 6 around (10, 20, 30) and
+    /// turned so that its x axis is the game's y.
+    std::vector<uint8_t> buildAbsolutionAloc() {
+        std::vector<uint8_t> data;
+        const auto put = [&data](const auto value) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+            data.insert(data.end(), bytes, bytes + sizeof(value));
+        };
+        const auto putText = [&data](
+                                 const std::string_view text) { data.insert(data.end(), text.begin(), text.end()); };
+        put(uint32_t{2 | 4});
+        put(uint32_t{1});
+        putText("ID");
+        put(uint32_t{0});
+        putText("PhysX");
+        putText(std::string_view("TRI\0", 4));
+        put(uint32_t{1});
+        put(uint32_t{13});
+        putText(std::string_view("NXS\1MESH", 8));
+        for (const uint32_t value : {1u, 1u | 8u, 0u, 0u, 0u, 3u, 1u}) {
+            put(value);
+        }
+        for (const float value : {0.f, 0.f, 0.f, 2.f, 0.f, 0.f, 0.f, 2.f, 1.f}) {
+            put(value);
+        }
+        for (const uint8_t index : {0, 1, 2}) {
+            put(index);
+        }
+        put(uint16_t{0});
+        putText("the rest of the cooked mesh");
+        putText(std::string_view("ICP\0", 4));
+        put(uint32_t{1});
+        putText(std::string_view("BOX\0", 4));
+        for (const float value : {1.f, 2.f, 3.f}) {
+            put(value);
+        }
+        put(uint32_t{2});
+        for (const float value : {10.f, 20.f, 30.f, 0.f, 1.f, 0.f, -1.f, 0.f, 0.f, 0.f, 0.f, 1.f}) {
+            put(value);
+        }
+        return data;
+    }
+
+    void testAbsolutionCollisionParsing() {
+        const std::vector<uint8_t> data = buildAbsolutionAloc();
+        const std::vector<AbsolutionCollision::Shape> shapes = AbsolutionCollision::parse(data);
+        check(shapes.size() == 2, "an ALOC should have its triangle mesh and its box");
+        check(shapes[0].layer == 13 && AbsolutionCollision::STAIRS_LAYERS.contains(shapes[0].layer) &&
+                shapes[0].indices == std::vector<uint32_t>{0, 1, 2} && shapes[0].positions.size() == 9,
+            "an ALOC's triangle mesh should be read with its layer");
+        checkNear(shapes[0].positions[8], 1.0f);
+        check(shapes[1].layer == 2 && shapes[1].positions.size() == 24 && shapes[1].indices.size() == 36,
+            "an ALOC's box should become twelve triangles");
+        std::array<float, 3> low{FLT_MAX, FLT_MAX, FLT_MAX};
+        std::array<float, 3> high{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+        for (size_t value = 0; value < shapes[1].positions.size(); ++value) {
+            low[value % 3] = std::min(low[value % 3], shapes[1].positions[value]);
+            high[value % 3] = std::max(high[value % 3], shapes[1].positions[value]);
+        }
+        checkNear(low[0], 8.0f);
+        checkNear(high[0], 12.0f);
+        checkNear(low[1], 19.0f);
+        checkNear(high[1], 21.0f);
+        checkNear(low[2], 27.0f);
+        checkNear(high[2], 33.0f);
+
+        const auto rejects = [](const std::vector<uint8_t>& bytes) {
+            try {
+                (void)AbsolutionCollision::parse(bytes);
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        check(rejects({data.begin(), data.begin() + 60}), "an ALOC that ends early should be rejected");
+        check(rejects({data.begin(), data.end() - 4}), "an ALOC whose last box ends early should be rejected");
+        std::vector<uint8_t> notAloc = data;
+        notAloc[8] = 'X';
+        check(rejects(notAloc), "data that is not an ALOC should be rejected");
+    }
+
+    /// An entity template of a group at (100, 0, 0), turned so that its x axis is the game's y, and three boxes
+    /// attached to it: a region with RM_USER_3, an exclusion box, and one that is ignored. Returns it and its
+    /// blueprint.
+    std::pair<std::vector<uint8_t>, std::vector<uint8_t>> buildAbsolutionEntityTemplate() {
+        std::vector<uint8_t> data(16 + 24, 0);
+        const auto align = [](std::vector<uint8_t>& bytes) { bytes.resize((bytes.size() + 3) / 4 * 4); };
+        const auto putAt = [](std::vector<uint8_t>& bytes, const size_t offset, const auto value) {
+            std::memcpy(bytes.data() + offset, &value, sizeof(value));
+        };
+        const auto append = [&](std::vector<uint8_t>& bytes, const auto& values) {
+            align(bytes);
+            const size_t offset = bytes.size();
+            for (const auto value : values) {
+                bytes.resize(bytes.size() + sizeof(value));
+                putAt(bytes, bytes.size() - sizeof(value), value);
+            }
+            return offset;
+        };
+        const auto point = [&](std::vector<uint8_t>& bytes, const size_t pointer, const size_t target) {
+            putAt(bytes, pointer, static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(pointer)));
+        };
+        struct Property {
+            uint32_t id;
+            uint32_t type;
+            size_t value;
+        };
+        constexpr uint32_t transform = 0x113D1A0B, size = 0x24DC3226, boxType = 0xD6AF974F, mask = 0x676BF61E,
+                           parent = 0x95916441;
+        const size_t turned = append(data, std::vector<float>{0, 1, 0, -1, 0, 0, 0, 0, 1, 100, 0, 0});
+        const size_t offset = append(data, std::vector<float>{1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 2});
+        const size_t extent = append(data, std::vector<float>{2, 4, 6});
+        const size_t excludes = append(data, std::vector<int32_t>{1});
+        const size_t ignored = append(data, std::vector<int32_t>{4});
+        const size_t user3 = append(data, std::vector<uint32_t>{Nmsh::RM_USER_3});
+        const size_t group = append(data, std::vector<int32_t>{0});
+        const std::vector<std::vector<Property>> entityProperties = {{{transform, 1, turned}},
+            {{transform, 1, offset}, {size, 2, extent}, {mask, 8, user3}},
+            {{transform, 1, offset}, {size, 2, extent}, {boxType, 7, excludes}}, {{boxType, 7, ignored}}};
+        const size_t entities = append(data, std::vector<uint32_t>(entityProperties.size() * 8, 0));
+        point(data, 24, entities);
+        point(data, 28, data.size());
+        for (size_t entity = 0; entity < entityProperties.size(); ++entity) {
+            const size_t at = entities + entity * 32;
+            putAt(data, at + 4, static_cast<uint32_t>(entity == 0 ? 0 : 1));
+            const auto putProperties = [&](const size_t array, const std::vector<Property>& properties) {
+                const size_t begin = append(data, std::vector<uint32_t>(properties.size() * 3, 0));
+                for (size_t index = 0; index < properties.size(); ++index) {
+                    putAt(data, begin + index * 12, properties[index].id);
+                    putAt(data, begin + index * 12 + 4, properties[index].type);
+                    point(data, begin + index * 12 + 8, properties[index].value);
+                }
+                point(data, array, begin);
+                point(data, array + 4, data.size());
+            };
+            putProperties(at + 8, entityProperties[entity]);
+            if (entity > 0) {
+                putProperties(at + 20, {{parent, 3, group}});
+            }
+        }
+        for (const auto& [index, name] :
+            {std::pair<int32_t, std::string>{7, "EPathFinderBoxType"}, {8, "ERegionMask"}}) {
+            append(data, std::vector<int32_t>{index, -1, static_cast<int32_t>(name.size() + 1)});
+            append(data, name + '\0');
+        }
+
+        std::vector<uint8_t> blueprint(72 + 4 * 64, 0);
+        point(blueprint, 20, 72);
+        const std::array<std::string, 4> names = {"Group", "PFBox_User", "PFBox_Exclude", "PFBox_Ignored"};
+        for (size_t entity = 0; entity < names.size(); ++entity) {
+            const size_t name = append(blueprint, names[entity]);
+            putAt(blueprint, 72 + entity * 64 + 8, static_cast<uint32_t>(names[entity].size()) | 0x40000000u);
+            point(blueprint, 72 + entity * 64 + 12, name);
+        }
+        return {data, blueprint};
+    }
+
+    void testAbsolutionPathfinderBoxes() {
+        const auto [entityTemplate, blueprint] = buildAbsolutionEntityTemplate();
+        const std::vector<Json::Entity> boxes =
+            AbsolutionLevel::parsePathfinderBoxes(entityTemplate, blueprint, 0x93D61C2A);
+        check(boxes.size() == 2, "the region and exclusion boxes should be read, and the ignored one left out");
+        check(boxes[0].id == "93d61c2a00000001" && boxes[0].name == "PFBox_User" &&
+                boxes[0].type.data == Json::PfBoxes::REGION_TYPE && boxes[0].regionMask == Nmsh::RM_USER_3,
+            "a box without a type should be a region with its mask");
+        check(boxes[1].name == "PFBox_Exclude" && boxes[1].type.data == Json::PfBoxes::EXCLUDE_TYPE &&
+                boxes[1].regionMask == 0,
+            "an exclusion box should have no mask");
+        // 5 along the group's x axis, which is the game's y.
+        checkNear(boxes[0].position.x, 100.0f);
+        checkNear(boxes[0].position.y, 5.0f);
+        checkNear(boxes[0].position.z, 2.0f);
+        checkNear(boxes[0].scale.data.y, 4.0f);
+        const Vec3 axis = Math::rotatePoint(
+            {1, 0, 0}, {boxes[0].rotation.x, boxes[0].rotation.y, boxes[0].rotation.z, boxes[0].rotation.w});
+        checkNear(axis.X, 0.0f);
+        checkNear(axis.Y, 1.0f);
+        bool threw = false;
+        try {
+            (void)AbsolutionLevel::parsePathfinderBoxes(
+                {entityTemplate.begin(), entityTemplate.begin() + 20}, blueprint, 1);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "an entity template that ends early should be rejected");
+
+        std::vector<Json::Mesh> meshes(3);
+        meshes[0].entity.id = "adedd10200000112";
+        meshes[1].entity.id = "adedd10200000113";
+        meshes[2].entity.id = "451a478400000001";
+        check(AbsolutionLevel::levelLibrary(meshes) == 0xADEDD102, "the level's library should be that of most meshes");
+        check(AbsolutionLevel::levelLibrary({}) == 0, "a scene without meshes should have no library");
+
+        // The scene keeps region boxes apart, and its file keeps their masks.
+        std::ostringstream json;
+        Json::PfBox(boxes[0].id, boxes[0].name, boxes[0].position, boxes[0].scale.data, boxes[0].rotation,
+            boxes[0].type, boxes[0].regionMask)
+            .writeJson(json);
+        const Json::Entity read = readJsonObject<Json::Entity>(
+            json.str(), [](Json::Entity& value, simdjson::ondemand::object object) { value.readJson(object); });
+        check(read.regionMask == Nmsh::RM_USER_3 && read.type.data == Json::PfBoxes::REGION_TYPE,
+            "a region box's mask should be saved with the scene");
+        Scene& scene = Scene::getInstance();
+        Json::PfBoxes pfBoxes;
+        pfBoxes.entities = boxes;
+        pfBoxes.readPathfindingBBoxes();
+        check(scene.regionBoxes.size() == 1 && scene.exclusionBoxes.size() == 1 &&
+                scene.regionBoxes[0].regionMask == Nmsh::RM_USER_3,
+            "the scene should have the region box and the exclusion box");
+        scene.clear();
+        check(scene.regionBoxes.empty(), "clearing the scene should clear its region boxes");
+    }
+
+    /// A floor of 12 m by 4 m, whose middle third is stairs by its material and the rest collision, built into a
+    /// navmesh with region boxes over it: the areas have the lowest mask over them, and the NMSH saves it.
+    void testRegionMasksInNavMesh() {
+        const std::filesystem::path folder = uniqueTestFolder("navkit-region-masks");
+        const std::string glb = (folder / "floor.glb").string();
+        const auto slab = [](const float fromX, const float toX, const uint16_t material) {
+            AbsolutionPrim::SubMesh mesh;
+            mesh.lodMask = 0xFF;
+            mesh.materialId = material;
+            mesh.positions = {fromX, 0, 0, toX, 0, 0, toX, 4, 0, fromX, 4, 0};
+            mesh.indices = {0, 1, 2, 0, 2, 3};
+            return mesh;
+        };
+        AbsolutionPrim::writeGlb({slab(0, 4, 0), slab(4, 8, 1), slab(8, 12, 0)}, "floor", glb, {},
+            {{0, COLLISION_MATERIAL_NAME}, {1, STAIRS_MATERIAL_NAME}});
+        auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
+        const auto savedRanges = ranges;
+        {
+            GlbMesh loader;
+            check(loader.load(glb) && loader.getTriCount() == 6 && loader.getStairsTris(),
+                "a GLB with the collision material should say which triangles are stairs");
+            const unsigned char* stairs = loader.getStairsTris();
+            check(std::count(stairs, stairs + 6, 1) == 2, "the triangles with the stairs material should be stairs");
+        }
+
+        Scene& scene = Scene::getInstance();
+        SceneMesh& sceneMesh = SceneMesh::getInstance();
+        const bool meshLoaded = sceneMesh.state.loaded;
+        scene.clear();
+        sceneMesh.state.loaded = true;
+        RecastAdapter& adapter = RecastAdapter::getInstance();
+        adapter.resetSettings();
+        check(adapter.loadInputGeom(glb), "the floor should load into Recast");
+        adapter.handleMeshChanged();
+        adapter.setSceneBBoxToMesh();
+        const auto box = [](const float fromX, const float toX, const uint32_t mask) {
+            return Json::PfBox("", "", {(fromX + toX) / 2, 2, 0.5f}, {toX - fromX, 6, 2}, {0, 0, 0, 1}, {}, mask);
+        };
+        // Over the first slab USER_2 and USER_5 overlap, over half of the stairs is a box with no mask, and over the
+        // other half and the last slab is USER_1.
+        scene.regionBoxes = {box(-1, 4, Nmsh::RM_USER_2), box(-1, 4, Nmsh::RM_USER_5), box(4, 6, Nmsh::RM_NONE),
+            box(6, 13, Nmsh::RM_USER_1)};
+        Navp::updateExclusionBoxConvexVolumes();
+        check(adapter.handleBuild(), "the floor should build");
+        NavPower::NavMesh navMesh = adapter.buildNavMesh(false);
+        navMesh.finalize();
+        const Nmsh nmsh = Nmsh::fromNavMesh(navMesh);
+        std::set<uint16_t> masks;
+        for (const Nmsh::Polygon& polygon : nmsh.polygons) {
+            float x = 0;
+            for (const uint16_t vertex : polygon.vertices) {
+                x += nmsh.vertices[vertex][0] / static_cast<float>(polygon.vertices.size());
+            }
+            const uint16_t expected = x < 4 ? Nmsh::RM_USER_2
+                : x < 6                     ? Nmsh::RM_NONE
+                : x < 8                     ? Nmsh::RM_STAIRS
+                                            : Nmsh::RM_USER_1;
+            check(polygon.annotations == expected, "each polygon should have the lowest mask over it");
+            masks.insert(polygon.annotations);
+        }
+        check(masks.size() == 4, "the navmesh should have a polygon for each mask");
+        check(regionMaskOfArea(regionMaskArea(Nmsh::RM_USER_8)) == Nmsh::RM_USER_8 &&
+                regionMaskOfArea(RECAST_POLYAREA_STAIRS) == 0 && regionMaskOfArea(RC_WALKABLE_AREA) == 0,
+            "only the areas of region boxes should have a mask");
+
+        scene.clear();
+        adapter.clearConvexVolumes();
+        sceneMesh.state.loaded = meshLoaded;
+        ranges = savedRanges;
+        std::filesystem::remove_all(folder);
+    }
+
+    /// The boxes and ALOCs read for each level of the install: every polygon of the game's navmesh with a user mask
+    /// lies in a region box with that mask, and the ALOCs parse.
+    void testAbsolutionLevels(const std::filesystem::path& absolutionFolder) {
+        size_t masked = 0;
+        size_t unexplained = 0;
+        std::map<uint64_t, uint64_t> alocOfPrim;
+        for (const AbsolutionResources::LevelResource& resource :
+            AbsolutionResources::findNavMeshes(absolutionFolder)) {
+            // A navmesh is in the library of its level, but for l02d's.
+            const auto library = static_cast<uint32_t>(resource.resourceId);
+            AbsolutionLevel::Level level = AbsolutionLevel::read(absolutionFolder, library);
+            alocOfPrim = std::move(level.alocOfPrim);
+            const Nmsh nmsh = Nmsh::parse(AbsolutionResources::readResource(resource));
+            for (const Nmsh::Polygon& polygon : nmsh.polygons) {
+                if (polygon.annotations < Nmsh::RM_USER_1) {
+                    continue;
+                }
+                Vec3 centre{0, 0, 0};
+                for (const uint16_t vertex : polygon.vertices) {
+                    const auto& [x, y, z] = nmsh.vertices[vertex];
+                    centre = centre + Vec3{x, y, z} * (1.0f / static_cast<float>(polygon.vertices.size()));
+                }
+                ++masked;
+                unexplained += std::ranges::none_of(level.pathfinderBoxes, [&](const Json::Entity& box) {
+                    const Vec3 local = Math::rotatePoint(centre - Vec3{box.position.x, box.position.y, box.position.z},
+                        {-box.rotation.x, -box.rotation.y, -box.rotation.z, box.rotation.w});
+                    constexpr float slack = 0.25f;
+                    return box.regionMask == polygon.annotations && std::abs(local.X) <= box.scale.data.x / 2 + slack &&
+                        std::abs(local.Y) <= box.scale.data.y / 2 + slack &&
+                        std::abs(local.Z) <= box.scale.data.z / 2 + slack;
+                });
+            }
+        }
+        check(masked > 0, "the game's navmeshes should have user masks");
+        check(unexplained == 0,
+            std::to_string(unexplained) + " of " + std::to_string(masked) +
+                " polygons with a user mask are in no region box with it");
+        std::set<std::string> alocs;
+        for (const auto& [prim, aloc] : alocOfPrim) {
+            alocs.insert(AbsolutionPrim::resourceIdName(aloc));
+        }
+        check(!alocs.empty(), "the install's PRIMs should have ALOCs");
+        const std::filesystem::path folder = uniqueTestFolder("navkit-absolution-alocs");
+        const AbsolutionCollision::ExtractResult extracted =
+            AbsolutionCollision::extract(absolutionFolder, alocs, folder);
+        check(extracted.missing.empty(),
+            std::to_string(extracted.missing.size()) + " ALOCs could not be read, such as " +
+                (extracted.missing.empty() ? "" : extracted.missing.front()));
+        std::cout << "  " << masked << " polygons with user masks are in their boxes, and " << extracted.written
+                  << " of " << alocs.size() << " ALOCs have what can be walked on" << std::endl;
+        std::filesystem::remove_all(folder);
     }
 
     /// The collision meshes NavKit builds an Absolution scene from: PRIMs, which become GLBs that Blender imports.
@@ -5897,6 +6372,10 @@ void runDomainTests() {
     run("Grid bounds from AIRG", testGridBoundsFromAirg);
     run("Reasoning grid AIRG persistence", testReasoningGridAirgRoundTrip);
     run("Reasoning grid rejects invalid AIRG", testReasoningGridRejectsInvalidAirg);
+    run("Absolution AIRG reading and saving", testAbsolutionAirg);
+    run("Absolution ALOC parsing", testAbsolutionCollisionParsing);
+    run("Absolution pathfinder boxes", testAbsolutionPathfinderBoxes);
+    run("Region masks in a built navmesh", testRegionMasksInNavMesh);
     runWithGameFile("CRMD binary fixture loading", crmdFixture, testCrmdFixtureLoading);
     runWithGameFile("CRMD save round trip", crmdFixture, testCrmdSaveRoundTrip);
     run("CRMD builder from a synthetic floor", testCrmdBuilderFromSyntheticFloor);
@@ -5936,6 +6415,10 @@ void runDomainTests() {
             [absolutionFolder] { testAbsolutionNavMeshes(std::filesystem::u8path(absolutionFolder)); });
         run("Absolution navmeshes save back unchanged",
             [absolutionFolder] { testAbsolutionNavMeshRoundTrip(std::filesystem::u8path(absolutionFolder)); });
+        run("Absolution AIRGs load and save back unchanged",
+            [absolutionFolder] { testAbsolutionAirgs(std::filesystem::u8path(absolutionFolder)); });
+        run("Absolution region boxes and ALOCs match the navmeshes",
+            [absolutionFolder] { testAbsolutionLevels(std::filesystem::u8path(absolutionFolder)); });
         run("Absolution PRIMs extract to GLBs",
             [absolutionFolder] { testAbsolutionPrimsExtractToGlbs(std::filesystem::u8path(absolutionFolder)); });
     } else {

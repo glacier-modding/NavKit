@@ -1027,6 +1027,7 @@ namespace {
         struct BoundaryEdge {
             NavPower::Binary::Edge* edge;
             NavPower::Binary::Area* owner;
+            uint16_t regionMask;
             Vec3 start;
             Vec3 end;
         };
@@ -1044,7 +1045,7 @@ namespace {
                 }
                 const Vec3 end = area.m_edges[(i + 1) % area.m_edges.size()]->m_pos;
                 endingAt[key(end)].push_back(boundary.size());
-                boundary.push_back({edge, area.m_area, edge->m_pos, end});
+                boundary.push_back({edge, area.m_area, area.m_regionMask, edge->m_pos, end});
             }
         }
         std::vector<char> visited(boundary.size(), 0);
@@ -1076,7 +1077,8 @@ namespace {
             // The hole's edges run the other way round from the edges of the areas around it.
             auto* hole = new NavPower::Binary::Area();
             bool allSteps = true;
-            NavPower::Area area{hole, {}};
+            // The hole is stairs, or has a region mask, when all around it is.
+            NavPower::Area area{hole, {}, boundary[first].regionMask};
             for (const size_t index : loop) {
                 visited[index] = 1;
                 BoundaryEdge& around = boundary[index];
@@ -1084,6 +1086,7 @@ namespace {
                 edge->m_pos = around.end;
                 edge->m_pAdjArea = around.owner;
                 around.edge->m_pAdjArea = hole;
+                area.m_regionMask = around.regionMask == area.m_regionMask ? area.m_regionMask : uint16_t{0};
                 allSteps = allSteps && around.owner->m_usageFlags == NavPower::AreaUsageFlags::AREA_STEPS;
                 area.m_edges.push_back(edge);
             }
@@ -1249,7 +1252,8 @@ int RecastAdapter::mergeCoplanarAreas(std::vector<NavPower::Area>& areas) {
         std::vector<Vec3> ends;
         for (const size_t member : group) {
             const NavPower::Area& area = areas[member];
-            if (area.m_area->m_usageFlags != areas[group.front()].m_area->m_usageFlags) {
+            if (area.m_area->m_usageFlags != areas[group.front()].m_area->m_usageFlags ||
+                area.m_regionMask != areas[group.front()].m_regionMask) {
                 return std::nullopt;
             }
             for (size_t i = 0; i < area.m_edges.size(); ++i) {
@@ -1509,7 +1513,7 @@ NavPower::NavMesh RecastAdapter::buildNavMesh(const bool isKnt) const {
                     ? NavPower::AreaUsageFlags::AREA_STEPS
                     : NavPower::AreaUsageFlags::AREA_FLAT;
                 tileAreas[tileIndex][polyIndex] = area;
-                graph.m_areas.push_back({area, {}});
+                graph.m_areas.push_back({area, {}, regionMaskOfArea(tile->polys[polyIndex].getArea())});
             }
         }
 

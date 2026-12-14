@@ -53,7 +53,7 @@ Navp::~Navp() = default;
 
 wxDialog* Navp::hNavpDialog = nullptr;
 wxDialog* Navp::hAbsolutionNavpDialog = nullptr;
-std::vector<AbsolutionResources::NavMeshResource> Navp::absolutionNavMeshes;
+std::vector<AbsolutionResources::LevelResource> Navp::absolutionNavMeshes;
 std::string Navp::selectedRpkgNavp{};
 std::map<std::string, std::string> Navp::navpHashIoiStringMap;
 std::mutex Navp::navpHashIoiStringMapMutex;
@@ -86,7 +86,7 @@ void Navp::updateNavMeshBuffers(const NavPower::NavMesh* navMesh, int selectedIn
     std::vector<NavVertex> lineVertices;
 
     for (int i = 0; i < getTotalAreaCount(navMesh); ++i) {
-        const auto& [area, edges] = getAreaByIndex(navMesh, i);
+        const auto& [area, edges, regionMask] = getAreaByIndex(navMesh, i);
         bool selected = (i == selectedIndex);
 
         // Determine Area Color
@@ -95,6 +95,8 @@ void Navp::updateNavMeshBuffers(const NavPower::NavMesh* navMesh, int selectedIn
             areaColor = selected ? glm::vec4(1.0, 1.0, 0.5, 1.0) : glm::vec4(0.5, 0.5, 0.0, 1.0);
         } else if (area->m_usageFlags == NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED) {
             areaColor = selected ? glm::vec4(1.0, 0.5, 1.0, 1.0) : glm::vec4(0.6, 0.0, 0.6, 1.0);
+        } else if (regionMask != 0) {
+            areaColor = selected ? glm::vec4(0.4, 0.7, 1.0, 1.0) : glm::vec4(0.0, 0.3, 0.7, 1.0);
         } else {
             areaColor = selected ? glm::vec4(0.0, 0.9, 0.0, 1.0) : glm::vec4(0.0, 0.5, 0.0, 1.0);
         }
@@ -233,7 +235,7 @@ void Navp::updateHitTestBuffers(const NavPower::NavMesh* navMesh) {
     std::vector<NavVertex> vertices;
 
     for (int i = 0; i < getTotalAreaCount(navMesh); ++i) {
-        const auto& [area, edges] = getAreaByIndex(navMesh, i);
+        const auto& edges = getAreaByIndex(navMesh, i).m_edges;
 
         const float r = static_cast<float>(NAVMESH_AREA) / 255.0f;
         const float g = static_cast<float>(i >> 8 & 0xFF) / 255.0f;
@@ -404,6 +406,17 @@ void Navp::updateExclusionBoxConvexVolumes() {
         if (const RecastAdapter& recastAdapter = RecastAdapter::getInstance(); recastAdapter.inputGeom) {
             const Scene& scene = Scene::getInstance();
             recastAdapter.clearConvexVolumes();
+            // Where region boxes overlap, the game's navmeshes have the lowest of their masks, and the last volume
+            // wins.
+            std::vector<Json::PfBox> regionBoxes = scene.regionBoxes;
+            std::ranges::stable_sort(
+                regionBoxes, std::greater(), [](const Json::PfBox& box) { return regionMaskArea(box.regionMask); });
+            for (const Json::PfBox& regionBox : regionBoxes) {
+                if (const unsigned char area = regionMaskArea(regionBox.regionMask);
+                    area <= RECAST_POLYAREA_REGION_MASK_LAST) {
+                    recastAdapter.addConvexVolume(regionBox, area);
+                }
+            }
             for (const Json::PfBox& exclusionBox : scene.exclusionBoxes) {
                 recastAdapter.addConvexVolume(exclusionBox, RECAST_POLYAREA_WATER);
             }
@@ -452,6 +465,9 @@ void Navp::setSelectedNavpAreaIndex(const int index) {
             edgeIndex++;
         }
         msg += "]";
+        if (selectedArea.m_regionMask != 0) {
+            msg += " Region mask: " + std::to_string(selectedArea.m_regionMask);
+        }
         const Vec3 normal = selectedArea.CalculateNormal();
         const Vec3 horizontalProjection = {normal.Y, 0.0f, normal.Z};
         const float horizontalMagnitude = std::sqrt(
@@ -1355,7 +1371,7 @@ void Navp::showExtractNavpDialog() {
     dialog->Show();
 }
 
-bool Navp::extractNavpFromAbsolution(const AbsolutionResources::NavMeshResource& resource) {
+bool Navp::extractNavpFromAbsolution(const AbsolutionResources::LevelResource& resource) {
     std::filesystem::path nmshPath;
     try {
         const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
@@ -1407,7 +1423,7 @@ void Navp::showOpenNavpFromAbsolutionDialog() {
     auto* picker = new FilteredListPicker(dialog, IDC_COMBOBOX_ABSOLUTION_NMSH);
     std::vector<std::string> items;
     items.reserve(absolutionNavMeshes.size());
-    for (const AbsolutionResources::NavMeshResource& resource : absolutionNavMeshes) {
+    for (const AbsolutionResources::LevelResource& resource : absolutionNavMeshes) {
         items.push_back(resource.displayName());
     }
     picker->setItems(std::move(items));
@@ -1424,7 +1440,7 @@ void Navp::showOpenNavpFromAbsolutionDialog() {
     dialog->SetSizer(sizer);
     open->Bind(wxEVT_BUTTON, [dialog, picker](wxCommandEvent&) {
         const std::string selection = picker->getSelection();
-        for (const AbsolutionResources::NavMeshResource& resource : absolutionNavMeshes) {
+        for (const AbsolutionResources::LevelResource& resource : absolutionNavMeshes) {
             if (resource.displayName() == selection) {
                 extractNavpFromAbsolution(resource);
                 break;

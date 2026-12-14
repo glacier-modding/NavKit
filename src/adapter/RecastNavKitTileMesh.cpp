@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -247,7 +248,50 @@ namespace {
         }
         return reached;
     }
+
+    /// ERegionMask's none and stairs.
+    constexpr unsigned char NO_MASK_AREA = regionMaskArea(1);
+    constexpr unsigned char STAIRS_MASK_AREA = regionMaskArea(8);
+
+    /// Whether ground in the area is stairs where the surface is: the ground of no region box, or of one whose mask is
+    /// a higher bit than that of stairs.
+    bool canBecomeStairs(const unsigned char area) {
+        return area == RC_WALKABLE_AREA || (area > STAIRS_MASK_AREA && area <= RECAST_POLYAREA_REGION_MASK_LAST);
+    }
+
+    /// Makes the areas of the region boxes that only say whether their ground is stairs plain ground and stairs.
+    void resolveStairsRegions(rcCompactHeightfield& compactHeightfield) {
+        for (int i = 0; i < compactHeightfield.spanCount; ++i) {
+            if (compactHeightfield.areas[i] == NO_MASK_AREA) {
+                compactHeightfield.areas[i] = RC_WALKABLE_AREA;
+            } else if (compactHeightfield.areas[i] == STAIRS_MASK_AREA) {
+                compactHeightfield.areas[i] = RECAST_POLYAREA_STAIRS;
+            }
+        }
+    }
 } // namespace
+
+void RecastNavKitTileMesh::markStairsSurfaces(
+    rcCompactHeightfield& compactHeightfield, const rcHeightfield& stairs, const int climb) {
+    for (int cell = 0; cell < compactHeightfield.width * compactHeightfield.height; ++cell) {
+        if (!stairs.spans[cell]) {
+            continue;
+        }
+        const rcCompactCell& spans = compactHeightfield.cells[cell];
+        for (int i = static_cast<int>(spans.index); i < static_cast<int>(spans.index + spans.count); ++i) {
+            if (!canBecomeStairs(compactHeightfield.areas[i])) {
+                continue;
+            }
+            const int floor = compactHeightfield.spans[i].y;
+            for (const rcSpan* span = stairs.spans[cell]; span; span = span->next) {
+                if (std::abs(static_cast<int>(span->smax) - floor) <= climb) {
+                    compactHeightfield.areas[i] = RECAST_POLYAREA_STAIRS;
+                    break;
+                }
+            }
+        }
+    }
+}
 
 void RecastNavKitTileMesh::markStairsArea(
     rcCompactHeightfield& compactHeightfield, const int windowRadius, const int filterRadius) {
@@ -264,7 +308,7 @@ void RecastNavKitTileMesh::markStairsArea(
             for (int i = static_cast<int>(cell.index); i < static_cast<int>(cell.index + cell.count); ++i) {
                 spanX[i] = x;
                 spanZ[i] = z;
-                if (chf.areas[i] != RC_WALKABLE_AREA) {
+                if (!canBecomeStairs(chf.areas[i])) {
                     continue;
                 }
                 candidates[i] = 1;
@@ -519,6 +563,19 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         }
     }
 
+    // The stairs of a mesh that says what they are go into a heightfield of their own too, beside the solid one.
+    const unsigned char* stairsTris = geom->getMesh()->getStairsTris();
+    std::unique_ptr<rcHeightfield, HeightfieldDeleter> stairs;
+    if (stairsTris) {
+        stairs.reset(rcAllocHeightfield());
+        if (!stairs ||
+            !rcCreateHeightfield(
+                context, *stairs, config.width, config.height, config.bmin, config.bmax, config.cs, config.ch)) {
+            context->log(RC_LOG_ERROR, "buildNavigation: Could not create stairs heightfield.");
+            return nullptr;
+        }
+    }
+
     std::vector<unsigned char> triAreas(chunkTree.maxTrisPerChunk);
     std::vector<int> groundTris;
     std::vector<int> waterSurfaceTris;
@@ -532,6 +589,16 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         std::fill_n(triAreas.begin(), chunkTriCount, 0);
         rcMarkWalkableTriangles(
             context, config.walkableSlopeAngle, verts, vertCount, chunkTris, chunkTriCount, triAreas.data());
+        if (stairs) {
+            for (int j = 0; j < chunkTriCount; ++j) {
+                const int* tri = chunkTris + j * 3;
+                if (stairsTris[chunkTree.triIds[node.i + j]] != 0 && triAreas[j] == RC_WALKABLE_AREA &&
+                    !rcRasterizeTriangle(context, &verts[tri[0] * 3], &verts[tri[1] * 3], &verts[tri[2] * 3],
+                        RC_WALKABLE_AREA, *stairs, config.walkableClimb)) {
+                    return nullptr;
+                }
+            }
+        }
         if (!tileHasWater) {
             if (!rcRasterizeTriangles(context, verts, vertCount, chunkTris, triAreas.data(), chunkTriCount, *solid,
                     config.walkableClimb)) {
@@ -596,14 +663,20 @@ unsigned char* RecastNavKitTileMesh::buildTile(
         return nullptr;
     }
 
-    // Exclusion and bridge volumes.
+    // Region, exclusion and bridge volumes.
     for (const ConvexVolume& volume : geom->getConvexVolumes()) {
         rcMarkConvexPolyArea(context, volume.verts, volume.nverts, volume.hmin, volume.hmax,
             static_cast<unsigned char>(volume.area), *compact);
     }
 
     // Stairs get their own area, so that their regions, and the polygons made from them, lie along the flight.
-    markStairsArea(*compact, stairsWindowCells(config.cs), stairsFilterCells(config.cs));
+    if (stairs) {
+        markStairsSurfaces(*compact, *stairs, config.walkableClimb);
+        stairs.reset();
+    } else {
+        markStairsArea(*compact, stairsWindowCells(config.cs), stairsFilterCells(config.cs));
+    }
+    resolveStairsRegions(*compact);
 
     // Watershed partitioning makes the best polygons and suits a precomputed navmesh. Monotone is the fastest but
     // makes long, thin polygons. Layers sits between them.
@@ -688,6 +761,10 @@ unsigned char* RecastNavKitTileMesh::buildTile(
     for (int i = 0; i < polyMesh->npolys; ++i) {
         if (polyMesh->areas[i] == RC_WALKABLE_AREA) {
             polyMesh->areas[i] = RECAST_POLYAREA_GROUND;
+        }
+        if (regionMaskOfArea(polyMesh->areas[i]) != 0) {
+            polyMesh->flags[i] = RECAST_POLYFLAGS_WALK;
+            continue;
         }
         switch (polyMesh->areas[i]) {
         case RECAST_POLYAREA_GROUND:

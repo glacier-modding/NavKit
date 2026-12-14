@@ -49,8 +49,10 @@ namespace AbsolutionResources {
     /// Empty when it references none.
     std::string levelName(const HeaderLibrary& headerLibrary);
 
-    /// One NMSH found in the install.
-    struct NavMeshResource {
+    /// A resource of a level found in the install: its navmesh (NMSH) or one of its AI grids (AIRG).
+    struct LevelResource {
+        /// Such as "NMSH".
+        std::string type;
         std::string level;
         uint64_t resourceId = 0;
         std::filesystem::path headerLibraryPath;
@@ -66,11 +68,18 @@ namespace AbsolutionResources {
     /// The runtime folder of an install, given either the install folder or its runtime folder. Empty if neither.
     std::filesystem::path runtimeFolder(const std::filesystem::path& absolutionFolder);
 
-    /// Every NMSH in the install's level layouts, one per resource ID, sorted by level. Throws std::runtime_error when
-    /// the folder is not an Absolution install.
-    std::vector<NavMeshResource> findNavMeshes(const std::filesystem::path& absolutionFolder);
+    /// Every resource of a type in the install's level layouts, one per resource ID, sorted by level. Throws
+    /// std::runtime_error when the folder is not an Absolution install.
+    std::vector<LevelResource> findLevelResources(
+        const std::filesystem::path& absolutionFolder, const std::string& type);
 
-    std::vector<uint8_t> readResource(const NavMeshResource& resource);
+    /// The navmeshes (NMSH), one per level.
+    std::vector<LevelResource> findNavMeshes(const std::filesystem::path& absolutionFolder);
+
+    /// The AI grids (AIRG), of which a level has up to seven: one for each of its parts that has its own.
+    std::vector<LevelResource> findReasoningGrids(const std::filesystem::path& absolutionFolder);
+
+    std::vector<uint8_t> readResource(const LevelResource& resource);
 
     /// Where a resource's data is in an install.
     struct ResourceLocation {
@@ -95,6 +104,11 @@ namespace AbsolutionResources {
     /// low half, such as 80000292BA2C5E17. Throws std::runtime_error when the folder is not an Absolution install.
     std::map<uint64_t, ResourceLocation> findResources(
         const std::filesystem::path& absolutionFolder, const std::set<uint64_t>& resourceIds);
+
+    /// The resources of these types, such as "TEMP", found in every header library of the install, by ID, as
+    /// findResources finds them.
+    std::map<uint64_t, ResourceLocation> findResourcesOfTypes(
+        const std::filesystem::path& absolutionFolder, const std::set<std::string>& types);
 
     std::vector<uint8_t> readResource(const ResourceLocation& resource);
 } // namespace AbsolutionResources

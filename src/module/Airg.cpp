@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <numbers>
 #include <stdexcept>
 
@@ -32,6 +33,7 @@
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/SceneExtract.h"
 #include "../../include/NavKit/render/TextRenderer.h"
+#include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GridGenerator.h"
 
@@ -46,6 +48,8 @@ Airg::~Airg() = default;
 
 wxDialog* Airg::hAirgDialog = nullptr;
 wxDialog* Airg::hExtractAirgDialog = nullptr;
+wxDialog* Airg::hAbsolutionAirgDialog = nullptr;
+std::vector<AbsolutionResources::LevelResource> Airg::absolutionAirgs;
 std::string Airg::selectedRpkgAirg{};
 std::map<std::string, std::string> Airg::airgHashIoiStringMap;
 std::mutex Airg::airgHashIoiStringMapMutex;
@@ -1001,6 +1005,100 @@ void Airg::showExtractAirgDialog() {
     dialog->Bind(wxEVT_CLOSE_WINDOW, [dialog](wxCloseEvent&) {
         if (hExtractAirgDialog == dialog) {
             hExtractAirgDialog = nullptr;
+        }
+        dialog->Destroy();
+    });
+    dialog->Layout();
+    dialog->CentreOnParent();
+    dialog->Show();
+}
+
+bool Airg::extractAirgFromAbsolution(const AbsolutionResources::LevelResource& resource) {
+    std::filesystem::path airgPath;
+    try {
+        const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
+        const std::filesystem::path outputDirectory =
+            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "airg";
+        std::filesystem::create_directories(outputDirectory);
+        airgPath = outputDirectory / resource.fileName();
+        std::ofstream file(airgPath, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        if (!file) {
+            throw std::runtime_error("Could not write " + airgPath.string());
+        }
+    } catch (const std::exception& e) {
+        ErrorHandler::openErrorDialog("Error extracting Airg " + resource.displayName() + ": " + e.what());
+        Logger::log(NK_ERROR, ("Error extracting Airg " + resource.displayName() + ": " + e.what()).c_str());
+        return false;
+    }
+    Airg& airg = getInstance();
+    airg.loadedAirgText = resource.displayName();
+    return airg.loadAirgFromFile(airgPath.string());
+}
+
+void Airg::showOpenAirgFromAbsolutionDialog() {
+    if (hAbsolutionAirgDialog) {
+        hAbsolutionAirgDialog->Raise();
+        return;
+    }
+    const std::string& absolutionFolder = NavKitSettings::getInstance().absolutionFolder;
+    if (absolutionFolder.empty()) {
+        ErrorHandler::openErrorDialog("Set the Absolution Directory in NavKit Settings to open its Airgs.");
+        return;
+    }
+    try {
+        absolutionAirgs = AbsolutionResources::findReasoningGrids(std::filesystem::u8path(absolutionFolder));
+    } catch (const std::exception& e) {
+        ErrorHandler::openErrorDialog("Error finding Absolution Airgs: " + std::string(e.what()));
+        Logger::log(NK_ERROR, "Error finding Absolution Airgs: %s", e.what());
+        return;
+    }
+    Logger::log(NK_INFO, "Found %zu Absolution Airgs.", absolutionAirgs.size());
+    if (absolutionAirgs.empty()) {
+        ErrorHandler::openErrorDialog("Found no Airgs in the Absolution folder: " + absolutionFolder);
+        return;
+    }
+
+    auto* dialog = new wxDialog(getMainFrame(), wxID_ANY, "Load Airg from Hitman: Absolution", wxDefaultPosition,
+        wxSize(600, 450), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    hAbsolutionAirgDialog = dialog;
+    auto* picker = new FilteredListPicker(dialog, IDC_COMBOBOX_ABSOLUTION_AIRG);
+    std::vector<std::string> items;
+    items.reserve(absolutionAirgs.size());
+    for (const AbsolutionResources::LevelResource& resource : absolutionAirgs) {
+        items.push_back(resource.displayName());
+    }
+    picker->setItems(std::move(items));
+    auto* buttons = new wxStdDialogButtonSizer();
+    auto* open = new wxButton(dialog, wxID_OK, "Open Airg");
+    auto* cancel = new wxButton(dialog, wxID_CANCEL, "Cancel");
+    buttons->AddButton(open);
+    buttons->AddButton(cancel);
+    buttons->Realize();
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(new wxStaticText(dialog, wxID_ANY, "Absolution level AI grid (Airg) to extract and load"), 0, wxALL, 10);
+    sizer->Add(picker, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(buttons, 0, wxALIGN_RIGHT | wxALL, 10);
+    dialog->SetSizer(sizer);
+    open->Bind(wxEVT_BUTTON, [dialog, picker](wxCommandEvent&) {
+        const std::string selection = picker->getSelection();
+        for (const AbsolutionResources::LevelResource& resource : absolutionAirgs) {
+            if (resource.displayName() == selection) {
+                extractAirgFromAbsolution(resource);
+                break;
+            }
+        }
+        dialog->Close();
+    });
+    cancel->Bind(wxEVT_BUTTON, [dialog](wxCommandEvent&) { dialog->Close(); });
+    picker->onActivate([open] {
+        wxCommandEvent clickEvent(wxEVT_BUTTON, open->GetId());
+        clickEvent.SetEventObject(open);
+        open->ProcessWindowEvent(clickEvent);
+    });
+    dialog->Bind(wxEVT_CLOSE_WINDOW, [dialog](wxCloseEvent&) {
+        if (hAbsolutionAirgDialog == dialog) {
+            hAbsolutionAirgDialog = nullptr;
         }
         dialog->Destroy();
     });

@@ -307,7 +307,7 @@ Nmsh Nmsh::fromNavMesh(const NavPower::NavMesh& navMesh, const Nmsh* original) {
             polygon.vertices.push_back(found->second);
             polygon.neighbors.push_back(neighbor(area, slot));
         }
-        polygon.annotations = withStairs(RM_NONE, isStairs(area));
+        polygon.annotations = withStairs(area.m_regionMask != 0 ? area.m_regionMask : RM_NONE, isStairs(area));
 
         // The plane through the polygon, with Newell's normal, which is robust to slightly non-planar polygons.
         std::array<double, 3> normal{};
@@ -355,7 +355,8 @@ NavPower::NavMesh Nmsh::toNavMesh() const {
         auto* area = new NavPower::Binary::Area();
         area->m_usageFlags = (polygon.annotations & RM_STAIRS) ? NavPower::AreaUsageFlags::AREA_STEPS
                                                                : NavPower::AreaUsageFlags::AREA_FLAT;
-        graph.m_areas.push_back({area, {}});
+        graph.m_areas.push_back(
+            {area, {}, static_cast<uint16_t>(polygon.annotations & ~static_cast<uint32_t>(RM_NONE | RM_STAIRS))});
     }
     for (size_t polygonIndex = 0; polygonIndex < polygons.size(); ++polygonIndex) {
         const Polygon& polygon = polygons[polygonIndex];

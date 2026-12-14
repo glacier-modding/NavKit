@@ -30,9 +30,17 @@ public:
         return waterTriCount ? waterTris.data() : nullptr;
     }
 
+    /// One flag per triangle: whether it is stairs (its material is STAIRS_MATERIAL_NAME). Null when the mesh does not
+    /// say what is stairs: when it has neither that material nor COLLISION_MATERIAL_NAME.
+    [[nodiscard]] const unsigned char* getStairsTris() const {
+        return marksStairs ? stairsTris.data() : nullptr;
+    }
+
 private:
     std::vector<float> verts;
     std::vector<int> tris;
     std::vector<unsigned char> waterTris;
     int waterTriCount = 0;
+    std::vector<unsigned char> stairsTris;
+    bool marksStairs = false;
 };

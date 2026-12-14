@@ -73,8 +73,12 @@ public:
     std::vector<Waypoint> m_WaypointList;
     std::vector<uint8_t> m_pVisibilityData;
 
+    /// Writes a HITMAN 3 AIRG. A grid read from Hitman: Absolution is written as Absolution's instead, with only its
+    /// waypoints' connections changed; throws std::runtime_error when it has gained or lost waypoints.
     void writeAirg(const std::filesystem::path& p_AirgPath) const;
 
+    /// Reads an AIRG of HITMAN 3, or of Hitman: Absolution, which has no layers, dead ends or vision data: it keeps a
+    /// bit for every pair of waypoints that see each other, crouched and standing.
     void readAirg(const std::filesystem::path& p_AirgPath);
 
     std::vector<uint8_t> getWaypointVisionData(int waypointIndex) const;
@@ -88,10 +92,17 @@ public:
 
     void generateDeadEndData(const std::function<void(size_t, size_t)>& progress = {});
 
+    /// Whether the grid was read from an AIRG of Hitman: Absolution.
+    [[nodiscard]] bool isAbsolution() const {
+        return !m_absolutionFile.empty();
+    }
+
     static void build(ReasoningGrid* airg, NavPower::NavMesh* navMesh, float spacing, float zSpacing, float tolerance,
         float zTolerance);
 
 private:
     bool m_alignedBin1 = true;
     std::vector<uint8_t> m_bin1Extensions;
+    // The file a Hitman: Absolution grid was read from.
+    std::vector<uint8_t> m_absolutionFile;
 };

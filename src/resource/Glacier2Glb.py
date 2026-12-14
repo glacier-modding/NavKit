@@ -1517,9 +1517,13 @@ def load_prim(filepath, lod_mask, temp_coll):
     return submeshes, material_indices
 
 
+# The materials of the GLBs that NavKit makes of Hitman: Absolution's ALOCs: stairs, and the rest of the collision.
+NAVKIT_COLLISION_MATERIALS = ("NavKitStairs", "NavKitCollision")
+
+
 def load_glb(filepath, lod_mask, temp_coll):
-    """Imports the meshes of one of Hitman: Absolution's PRIMs. NavKit writes each as a GLB with a node per mesh, named
-    "<prim>_<index>_lod<mask>" for the levels of detail the mesh is drawn at."""
+    """Imports the meshes of one of Hitman: Absolution's PRIMs or ALOCs. NavKit writes each as a GLB with a node per mesh,
+    named "<prim>_<index>_lod<mask>" for the levels of detail the mesh is drawn at."""
     existing = set(bpy.data.objects)
     existing_images = set(bpy.data.images)
     # The textures stay in their files beside the PRIM GLBs rather than being packed into the .blend, and are found by
@@ -1557,6 +1561,19 @@ def load_glb(filepath, lod_mask, temp_coll):
         submeshes.append(obj)
     for obj in others:
         bpy.data.objects.remove(obj, do_unlink=True)
+    # Blender numbers the materials of every GLB after the first that has them, but NavKit finds the stairs of the scene
+    # mesh by the names of these.
+    for obj in submeshes:
+        for slot in obj.material_slots:
+            name = re.sub(r"\.\d+$", "", slot.material.name) if slot.material else ""
+            if name in NAVKIT_COLLISION_MATERIALS and slot.material.name != name:
+                numbered = slot.material
+                if name in bpy.data.materials:
+                    slot.material = bpy.data.materials[name]
+                    if numbered.users == 0:
+                        bpy.data.materials.remove(numbered)
+                else:
+                    numbered.name = name
     return submeshes
 
 
@@ -3406,7 +3423,7 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
         if mesh_type == "ALOC" and not is_water and not has_aloc(hash_and_entity):
             meshes_without_aloc += 1
             continue
-        # Hitman: Absolution has no ALOCs: its scene says which meshes have collision.
+        # A Hitman: Absolution scene has every mesh, and says which have collision.
         if not hash_and_entity.get('hasCollision', True):
             continue
         if is_water and mesh_type == "ALOC" and prim_hash and not prim_hash.startswith("<"):
@@ -3455,10 +3472,11 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     path_to_aloc_or_prim_dir = os.path.join(output_dir, mesh_type.lower())
     log("INFO", "Path to " + mesh_type.lower() + " dir:" + path_to_aloc_or_prim_dir, "glacier2glb")
     file_list = sorted(os.listdir(path_to_aloc_or_prim_dir))
-    # Hitman: Absolution's PRIMs are in another format, so NavKit converts them to GLBs, in the prim folder.
+    # Hitman: Absolution's PRIMs and ALOCs are in other formats, so NavKit converts them to GLBs, in the prim or aloc
+    # folder.
     is_absolution = data.get("game") == "HMA"
     if is_absolution:
-        log("INFO", "Building the scene of Hitman: Absolution from the GLBs of its PRIMs.", "glacier2glb")
+        log("INFO", "Building the scene of Hitman: Absolution from the GLBs of its " + mesh_type + "s.", "glacier2glb")
     mesh_file_extension = "glb" if is_absolution else mesh_type.lower()
     mesh_file_type = "GLB" if is_absolution else mesh_type
     # (file name, folder, ALOC, PRIM or GLB) of each mesh file to load.
@@ -4128,8 +4146,8 @@ def static_collision(path):
 
 
 def prim_collision(path):
-    """The points and triangles of a Hitman: Absolution PRIM's most detailed LOD, which the game's static collision is
-    made from as it has no ALOCs; None for one that has none."""
+    """The points and triangles of a Hitman: Absolution PRIM's most detailed LOD, which the collision of a HITMAN 3
+    mod of it is made from; None for one that has none."""
     meshes = read_absolution_prim(path)
     # A PRIM can have no mesh for the first LOD.
     detailed = next(([mesh for mesh in meshes if mesh.lod_mask & 1 << lod] for lod in range(8)

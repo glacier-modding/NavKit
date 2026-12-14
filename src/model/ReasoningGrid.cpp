@@ -430,6 +430,71 @@ namespace {
         writer.putPointers(pointerOffset, begin, writer.data.size());
     }
 
+    // Hitman: Absolution's AIRG: a 32-bit SReasoningGrid after a 16-byte BIN2 header, whose pointers are offsets from
+    // their own position.
+    constexpr size_t absolutionRootOffset = 16;
+    constexpr size_t absolutionWaypointSize = 32;
+
+    Bin1::Array readAbsolutionArray(
+        const std::vector<uint8_t>& bytes, const size_t pointerOffset, const size_t elementSize) {
+        const uint32_t beginPointer = readLittleEndian<uint32_t>(bytes, pointerOffset);
+        const uint32_t endPointer = readLittleEndian<uint32_t>(bytes, pointerOffset + 4);
+        if (beginPointer == 0 || endPointer == 0) {
+            return {0, 0};
+        }
+        const size_t begin = pointerOffset + beginPointer;
+        const size_t end = pointerOffset + 4 + endPointer;
+        if (end < begin || end > bytes.size() || (end - begin) % elementSize != 0) {
+            throw std::runtime_error("Absolution AIRG array pointers are invalid.");
+        }
+        return {begin, (end - begin) / elementSize};
+    }
+
+    SizedArray readAbsolutionBits(const std::vector<uint8_t>& bytes, const size_t arrayOffset) {
+        const Bin1::Array array = readAbsolutionArray(bytes, arrayOffset, sizeof(uint8_t));
+        const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(array.offset);
+        return {{begin, begin + static_cast<std::ptrdiff_t>(array.count)},
+            readLittleEndian<uint32_t>(bytes, arrayOffset + 12)};
+    }
+
+    ReasoningGrid readAbsolutionAirg(const std::vector<uint8_t>& bytes) {
+        ReasoningGrid loaded;
+        const auto readVec4At = [&bytes](const size_t offset) {
+            return Math::Vec4{readLittleEndian<float>(bytes, offset), readLittleEndian<float>(bytes, offset + 4),
+                readLittleEndian<float>(bytes, offset + 8), readLittleEndian<float>(bytes, offset + 12)};
+        };
+        const Bin1::Array waypoints = readAbsolutionArray(bytes, absolutionRootOffset, absolutionWaypointSize);
+        loaded.m_WaypointList.reserve(waypoints.count);
+        for (size_t index = 0; index < waypoints.count; ++index) {
+            const size_t offset = waypoints.offset + index * absolutionWaypointSize;
+            Waypoint waypoint;
+            for (size_t neighbor = 0; neighbor < waypoint.nNeighbors.size(); ++neighbor) {
+                waypoint.nNeighbors[neighbor] = readLittleEndian<uint16_t>(bytes, offset + neighbor * sizeof(uint16_t));
+                if (waypoint.nNeighbors[neighbor] != 65535 && waypoint.nNeighbors[neighbor] >= waypoints.count) {
+                    throw std::runtime_error("Absolution AIRG waypoint has a neighbor that does not exist.");
+                }
+            }
+            waypoint.vPos = readVec4At(offset + 16);
+            loaded.m_WaypointList.push_back(std::move(waypoint));
+        }
+        loaded.m_LowVisibilityBits = readAbsolutionBits(bytes, absolutionRootOffset + 0x0c);
+        loaded.m_HighVisibilityBits = readAbsolutionBits(bytes, absolutionRootOffset + 0x1c);
+        loaded.m_Properties.vMin = readVec4At(absolutionRootOffset + 0x50);
+        loaded.m_Properties.vMax = readVec4At(absolutionRootOffset + 0x60);
+        loaded.m_Properties.nGridWidth = readLittleEndian<uint32_t>(bytes, absolutionRootOffset + 0x70);
+        loaded.m_Properties.fGridSpacing = readLittleEndian<float>(bytes, absolutionRootOffset + 0x74);
+        loaded.m_nNodeCount = readLittleEndian<uint32_t>(bytes, absolutionRootOffset + 0x84);
+        if (loaded.m_nNodeCount != waypoints.count) {
+            throw std::runtime_error("Absolution AIRG node count does not match its waypoints.");
+        }
+        return loaded;
+    }
+
+    bool absolutionBit(const SizedArray& bits, const uint64_t index) {
+        return index < bits.m_nSize && index / 8 < bits.m_aBytes.size() &&
+            (bits.m_aBytes[index / 8] >> (index % 8) & 1) != 0;
+    }
+
     Math::Vec4 readVec4(std::istream& stream) {
         return Math::Vec4{
             readValue<float>(stream), readValue<float>(stream), readValue<float>(stream), readValue<float>(stream)};
@@ -478,6 +543,27 @@ namespace {
 } // namespace
 
 void ReasoningGrid::writeAirg(const std::filesystem::path& path) const {
+    if (isAbsolution()) {
+        std::vector<uint8_t> file = m_absolutionFile;
+        const Bin1::Array waypoints = readAbsolutionArray(file, absolutionRootOffset, absolutionWaypointSize);
+        if (waypoints.count != m_WaypointList.size()) {
+            throw std::runtime_error(
+                "A Hitman: Absolution AIRG can only be saved with the waypoints it was read with.");
+        }
+        for (size_t index = 0; index < waypoints.count; ++index) {
+            for (size_t neighbor = 0; neighbor < 8; ++neighbor) {
+                writeLittleEndian(file, waypoints.offset + index * absolutionWaypointSize + neighbor * sizeof(uint16_t),
+                    m_WaypointList[index].nNeighbors.at(neighbor));
+            }
+        }
+        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+        stream.flush();
+        if (!stream) {
+            throw std::runtime_error("Could not write AIRG file: " + path.string());
+        }
+        return;
+    }
     Bin1::Writer writer(airgRootSize);
 
     std::vector<uint8_t> waypoints;
@@ -557,8 +643,9 @@ void ReasoningGrid::readAirg(const std::filesystem::path& path) {
 
     std::array<char, 4> magic{};
     stream.read(magic.data(), static_cast<std::streamsize>(magic.size()));
-    if (stream.gcount() == static_cast<std::streamsize>(magic.size()) &&
-        std::memcmp(magic.data(), "BIN1", magic.size()) == 0) {
+    const bool hasMagic = stream.gcount() == static_cast<std::streamsize>(magic.size());
+    const bool isBin2 = hasMagic && std::memcmp(magic.data(), "BIN2", magic.size()) == 0;
+    if (isBin2 || (hasMagic && std::memcmp(magic.data(), "BIN1", magic.size()) == 0)) {
         stream.seekg(0, std::ios::end);
         const std::istream::pos_type end = stream.tellg();
         if (end == std::istream::pos_type(-1) || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
@@ -569,6 +656,12 @@ void ReasoningGrid::readAirg(const std::filesystem::path& path) {
         stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         if (!stream) {
             throw std::runtime_error("Failed to read AIRG file: " + path.string());
+        }
+        if (isBin2) {
+            ReasoningGrid loaded = readAbsolutionAirg(bytes);
+            loaded.m_absolutionFile = std::move(bytes);
+            *this = std::move(loaded);
+            return;
         }
         ReasoningGrid loaded = readBin1Airg(bytes);
         loaded.m_alignedBin1 = bytes[5] == 0x10 && bytes[6] == 2;
@@ -633,6 +726,23 @@ std::vector<uint8_t> ReasoningGrid::getWaypointVisionData(const int waypointInde
 
 std::optional<WaypointVisibility> ReasoningGrid::getVisibility(
     const int fromWaypointIndex, const int toWaypointIndex) const {
+    if (isAbsolution()) {
+        const auto count = static_cast<int>(m_WaypointList.size());
+        if (fromWaypointIndex < 0 || toWaypointIndex < 0 || fromWaypointIndex >= count || toWaypointIndex >= count) {
+            return std::nullopt;
+        }
+        if (fromWaypointIndex == toWaypointIndex) {
+            return WaypointVisibility{true, true};
+        }
+        // A bit for each ordered pair crouched, and for each unordered pair standing.
+        const auto nodes = static_cast<uint64_t>(count);
+        const auto from = static_cast<uint64_t>(fromWaypointIndex);
+        const auto to = static_cast<uint64_t>(toWaypointIndex);
+        const uint64_t first = std::min(from, to);
+        const uint64_t second = std::max(from, to);
+        return WaypointVisibility{absolutionBit(m_LowVisibilityBits, to + from * nodes),
+            absolutionBit(m_HighVisibilityBits, first * (nodes - 1) - first * (first + 1) / 2 + second - 1)};
+    }
     if (fromWaypointIndex < 0 || toWaypointIndex < 0 || fromWaypointIndex >= static_cast<int>(m_WaypointList.size()) ||
         toWaypointIndex >= static_cast<int>(m_WaypointList.size()) || m_Properties.fGridSpacing <= 0.0f ||
         m_Properties.nVisibilityRange > 512) {

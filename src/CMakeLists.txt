@@ -52,6 +52,8 @@ set(RENDER_SOURCES
         render/stb_image_impl.cpp
 )
 set(UTIL_SOURCES
+        util/AbsolutionCollision.cpp
+        util/AbsolutionLevel.cpp
         util/AbsolutionMaterials.cpp
         util/AbsolutionPrim.cpp
         util/AbsolutionResources.cpp

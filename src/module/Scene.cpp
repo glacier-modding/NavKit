@@ -1,21 +1,26 @@
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/RecentFiles.h"
+#include <algorithm>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <limits>
 #include <array>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include "../../include/NavKit/UiIds.h"
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
+#include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/Project.h"
 #include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Rpkg.h"
+#include "../../include/NavKit/util/AbsolutionLevel.h"
+#include "../../include/NavKit/util/AbsolutionPrim.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/module/WxApplication.h"
 #include <wx/button.h>
@@ -62,6 +67,39 @@ void Scene::loadMeshes(
     meshes = newMeshes.meshes;
 }
 
+std::vector<Json::Entity> Scene::loadAbsolutionLevel() {
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    // A scene saved after this was added to it has it already.
+    if (!settings.hasAbsolutionFolder() || std::ranges::any_of(meshes, &SceneMesh::hasAloc)) {
+        return {};
+    }
+    try {
+        Logger::log(NK_INFO, "Reading the level's pathfinding boxes and ALOCs from the Hitman: Absolution install.");
+        AbsolutionLevel::Level level = AbsolutionLevel::read(
+            std::filesystem::u8path(settings.absolutionFolder), AbsolutionLevel::levelLibrary(meshes));
+        size_t alocs = 0;
+        for (Json::Mesh& mesh : meshes) {
+            const std::optional<uint64_t> prim = AbsolutionPrim::parsePrimHash(mesh.primHash);
+            if (!mesh.hasCollision || !prim) {
+                continue;
+            }
+            if (const auto aloc = level.alocOfPrim.find(*prim); aloc != level.alocOfPrim.end()) {
+                mesh.alocHash = AbsolutionPrim::resourceIdName(aloc->second);
+                ++alocs;
+            }
+        }
+        Logger::log(
+            NK_INFO, "Found the ALOCs of %zu meshes, and %zu pathfinding boxes.", alocs, level.pathfinderBoxes.size());
+        return std::move(level.pathfinderBoxes);
+    } catch (const std::exception& error) {
+        Logger::log(NK_WARN,
+            "Could not read the level from the Hitman: Absolution install, so the navmesh will have no region masks: "
+            "%s",
+            error.what());
+        return {};
+    }
+}
+
 void Scene::loadPfBoxes(
     const std::function<void()>& errorCallback, simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument) {
     Json::PfBoxes pfBoxes;
@@ -72,6 +110,12 @@ void Scene::loadPfBoxes(
         recordLoadError("Pathfinding boxes", e.what());
     } catch (...) {
         errorCallback();
+    }
+    if (game == GAME_HMA) {
+        std::vector<Json::Entity> levelBoxes = loadAbsolutionLevel();
+        if (pfBoxes.entities.empty()) {
+            pfBoxes.entities = std::move(levelBoxes);
+        }
     }
     pfBoxes.readPathfindingBBoxes();
     if (includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
@@ -413,6 +457,11 @@ bool Scene::saveScene(const std::string& fileName) const {
         separator = ",";
         pfBox.writeJson(ss);
     }
+    for (const auto& pfBox : regionBoxes) {
+        ss << separator;
+        separator = ",";
+        pfBox.writeJson(ss);
+    }
 
     ss << R"(],"pfSeedPoints":[)";
     separator = "";
@@ -669,6 +718,7 @@ void Scene::clear() {
     includeBox = {};
     exclusionBoxes.clear();
     plannerExcludedBridgeBoxes.clear();
+    regionBoxes.clear();
     pfSeedPoints.clear();
     matis.clear();
     primMatis.clear();

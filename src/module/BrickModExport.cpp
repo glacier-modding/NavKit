@@ -195,8 +195,8 @@ namespace {
         return result;
     }
 
-    // The meshes of @p sourceGame's scene that go into a mod. Absolution has no ALOCs: the game makes the collision of
-    // a mesh from its PRIM, so here that is named as its ALOC.
+    // The meshes of @p sourceGame's scene that go into a mod. HITMAN 3 does not read Absolution's ALOCs, so the
+    // collision of a mesh is made from its PRIM, which is named as its ALOC here.
     std::vector<Json::Mesh> meshesToExport(std::vector<Json::Mesh> meshes, const std::string& sourceGame) {
         if (sourceGame != Scene::GAME_HMA) {
             return meshes;
@@ -409,7 +409,7 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
     if (hashes.empty()) {
         return collision;
     }
-    // Absolution has no ALOCs: its collision is the shape of the PRIMs, which writePrimResources extracted.
+    // An Absolution mesh's collision is the shape of its PRIM, which writePrimResources extracted.
     const bool isAbsolution = sourceGame == Scene::GAME_HMA;
     const std::filesystem::path work = workFolder(sourceGame, targetGame, workName);
     const std::filesystem::path source = work / (isAbsolution ? "source-prims" : "source-alocs");

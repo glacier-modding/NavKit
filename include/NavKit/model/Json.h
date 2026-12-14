@@ -128,6 +128,8 @@ namespace Json {
         Rotation rotation;
         PfBoxType type;
         Vec3Wrapped scale;
+        /// The ERegionMask that a region box of Hitman: Absolution gives the navmesh in it, or 0 for other entities.
+        uint32_t regionMask = 0;
 
         void readJson(simdjson::ondemand::object json);
 
@@ -161,8 +163,8 @@ namespace Json {
         // as water on the map GFX.
         bool isWater = false;
         // Whether the mesh has collision, as NavKitSDKMod says of each mesh of Hitman: Absolution ("hasCollision"),
-        // which has no ALOCs. A scene that doesn't say was extracted with those that have collision only. In the other
-        // games a mesh has collision when it has an ALOC.
+        // which does not name their ALOCs. A scene that doesn't say was extracted with those that have collision only.
+        // In the other games a mesh has collision when it has an ALOC.
         bool hasCollision = true;
         // Whether the game draws the mesh, as NavKitSDKMod says of Hitman: Absolution's ("visible").
         bool isVisible = true;
@@ -195,7 +197,8 @@ namespace Json {
         PfBox() = default;
 
         PfBox(const std::string& id, const std::string& name, const Vec3 pos, const Vec3 scale, const Rotation rotation,
-            const PfBoxType& type) : id(id), name(name), pos(pos), scale(scale), rotation(rotation), type(type) {}
+            const PfBoxType& type, const uint32_t regionMask = 0) :
+            id(id), name(name), pos(pos), scale(scale), rotation(rotation), type(type), regionMask(regionMask) {}
 
         std::string id{};
         std::string name{};
@@ -203,6 +206,8 @@ namespace Json {
         Vec3 scale{};
         Rotation rotation{};
         PfBoxType type{};
+        /// As Entity::regionMask.
+        uint32_t regionMask = 0;
 
         void writeJson(std::ostream& f) const;
     };
@@ -213,6 +218,7 @@ namespace Json {
 
         static inline const std::string INCLUDE_TYPE = "PFBT_INCLUDE_MESH_COLLISION";
         static inline const std::string EXCLUDE_TYPE = "PFBT_EXCLUDE_MESH_COLLISION";
+        static inline const std::string REGION_TYPE = "PFBT_REGION";
 
         static inline const std::string NO_INCLUDE_BOX_FOUND = "NO_INCLUDE_BOX_FOUND";
         static inline const std::string PLANNER_EXCLUDED_BRIDGE_NAME_PREFIX = "NavKit_PlannerExcludedBridge";

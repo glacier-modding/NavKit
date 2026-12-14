@@ -249,14 +249,24 @@ namespace NavKit::LivePipeline {
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory,
         bool withTextures = false, const std::string& lodMask = "11111111");
 
+    /// Extracts the scene's ALOCs from the Absolution install into outputDirectory/aloc, runs Glacier2Glb.py on them
+    /// (output in outputDirectory/blender.log) to write outputDirectory/output.glb, and loads it into Recast.
+    /// buildAbsolutionBlendFile then uses them too. Returns the ALOCs that could not be extracted.
+    std::vector<std::string> extractAbsolutionAlocsAndBuildGlb(const std::filesystem::path& absolutionDirectory,
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory);
+
     /// Loads the scene extracted earlier into outputDirectory/output.nav.json.
     void loadExtractedScene(const std::filesystem::path& outputDirectory);
 
-    /// Writes outputDirectory/output.blend from the Absolution scene and PRIM GLBs already there.
+    /// Writes outputDirectory/output.blend from the Absolution scene and PRIM or ALOC GLBs already there.
     std::filesystem::path buildAbsolutionBlendFile(
         const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory);
 
-    /// Builds a navmesh from the loaded GLB as buildNavp does, then saves it as outputDirectory/output.NMSH and checks
-    /// it reads back with the same polygons.
+    /// Builds a navmesh from the loaded GLB, with the scene's exclusion and region boxes, and makes it NavKit's loaded
+    /// one.
+    void buildNavMesh();
+
+    /// Builds a navmesh from the loaded GLB as buildNavp does, then saves it, with its region masks, as
+    /// outputDirectory/output.NMSH and checks it reads back with the same polygons.
     std::filesystem::path buildNmsh(const std::filesystem::path& outputDirectory);
 } // namespace NavKit::LivePipeline

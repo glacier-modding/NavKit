@@ -148,6 +148,9 @@ public:
     // Writes a GLB of each of the Absolution scene's PRIMs to the output folder's prim folder.
     void extractAbsolutionPrims();
 
+    // Writes a GLB of each of the Absolution scene's ALOCs to the output folder's aloc folder.
+    void extractAbsolutionAlocs();
+
     // Why NavKit cannot build a GLB for a scene from the game.
     static std::string meshesNotExtractableMessage(const std::string& gameId);
 
@@ -157,6 +160,9 @@ public:
 
     /// The PRIMs of the meshes of a Hitman: Absolution scene that have collision, which its scene mesh is built of.
     static std::set<std::string> collidablePrims(const std::vector<Json::Mesh>& meshes);
+
+    /// The ALOCs of the meshes of a Hitman: Absolution scene that have collision.
+    static std::set<std::string> collidableAlocs(const std::vector<Json::Mesh>& meshes);
 
     /// Writes to @p file a scene with the meshes of @p meshes that have an ALOC, for navkit-rpkg-lib to extract their
     /// ALOCs from: it can't read a "null" ALOC hash. Returns false, having logged why, when it can't be written.

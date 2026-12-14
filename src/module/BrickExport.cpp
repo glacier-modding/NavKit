@@ -109,7 +109,8 @@ BrickExport::Exported BrickExport::exportBrick(const std::filesystem::path& dire
             resources.navp = *written;
         }
     }
-    if (Airg& airg = Airg::getInstance(); airg.canSave() && !isKnt) {
+    // A Hitman: Absolution grid is not one HITMAN 3 reads.
+    if (Airg& airg = Airg::getInstance(); airg.canSave() && !isKnt && !airg.reasoningGrid->isAbsolution()) {
         if (const auto written = writeResource(exported, directory, GlacierBrick::resourcePath(name, name, "airg"),
                 "AIRG", game, [&airg](const std::string& file) { return Airg::saveAirg(&airg, file); })) {
             resources.airg = *written;

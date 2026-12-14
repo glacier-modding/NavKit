@@ -202,17 +202,18 @@ namespace AbsolutionPrim {
     }
 
     void writeGlb(const std::vector<SubMesh>& subMeshes, const std::string& primName, const std::filesystem::path& path,
-        const std::map<uint16_t, MeshTexture>& textures) {
+        const std::map<uint16_t, MeshTexture>& textures, const std::map<uint16_t, std::string>& materialNames) {
         std::vector<const SubMesh*> written;
         for (const SubMesh& subMesh : subMeshes) {
             if (!subMesh.indices.empty()) {
                 written.push_back(&subMesh);
             }
         }
-        // Material 0 has no texture; each textured material ID gets its own.
+        // Material 0 has no texture and no name; each material ID with either gets its own.
         std::map<uint16_t, unsigned int> materialIndices;
         for (const SubMesh* subMesh : written) {
-            if (textures.contains(subMesh->materialId) && !materialIndices.contains(subMesh->materialId)) {
+            if ((textures.contains(subMesh->materialId) || materialNames.contains(subMesh->materialId)) &&
+                !materialIndices.contains(subMesh->materialId)) {
                 materialIndices.emplace(subMesh->materialId, static_cast<unsigned int>(materialIndices.size() + 1));
             }
         }
@@ -223,6 +224,12 @@ namespace AbsolutionPrim {
         scene->mMaterials[0] = new aiMaterial();
         for (const auto& [materialId, index] : materialIndices) {
             auto* material = new aiMaterial();
+            scene->mMaterials[index] = material;
+            if (const auto plainName = materialNames.find(materialId); plainName != materialNames.end()) {
+                const aiString name(plainName->second);
+                material->AddProperty(&name, AI_MATKEY_NAME);
+                continue;
+            }
             const MeshTexture& texture = textures.at(materialId);
             const aiString name(std::filesystem::u8path(texture.path).stem().string());
             material->AddProperty(&name, AI_MATKEY_NAME);
@@ -236,7 +243,6 @@ namespace AbsolutionPrim {
                 constexpr int twoSided = 1;
                 material->AddProperty(&twoSided, 1, AI_MATKEY_TWOSIDED);
             }
-            scene->mMaterials[index] = material;
         }
         const auto count = static_cast<unsigned int>(written.size());
         scene->mNumMeshes = count;

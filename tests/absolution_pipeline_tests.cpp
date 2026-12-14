@@ -50,6 +50,14 @@ namespace {
         /// The HITMAN 3 install that the scene is played in, as a HITMAN 3 mod; empty to only write the mod, to the
         /// folder "mod" of the output.
         std::filesystem::path hitman3Directory;
+        /// The Recast cell size of the NMSH build.
+        float cellSize = absolutionCellSize;
+        /// Build the GLB from the install's ALOCs, rather than from its PRIMs.
+        bool alocs = false;
+        /// Only build the GLB and the NMSH, not the .blend or the HITMAN 3 mod.
+        bool nmshOnly = false;
+        /// Only extract the scene, for a later run with --extracted.
+        bool extractOnly = false;
         /// Leave HITMAN running in the mod's scene, and restore Simple Mod Framework once it is closed.
         bool keepPlaying = false;
     };
@@ -86,6 +94,12 @@ namespace {
             std::string value;
             if (argument == "--keep-playing") {
                 arguments.keepPlaying = true;
+            } else if (argument == "--alocs") {
+                arguments.alocs = true;
+            } else if (argument == "--nmsh-only") {
+                arguments.nmshOnly = true;
+            } else if (argument == "--extract-only") {
+                arguments.extractOnly = true;
             } else if (readOption(argc, argv, index, "--hitman3", value)) {
                 arguments.hitman3Directory = std::filesystem::u8path(value);
             } else if (readOption(argc, argv, index, "--scene", value)) {
@@ -98,6 +112,8 @@ namespace {
             } else if (readOption(argc, argv, index, "--textures", value)) {
                 require(value == "true" || value == "false", "--textures only accepts true or false.");
                 arguments.textures = value == "true";
+            } else if (readOption(argc, argv, index, "--cell-size", value)) {
+                arguments.cellSize = std::stof(value);
             } else if (readOption(argc, argv, index, "--lods", value)) {
                 arguments.lodMask = value;
             } else if (readOption(argc, argv, index, "--interactivemode", value)) {
@@ -113,7 +129,7 @@ namespace {
             "Usage: NavKitAbsolutionIntegrationTests [Hitman: Absolution directory] [blender.exe] [output directory] "
             "[--scene assembly:/scenes/l01/l01_main.entity] [--extracted <earlier run folder>] "
             "[--whole-mission true|false] [--textures true|false] [--lods 10000000] [--hitman3 <HITMAN 3 folder>] "
-            "[--keep-playing] "
+            "[--keep-playing] [--extract-only] [--alocs] [--nmsh-only] [--cell-size 0.25] "
             "[--interactivemode true|false]");
 
         const ConfiguredPaths configuredPaths = readConfiguredPaths(
@@ -182,20 +198,33 @@ namespace {
                 outputDirectory / "output.nav.json", std::filesystem::copy_options::overwrite_existing);
             loadExtractedScene(outputDirectory);
         }
-
-        std::cout << "[integration] Extracting PRIMs and running Glacier2Glb.py...\n";
-        const std::vector<std::string> missing = extractAbsolutionPrimsAndBuildGlb(
-            absolutionDirectory, arguments.blenderExecutable, outputDirectory, arguments.textures, arguments.lodMask);
-        for (const std::string& prim : missing) {
-            std::cout << "[integration] Could not extract PRIM " << prim << ".\n";
+        if (arguments.extractOnly) {
+            std::cout << "[integration] Passed. The scene is in " << outputDirectory.string() << '\n';
+            return;
         }
-        std::cout << "[integration] Building the .blend...\n";
-        buildAbsolutionBlendFile(arguments.blenderExecutable, outputDirectory);
+
+        const std::string meshType = arguments.alocs ? "ALOC" : "PRIM";
+        std::cout << "[integration] Extracting " << meshType << "s and running Glacier2Glb.py...\n";
+        const std::vector<std::string> missing = arguments.alocs
+            ? extractAbsolutionAlocsAndBuildGlb(absolutionDirectory, arguments.blenderExecutable, outputDirectory)
+            : extractAbsolutionPrimsAndBuildGlb(absolutionDirectory, arguments.blenderExecutable, outputDirectory,
+                  arguments.textures, arguments.lodMask);
+        for (const std::string& mesh : missing) {
+            std::cout << "[integration] Could not extract " << meshType << " " << mesh << ".\n";
+        }
+        if (!arguments.nmshOnly) {
+            std::cout << "[integration] Building the .blend...\n";
+            buildAbsolutionBlendFile(arguments.blenderExecutable, outputDirectory);
+        }
         // NavKit builds exactly planar polygons, as an NMSH stores a plane per polygon. Over Absolution's uneven ground
         // that leaves mostly triangles, and at the default 0.1 cell size more edges than an NMSH can index.
-        RecastAdapter::getInstance().tileMesh->cellSize = absolutionCellSize;
+        RecastAdapter::getInstance().tileMesh->cellSize = arguments.cellSize;
         std::cout << "[integration] Building and validating the NMSH...\n";
         buildNmsh(outputDirectory);
+        if (arguments.nmshOnly) {
+            std::cout << "[integration] Passed. Artifacts are in " << outputDirectory.string() << '\n';
+            return;
+        }
         constexpr const char* modName = "NavKitIntegrationAbsolution";
         if (arguments.hitman3Directory.empty()) {
             BrickModChecks::exportMod(outputDirectory / "mod", modName);

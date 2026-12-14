@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -213,16 +215,16 @@ namespace AbsolutionResources {
         return {};
     }
 
-    std::string NavMeshResource::displayName() const {
+    std::string LevelResource::displayName() const {
         char id[17];
         std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(resourceId));
         return (level.empty() ? headerLibraryPath.stem().string() : level) + " (" + id + ")";
     }
 
-    std::string NavMeshResource::fileName() const {
+    std::string LevelResource::fileName() const {
         char id[17];
         std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(resourceId));
-        return (level.empty() ? headerLibraryPath.stem().string() : level) + "_" + id + ".NMSH";
+        return (level.empty() ? headerLibraryPath.stem().string() : level) + "_" + id + "." + type;
     }
 
     std::filesystem::path runtimeFolder(const std::filesystem::path& absolutionFolder) {
@@ -235,7 +237,8 @@ namespace AbsolutionResources {
         return {};
     }
 
-    std::vector<NavMeshResource> findNavMeshes(const std::filesystem::path& absolutionFolder) {
+    std::vector<LevelResource> findLevelResources(
+        const std::filesystem::path& absolutionFolder, const std::string& type) {
         const std::filesystem::path runtime = runtimeFolder(absolutionFolder);
         if (runtime.empty()) {
             throw std::runtime_error("Not a Hitman: Absolution folder, found no runtime/common/pc.layoutconfig in " +
@@ -261,19 +264,21 @@ namespace AbsolutionResources {
             }
         }
 
-        std::vector<NavMeshResource> navMeshes;
+        // A header library holds its resource types backwards.
+        const std::string storedType(type.rbegin(), type.rend());
+        std::vector<LevelResource> found;
         std::set<uint64_t> seenIds;
         for (const std::filesystem::path& headerLibraryPath : headerLibraries) {
             const std::vector<uint8_t> data = readFile(headerLibraryPath);
-            if (!contains(data, "HSMN")) {
+            if (!contains(data, storedType)) {
                 continue;
             }
             const HeaderLibrary headerLibrary = parseHeaderLibrary(data);
             const std::string level = levelName(headerLibrary);
             for (const Library& library : headerLibrary.libraries) {
-                const bool hasNavMesh = std::ranges::any_of(
-                    library.resources, [](const ResourceHeader& resource) { return resource.type == "NMSH"; });
-                if (!hasNavMesh) {
+                const bool hasType = std::ranges::any_of(
+                    library.resources, [&type](const ResourceHeader& resource) { return resource.type == type; });
+                if (!hasType) {
                     continue;
                 }
                 const uint64_t dataSize = library.dataSize();
@@ -291,23 +296,31 @@ namespace AbsolutionResources {
                 uint64_t offset = resourceLibraryHeaderSize;
                 for (size_t index = 0; index < library.resources.size(); ++index) {
                     const ResourceHeader& resource = library.resources[index];
-                    if (resource.type == "NMSH") {
+                    if (resource.type == type) {
                         const uint64_t resourceId = index < library.resourceIds.size() ? library.resourceIds[index] : 0;
                         if (resourceId == 0 || seenIds.insert(resourceId).second) {
-                            navMeshes.push_back(
-                                {level, resourceId, headerLibraryPath, resourceLibraryPath, offset, resource.dataSize});
+                            found.push_back({type, level, resourceId, headerLibraryPath, resourceLibraryPath, offset,
+                                resource.dataSize});
                         }
                     }
                     offset += storedSize(resource);
                 }
             }
         }
-        std::ranges::sort(navMeshes,
-            [](const NavMeshResource& a, const NavMeshResource& b) { return a.displayName() < b.displayName(); });
-        return navMeshes;
+        std::ranges::sort(
+            found, [](const LevelResource& a, const LevelResource& b) { return a.displayName() < b.displayName(); });
+        return found;
     }
 
-    std::vector<uint8_t> readResource(const NavMeshResource& resource) {
+    std::vector<LevelResource> findNavMeshes(const std::filesystem::path& absolutionFolder) {
+        return findLevelResources(absolutionFolder, "NMSH");
+    }
+
+    std::vector<LevelResource> findReasoningGrids(const std::filesystem::path& absolutionFolder) {
+        return findLevelResources(absolutionFolder, "AIRG");
+    }
+
+    std::vector<uint8_t> readResource(const LevelResource& resource) {
         std::ifstream file(resource.resourceLibraryPath, std::ios::binary);
         if (!file) {
             throw std::runtime_error("Could not open " + resource.resourceLibraryPath.string());
@@ -315,7 +328,8 @@ namespace AbsolutionResources {
         std::vector<uint8_t> data(resource.size);
         file.seekg(static_cast<std::streamoff>(resource.offset));
         if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-            throw std::runtime_error("Could not read the NMSH from " + resource.resourceLibraryPath.string());
+            throw std::runtime_error(
+                "Could not read the " + resource.type + " from " + resource.resourceLibraryPath.string());
         }
         return data;
     }
@@ -350,95 +364,116 @@ namespace AbsolutionResources {
         return runtime / std::filesystem::u8path(folder) / (name + "." + id.substr(extensionDot + 1));
     }
 
-    std::map<uint64_t, ResourceLocation> findResources(
-        const std::filesystem::path& absolutionFolder, const std::set<uint64_t>& resourceIds) {
-        const std::filesystem::path runtime = runtimeFolder(absolutionFolder);
-        if (runtime.empty()) {
-            throw std::runtime_error("Not a Hitman: Absolution folder, found no runtime/common/pc.layoutconfig in " +
-                absolutionFolder.string());
-        }
-        std::map<uint64_t, ResourceLocation> found;
-        if (resourceIds.empty()) {
-            return found;
-        }
-        // Every header library, the DLC's included, and every resource library by size, for the libraries whose file
-        // is not where their ID says.
-        std::vector<std::filesystem::path> headerLibraries;
-        std::multimap<uint64_t, std::filesystem::path> resourceLibrariesBySize;
-        std::error_code error;
-        for (auto file = std::filesystem::recursive_directory_iterator(
-                 runtime, std::filesystem::directory_options::skip_permission_denied, error);
-            !error && file != std::filesystem::recursive_directory_iterator(); file.increment(error)) {
-            std::error_code fileError;
-            if (!file->is_regular_file(fileError)) {
-                continue;
+    namespace {
+        /// The first resource with each runtime resource ID that @p isWanted takes, found in every header library of
+        /// the install. Stops once there are @p limit of them.
+        std::map<uint64_t, ResourceLocation> findWantedResources(const std::filesystem::path& absolutionFolder,
+            const std::function<bool(uint64_t, const ResourceHeader&)>& isWanted, const size_t limit) {
+            const std::filesystem::path runtime = runtimeFolder(absolutionFolder);
+            if (runtime.empty()) {
+                throw std::runtime_error(
+                    "Not a Hitman: Absolution folder, found no runtime/common/pc.layoutconfig in " +
+                    absolutionFolder.string());
             }
-            const std::string extension = file->path().extension().string();
-            if (extension == ".pc_headerlib") {
-                headerLibraries.push_back(file->path());
-            } else if (extension == ".pc_resourcelib") {
-                const uint64_t size = file->file_size(fileError);
-                if (!fileError) {
-                    resourceLibrariesBySize.emplace(size, file->path());
-                }
+            std::map<uint64_t, ResourceLocation> found;
+            if (limit == 0) {
+                return found;
             }
-        }
-        std::ranges::sort(headerLibraries);
-
-        for (const std::filesystem::path& headerLibraryPath : headerLibraries) {
-            HeaderLibrary headerLibrary;
-            try {
-                headerLibrary = parseHeaderLibrary(readFile(headerLibraryPath));
-            } catch (const std::runtime_error&) {
-                continue;
-            }
-            for (const Library& library : headerLibrary.libraries) {
-                std::vector<size_t> wanted;
-                for (size_t index = 0; index < library.resources.size() && index < library.resourceIds.size();
-                    ++index) {
-                    const uint64_t id = library.resourceIds[index];
-                    if (id != 0 && resourceIds.contains(id) && !found.contains(id)) {
-                        wanted.push_back(index);
-                    }
-                }
-                if (wanted.empty()) {
+            // Every header library, the DLC's included, and every resource library by size, for the libraries whose
+            // file is not where their ID says.
+            std::vector<std::filesystem::path> headerLibraries;
+            std::multimap<uint64_t, std::filesystem::path> resourceLibrariesBySize;
+            std::error_code error;
+            for (auto file = std::filesystem::recursive_directory_iterator(
+                     runtime, std::filesystem::directory_options::skip_permission_denied, error);
+                !error && file != std::filesystem::recursive_directory_iterator(); file.increment(error)) {
+                std::error_code fileError;
+                if (!file->is_regular_file(fileError)) {
                     continue;
                 }
-                const uint64_t dataSize = library.dataSize();
-                std::filesystem::path libraryPath = resourceLibraryPath(runtime, library.id);
-                if (libraryPath.empty() || !std::filesystem::is_regular_file(libraryPath, error) ||
-                    !isResourceLibrary(libraryPath, dataSize)) {
-                    libraryPath.clear();
-                    const auto [first, last] =
-                        resourceLibrariesBySize.equal_range(dataSize + resourceLibraryHeaderSize);
-                    for (auto candidate = first; candidate != last; ++candidate) {
-                        if (isResourceLibrary(candidate->second, dataSize)) {
-                            libraryPath = candidate->second;
-                            break;
+                const std::string extension = file->path().extension().string();
+                if (extension == ".pc_headerlib") {
+                    headerLibraries.push_back(file->path());
+                } else if (extension == ".pc_resourcelib") {
+                    const uint64_t size = file->file_size(fileError);
+                    if (!fileError) {
+                        resourceLibrariesBySize.emplace(size, file->path());
+                    }
+                }
+            }
+            std::ranges::sort(headerLibraries);
+
+            for (const std::filesystem::path& headerLibraryPath : headerLibraries) {
+                HeaderLibrary headerLibrary;
+                try {
+                    headerLibrary = parseHeaderLibrary(readFile(headerLibraryPath));
+                } catch (const std::runtime_error&) {
+                    continue;
+                }
+                for (const Library& library : headerLibrary.libraries) {
+                    std::vector<size_t> wanted;
+                    for (size_t index = 0; index < library.resources.size() && index < library.resourceIds.size();
+                        ++index) {
+                        const uint64_t id = library.resourceIds[index];
+                        if (id != 0 && isWanted(id, library.resources[index]) && !found.contains(id)) {
+                            wanted.push_back(index);
                         }
                     }
-                }
-                if (libraryPath.empty()) {
-                    continue;
-                }
-                std::vector<uint64_t> offsets(library.resources.size());
-                uint64_t offset = resourceLibraryHeaderSize;
-                for (size_t index = 0; index < library.resources.size(); ++index) {
-                    offsets[index] = offset;
-                    offset += storedSize(library.resources[index]);
-                }
-                for (const size_t index : wanted) {
-                    const ResourceHeader& resource = library.resources[index];
-                    const uint64_t id = library.resourceIds[index];
-                    found[id] = {
-                        id, resource.type, libraryPath, offsets[index], resource.dataSize, resource.references};
-                }
-                if (found.size() == resourceIds.size()) {
-                    return found;
+                    if (wanted.empty()) {
+                        continue;
+                    }
+                    const uint64_t dataSize = library.dataSize();
+                    std::filesystem::path libraryPath = resourceLibraryPath(runtime, library.id);
+                    if (libraryPath.empty() || !std::filesystem::is_regular_file(libraryPath, error) ||
+                        !isResourceLibrary(libraryPath, dataSize)) {
+                        libraryPath.clear();
+                        const auto [first, last] =
+                            resourceLibrariesBySize.equal_range(dataSize + resourceLibraryHeaderSize);
+                        for (auto candidate = first; candidate != last; ++candidate) {
+                            if (isResourceLibrary(candidate->second, dataSize)) {
+                                libraryPath = candidate->second;
+                                break;
+                            }
+                        }
+                    }
+                    if (libraryPath.empty()) {
+                        continue;
+                    }
+                    std::vector<uint64_t> offsets(library.resources.size());
+                    uint64_t offset = resourceLibraryHeaderSize;
+                    for (size_t index = 0; index < library.resources.size(); ++index) {
+                        offsets[index] = offset;
+                        offset += storedSize(library.resources[index]);
+                    }
+                    for (const size_t index : wanted) {
+                        const ResourceHeader& resource = library.resources[index];
+                        const uint64_t id = library.resourceIds[index];
+                        found[id] = {
+                            id, resource.type, libraryPath, offsets[index], resource.dataSize, resource.references};
+                    }
+                    if (found.size() == limit) {
+                        return found;
+                    }
                 }
             }
+            return found;
         }
-        return found;
+    } // namespace
+
+    std::map<uint64_t, ResourceLocation> findResources(
+        const std::filesystem::path& absolutionFolder, const std::set<uint64_t>& resourceIds) {
+        return findWantedResources(
+            absolutionFolder,
+            [&resourceIds](const uint64_t id, const ResourceHeader&) { return resourceIds.contains(id); },
+            resourceIds.size());
+    }
+
+    std::map<uint64_t, ResourceLocation> findResourcesOfTypes(
+        const std::filesystem::path& absolutionFolder, const std::set<std::string>& types) {
+        return findWantedResources(
+            absolutionFolder,
+            [&types](const uint64_t, const ResourceHeader& resource) { return types.contains(resource.type); },
+            std::numeric_limits<size_t>::max());
     }
 
     std::vector<uint8_t> readResource(const ResourceLocation& resource) {

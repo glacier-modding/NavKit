@@ -1,4 +1,6 @@
 #pragma once
+#include <bit>
+#include <cstdint>
 #include <utility>
 
 class dtNavMesh;
@@ -19,8 +21,24 @@ enum RecastPolyArea : unsigned char {
     /// The ends of a bridge volume, which keep their own regions so the bridge joins the navmesh at both ends.
     RECAST_POLYAREA_BRIDGE_PAD,
     /// Stairs and slopes too steep to count as flat ground, which become Steps areas in the navp.
-    RECAST_POLYAREA_STAIRS
+    RECAST_POLYAREA_STAIRS,
+    /// The first of the areas of the region boxes, one for each bit of Hitman: Absolution's ERegionMask: see
+    /// regionMaskArea. They are ground, and become areas with that mask.
+    RECAST_POLYAREA_REGION_MASK_FIRST = 16,
+    RECAST_POLYAREA_REGION_MASK_LAST = 28
 };
+
+/// The Recast area of ground that a region box gives @p regionMask, whose lowest bit counts.
+constexpr unsigned char regionMaskArea(const uint32_t regionMask) {
+    return static_cast<unsigned char>(RECAST_POLYAREA_REGION_MASK_FIRST + std::countr_zero(regionMask));
+}
+
+/// The ERegionMask of a Recast area, or 0 when the area is not a region box's.
+constexpr uint16_t regionMaskOfArea(const unsigned char area) {
+    return area >= RECAST_POLYAREA_REGION_MASK_FIRST && area <= RECAST_POLYAREA_REGION_MASK_LAST
+        ? static_cast<uint16_t>(1u << (area - RECAST_POLYAREA_REGION_MASK_FIRST))
+        : 0;
+}
 
 /// The Detour flags of a navmesh polygon.
 enum RecastPolyFlags : unsigned short {
@@ -144,6 +162,13 @@ public:
     static constexpr int stairsBorderSize(const int windowRadius, const int filterRadius) {
         return windowRadius + 4 * filterRadius;
     }
+
+    /// Marks the walkable ground that meets a stairs surface, from @p stairs, as RECAST_POLYAREA_STAIRS, for a mesh
+    /// that says what is stairs: the surfaces are rasterized on their own into stairs, over the same cells, and a span
+    /// meets one whose top is within @p climb cells of its floor. The ground of a region box becomes stairs too when
+    /// the mask of stairs is a lower bit than the box's, as the game's navmeshes give each polygon the lowest of its
+    /// masks.
+    static void markStairsSurfaces(rcCompactHeightfield& compactHeightfield, const rcHeightfield& stairs, int climb);
 
 private:
     rcContext* context = nullptr;

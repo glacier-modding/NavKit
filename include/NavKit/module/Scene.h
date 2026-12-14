@@ -44,6 +44,10 @@ public:
     void loadMeshes(const std::function<void()>& errorCallback,
         simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
 
+    /// Adds what NavKitSDKMod does not send of a Hitman: Absolution level, read from the install: the ALOC of each mesh
+    /// with collision, which goes in the meshes, and the pathfinder boxes, which are returned.
+    std::vector<Json::Entity> loadAbsolutionLevel();
+
     void loadPfBoxes(const std::function<void()>& errorCallback,
         simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
 
@@ -103,6 +107,8 @@ public:
     Json::PfBox includeBox;
     std::vector<Json::PfBox> exclusionBoxes;
     std::vector<Json::PfBox> plannerExcludedBridgeBoxes;
+    /// The boxes that give the navmesh in them an ERegionMask, in a Hitman: Absolution scene.
+    std::vector<Json::PfBox> regionBoxes;
     std::vector<Json::PfSeedPoint> pfSeedPoints;
     std::map<std::string, Json::Mati> matis;
     std::map<std::string, Json::PrimMati> primMatis;

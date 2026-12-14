@@ -58,6 +58,7 @@
 <li><object type="text/sitemap"><param name="Name" value="New Scene Mesh"><param name="Local" value="file.htm#new-scene-mesh"></object>
 <li><object type="text/sitemap"><param name="Name" value="New Voxl"><param name="Local" value="file.htm#new-voxl"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg"><param name="Local" value="file.htm#open-airg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Airg from Absolution"><param name="Local" value="file.htm#open-airg-from-absolution"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg from Rpkg"><param name="Local" value="file.htm#open-airg-from-rpkg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Bulk Generation Tool"><param name="Local" value="tools.htm#open-bulk-generation-tool"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Crmd"><param name="Local" value="file.htm#open-crmd"></object>

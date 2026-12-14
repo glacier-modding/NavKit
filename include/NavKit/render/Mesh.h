@@ -12,6 +12,10 @@
 // the navmesh.
 inline constexpr const char* WATER_MATERIAL_NAME = "NavKitWater";
 inline constexpr glm::vec4 WATER_COLOR{0.2f, 0.45f, 0.95f, 1.0f};
+// The materials of a scene mesh made of Hitman: Absolution's ALOCs, which say what is stairs. The navmesh of a scene
+// mesh with either has its stairs there, rather than where the ground is steep.
+inline constexpr const char* STAIRS_MATERIAL_NAME = "NavKitStairs";
+inline constexpr const char* COLLISION_MATERIAL_NAME = "NavKitCollision";
 
 struct Vertex {
     glm::vec3 position;

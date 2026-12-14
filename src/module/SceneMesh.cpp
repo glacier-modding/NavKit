@@ -1,5 +1,6 @@
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/RecentFiles.h"
+#include "../../include/NavKit/util/AbsolutionCollision.h"
 #include "../../include/NavKit/util/AbsolutionPrim.h"
 
 #include <SDL.h>
@@ -257,7 +258,7 @@ void SceneMesh::buildGlbFromNavp(const bool alsoLoadIntoUi, const bool includePl
     int pointCount = 1;
     for (auto section : navp.navMesh->m_aSections) {
         for (auto navGraph : section.m_aNavGraphs) {
-            for (const auto& [m_area, m_edges] : navGraph.m_areas) {
+            for (const auto& [m_area, m_edges, m_regionMask] : navGraph.m_areas) {
                 if (!includePlannerExcludedAreas &&
                     m_area->m_usageFlags == NavPower::AreaUsageFlags::AREA_PLANNER_EXCLUDED) {
                     continue;
@@ -338,13 +339,19 @@ void SceneMesh::buildSceneMeshFromScene() {
     command += "\" -b --factory-startup -P \"";
     command += FileUtil::getApplicationResourcePath("Glacier2Glb.py").string();
     command += "\" -- \""; //--debug-all
-    command += scene.loadedSceneFile;
+    // NavKit adds the ALOCs and pathfinding boxes to an Absolution scene when it loads it, so its file may lack them.
+    const bool isAbsolution = scene.game == Scene::GAME_HMA;
+    const std::string absolutionScene =
+        (std::filesystem::u8path(navKitSettings.outputFolder) / "absolution-build.nav.json").string();
+    if (isAbsolution && !scene.saveScene(absolutionScene)) {
+        errorBuilding = true;
+        return;
+    }
+    command += isAbsolution ? absolutionScene : scene.loadedSceneFile;
     command += "\" \"";
     command += (std::filesystem::u8path(navKitSettings.outputFolder) / ("output." + buildOutputFileType)).string();
     command += "\"";
-    // Absolution has no ALOCs. Its PRIM GLBs carry their own textures, so Glacier2Glb does not apply any.
-    const bool isAbsolution = scene.game == Scene::GAME_HMA;
-    if (meshTypeForBuild == ALOC && !isAbsolution) {
+    if (meshTypeForBuild == ALOC) {
         command += " ALOC ";
     } else {
         command += " PRIM ";
@@ -362,6 +369,7 @@ void SceneMesh::buildSceneMeshFromScene() {
         command += " false";
     }
 
+    // Absolution's PRIM GLBs carry their own textures, so Glacier2Glb does not apply any.
     if (applyTextures && meshTypeForBuild == PRIM && !isAbsolution) {
         command += " true";
     } else {
@@ -404,7 +412,11 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
         return;
     }
     if (Scene::getInstance().game == Scene::GAME_HMA) {
-        extractAbsolutionPrims();
+        if (meshTypeForBuild == ALOC) {
+            extractAbsolutionAlocs();
+        } else {
+            extractAbsolutionPrims();
+        }
         return;
     }
     // First Light's ALOCs, PRIMs and textures are in its own install's packages, which Rpkg scans while a First Light
@@ -539,9 +551,6 @@ void SceneMesh::extractAbsolutionPrims() {
     Menu::updateMenuState();
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
     const std::filesystem::path primFolder = std::filesystem::u8path(navKitSettings.outputFolder) / "prim";
-    if (meshTypeForBuild == ALOC) {
-        Logger::log(NK_INFO, "Hitman: Absolution has no ALOC collision meshes, so the scene mesh is built from PRIMs.");
-    }
     if (skipExtractingAlocsOrPrims) {
         Logger::log(NK_INFO, "Skipping extraction of PRIMs from the Hitman: Absolution install.");
         doneExtractingAlocsOrPrims = true;
@@ -559,7 +568,7 @@ void SceneMesh::extractAbsolutionPrims() {
             }
         }
         // The textures go into the PRIM GLBs, which Glacier2Glb's export carries into the scene mesh.
-        const bool withTextures = meshTypeForBuild == PRIM && applyTextures;
+        const bool withTextures = applyTextures;
         const AbsolutionPrim::ExtractResult result = AbsolutionPrim::extract(
             std::filesystem::u8path(navKitSettings.absolutionFolder), primHashes, primFolder, withTextures);
         for (const std::string& missing : result.missing) {
@@ -576,6 +585,50 @@ void SceneMesh::extractAbsolutionPrims() {
         }
     } catch (const std::exception& error) {
         Logger::log(NK_ERROR, "Error extracting PRIMs from the Hitman: Absolution install: %s", error.what());
+        errorExtracting = true;
+        return;
+    }
+    doneExtractingAlocsOrPrims = true;
+    Menu::updateMenuState();
+}
+
+void SceneMesh::extractAbsolutionAlocs() {
+    extractingResources = true;
+    Menu::updateMenuState();
+    const NavKitSettings& navKitSettings = NavKitSettings::getInstance();
+    const std::filesystem::path alocFolder = std::filesystem::u8path(navKitSettings.outputFolder) / "aloc";
+    if (skipExtractingAlocsOrPrims) {
+        Logger::log(NK_INFO, "Skipping extraction of ALOCs from the Hitman: Absolution install.");
+        doneExtractingAlocsOrPrims = true;
+        Menu::updateMenuState();
+        return;
+    }
+    const std::set<std::string> alocHashes = collidableAlocs(Scene::getInstance().meshes);
+    if (alocHashes.empty()) {
+        Logger::log(NK_ERROR,
+            "The scene's ALOCs are not known. Set the Hitman: Absolution directory in NavKit Settings and open the "
+            "scene again, or build the scene mesh from PRIMs.");
+        errorExtracting = true;
+        return;
+    }
+    Logger::log(NK_INFO, "Extracting %zu ALOCs from the Hitman: Absolution install.", alocHashes.size());
+    try {
+        // Earlier GLBs may be of another scene's ALOCs with the same file names, so they are replaced.
+        std::error_code removeError;
+        for (const auto& file : std::filesystem::directory_iterator(alocFolder, removeError)) {
+            if (file.path().extension() == ".glb") {
+                std::filesystem::remove(file.path(), removeError);
+            }
+        }
+        const AbsolutionCollision::ExtractResult result = AbsolutionCollision::extract(
+            std::filesystem::u8path(navKitSettings.absolutionFolder), alocHashes, alocFolder);
+        for (const std::string& missing : result.missing) {
+            Logger::log(NK_WARN, "Could not extract ALOC %s. It will be missing from the scene mesh.", missing.c_str());
+        }
+        Logger::log(NK_INFO, "Finished extracting %zu of %zu ALOCs from the Hitman: Absolution install.",
+            result.written, alocHashes.size());
+    } catch (const std::exception& error) {
+        Logger::log(NK_ERROR, "Error extracting ALOCs from the Hitman: Absolution install: %s", error.what());
         errorExtracting = true;
         return;
     }
@@ -974,6 +1027,16 @@ std::set<std::string> SceneMesh::collidablePrims(const std::vector<Json::Mesh>& 
         }
     }
     return primHashes;
+}
+
+std::set<std::string> SceneMesh::collidableAlocs(const std::vector<Json::Mesh>& meshes) {
+    std::set<std::string> alocHashes;
+    for (const Json::Mesh& mesh : meshes) {
+        if (mesh.hasCollision && hasAloc(mesh)) {
+            alocHashes.insert(mesh.alocHash);
+        }
+    }
+    return alocHashes;
 }
 
 bool SceneMesh::writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file) {

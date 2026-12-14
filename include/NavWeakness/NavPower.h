@@ -416,6 +416,9 @@ namespace NavPower {
     public:
         Binary::Area* m_area;
         std::vector<Binary::Edge*> m_edges;
+        // NavKit's: the ERegionMask that a Hitman: Absolution NMSH gives the area, but for stairs, which are its usage,
+        // or 0 for none. NavPower has no such masks, so Navp files do not hold it.
+        uint16_t m_regionMask = 0;
 
         void writeJson(std::ostream& f, std::map<Binary::Area*, uint32_t>* p_AreaPointerToIndexMap);
         void readJson(auto p_Json);

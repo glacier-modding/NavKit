@@ -14,6 +14,8 @@ bool GlbMesh::load(const std::string& fileName) {
     tris.clear();
     waterTris.clear();
     waterTriCount = 0;
+    stairsTris.clear();
+    marksStairs = false;
 
     const size_t extensionPos = fileName.find_last_of('.');
     std::string extension = extensionPos == std::string::npos ? std::string() : fileName.substr(extensionPos);
@@ -61,8 +63,12 @@ bool GlbMesh::load(const std::string& fileName) {
                 objectName = mesh->mName.C_Str();
             }
             const int firstTriangle = getTriCount();
-            const bool isWater = mesh->mMaterialIndex < scene->mNumMaterials &&
-                scene->mMaterials[mesh->mMaterialIndex]->GetName() == aiString(WATER_MATERIAL_NAME);
+            const aiString material = mesh->mMaterialIndex < scene->mNumMaterials
+                ? scene->mMaterials[mesh->mMaterialIndex]->GetName()
+                : aiString();
+            const bool isWater = material == aiString(WATER_MATERIAL_NAME);
+            const bool isStairs = material == aiString(STAIRS_MATERIAL_NAME);
+            marksStairs = marksStairs || isStairs || material == aiString(COLLISION_MATERIAL_NAME);
             for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex) {
                 const aiVector3D vertex = transform * mesh->mVertices[vertexIndex];
                 verts.insert(verts.end(), {vertex.x, vertex.y, vertex.z});
@@ -79,6 +85,7 @@ bool GlbMesh::load(const std::string& fileName) {
             }
             const int triCount = getTriCount();
             waterTris.resize(triCount, isWater ? 1 : 0);
+            stairsTris.resize(triCount, isStairs ? 1 : 0);
             if (isWater) {
                 waterTriCount += triCount - firstTriangle;
             }

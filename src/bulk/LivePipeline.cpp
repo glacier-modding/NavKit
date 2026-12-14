@@ -14,6 +14,7 @@
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/model/Nmsh.h"
+#include "../../include/NavKit/util/AbsolutionCollision.h"
 #include "../../include/NavKit/util/AbsolutionPrim.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/GridGenerator.h"
@@ -1307,15 +1308,34 @@ namespace NavKit::LivePipeline {
                 {"ALOC", "11111111", "copy", "true", "false"}, outputDirectory / "blender.log");
         }
 
-        /// Runs Glacier2Glb.py on the Hitman: Absolution scene in @p outputDirectory, which has no ALOCs, so its
-        /// geometry is the PRIM GLBs in outputDirectory/prim, with every level of detail and without textures.
+        /// Runs Glacier2Glb.py on the Hitman: Absolution scene in @p outputDirectory, whose geometry is the PRIM or
+        /// ALOC GLBs in outputDirectory/prim or aloc, whichever SceneMesh builds from.
         void runAbsolutionGlacier2Glb(const std::filesystem::path& blenderExecutable,
             const std::filesystem::path& outputDirectory, const std::filesystem::path& outputFile) {
             const std::filesystem::path blenderLog =
                 outputDirectory / (outputFile.extension() == ".blend" ? "blender_blend.log" : "blender.log");
             runBlenderScript(blenderExecutable, outputDirectory, "Glacier2Glb.py",
                 {outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME, outputFile},
-                {"PRIM", SceneMesh::getInstance().buildPrimLodsString(), "copy", "false", "false"}, blenderLog);
+                {SceneMesh::getInstance().meshTypeForBuild == ALOC ? "ALOC" : "PRIM",
+                    SceneMesh::getInstance().buildPrimLodsString(), "copy", "false", "false"},
+                blenderLog);
+        }
+
+        /// Writes outputDirectory/output.glb from the Hitman: Absolution scene and loads it into Recast.
+        void buildAndLoadAbsolutionGlb(
+            const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
+            const std::filesystem::path generatedGlb = outputDirectory / "output.glb";
+            runAbsolutionGlacier2Glb(blenderExecutable, outputDirectory, generatedGlb);
+            requireNonEmptyFile(generatedGlb, "Blender-generated GLB");
+
+            RecastAdapter& adapter = RecastAdapter::getInstance();
+            adapter.resetSettings();
+            require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
+            adapter.handleMeshChanged();
+            SceneMesh::getInstance().state.loaded = true;
+            if (Scene::getInstance().includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
+                adapter.setSceneBBoxToMesh();
+            }
         }
     } // namespace
 
@@ -1418,9 +1438,9 @@ namespace NavKit::LivePipeline {
         }
     }
 
-    std::filesystem::path buildNavp(const std::filesystem::path& outputDirectory) {
+    void buildNavMesh() {
         RecastAdapter& adapter = RecastAdapter::getInstance();
-        Scene& scene = Scene::getInstance();
+        const Scene& scene = Scene::getInstance();
         const float bboxMin[3] = {scene.bBoxPos[0] - scene.bBoxScale[0] / 2, scene.bBoxPos[1] - scene.bBoxScale[1] / 2,
             scene.bBoxPos[2] - scene.bBoxScale[2] / 2};
         const float bboxMax[3] = {scene.bBoxPos[0] + scene.bBoxScale[0] / 2, scene.bBoxPos[1] + scene.bBoxScale[1] / 2,
@@ -1434,8 +1454,13 @@ namespace NavKit::LivePipeline {
         Navp& navp = Navp::getInstance();
         navp.state.loaded = false;
         navp.loadBuiltNavMesh(adapter);
-        require(navp.state.loaded, "NavKit could not convert the Recast navmesh to a NAVP.");
+        require(navp.state.loaded && Navp::getTotalAreaCount(navp.navMesh) > 0,
+            "NavKit could not convert the Recast navmesh to a NAVP.");
+    }
 
+    std::filesystem::path buildNavp(const std::filesystem::path& outputDirectory) {
+        buildNavMesh();
+        Navp& navp = Navp::getInstance();
         const std::filesystem::path navpBinary = outputDirectory / "output.navp";
         navp.saveNavMesh(navpBinary.string(), "NAVP");
         requireNonEmptyFile(navpBinary, "Serialized NAVP");
@@ -1578,18 +1603,28 @@ namespace NavKit::LivePipeline {
         for (size_t lod = 0; lod < 8; ++lod) {
             sceneMesh.primLods[lod] = lodMask[lod] == '1';
         }
-        const std::filesystem::path generatedGlb = outputDirectory / "output.glb";
-        runAbsolutionGlacier2Glb(blenderExecutable, outputDirectory, generatedGlb);
-        requireNonEmptyFile(generatedGlb, "Blender-generated GLB");
+        buildAndLoadAbsolutionGlb(blenderExecutable, outputDirectory);
+        return extracted.missing;
+    }
 
-        RecastAdapter& adapter = RecastAdapter::getInstance();
-        adapter.resetSettings();
-        require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
-        adapter.handleMeshChanged();
-        sceneMesh.state.loaded = true;
-        if (scene.includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
-            adapter.setSceneBBoxToMesh();
-        }
+    std::vector<std::string> extractAbsolutionAlocsAndBuildGlb(const std::filesystem::path& absolutionDirectory,
+        const std::filesystem::path& blenderExecutable, const std::filesystem::path& outputDirectory) {
+        const Scene& scene = Scene::getInstance();
+        require(scene.game == Scene::GAME_HMA, "The extracted scene is not a Hitman: Absolution scene.");
+        const std::set<std::string> alocHashes = SceneMesh::collidableAlocs(scene.meshes);
+        require(!alocHashes.empty(), "The extracted scene has no ALOCs.");
+        // NavKit added the ALOCs to the scene when it loaded it, and Glacier2Glb.py reads them from its file.
+        require(scene.saveScene((outputDirectory / Scene::OUTPUT_SCENE_FILE_NAME).string()),
+            "Could not save the extracted scene with its ALOCs.");
+        const AbsolutionCollision::ExtractResult extracted =
+            AbsolutionCollision::extract(absolutionDirectory, alocHashes, outputDirectory / "aloc");
+        require(extracted.written > 0, "No ALOCs could be extracted from the Hitman: Absolution install.");
+        LogStream(LogLevel::Info) << "Extracted " << extracted.written << " of " << alocHashes.size() << " ALOCs.\n";
+        SceneMesh& sceneMesh = SceneMesh::getInstance();
+        sceneMesh.meshTypeForBuild = ALOC;
+        sceneMesh.sceneMeshBuildType = COPY;
+        sceneMesh.applyTextures = false;
+        buildAndLoadAbsolutionGlb(blenderExecutable, outputDirectory);
         return extracted.missing;
     }
 
@@ -1615,7 +1650,8 @@ namespace NavKit::LivePipeline {
     }
 
     std::filesystem::path buildNmsh(const std::filesystem::path& outputDirectory) {
-        buildNavp(outputDirectory);
+        // Not read back from a Navp, which has no region masks.
+        buildNavMesh();
         const Navp& navp = Navp::getInstance();
         const RecastNavKitTileMesh& tileMesh = *RecastAdapter::getInstance().tileMesh;
         LogStream(LogLevel::Info) << "Built " << Navp::getTotalAreaCount(navp.navMesh) << " areas with a cell size of "
