@@ -13,6 +13,8 @@
 #include <string>
 
 #include <GL/glew.h>
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/render/TextRenderer.h"
 
@@ -24,6 +26,7 @@ namespace {
     const glm::vec4 SCROLLBAR_THUMB_COLOR(1.0f, 1.0f, 1.0f, 0.25f);
     const glm::vec4 SCROLLBAR_THUMB_HOVER_COLOR(1.0f, 0.77f, 0.0f, 0.38f);
     const glm::vec4 SCROLLBAR_THUMB_DRAG_COLOR(1.0f, 0.77f, 0.0f, 0.77f);
+    const glm::vec4 SELECTION_COLOR(0.26f, 0.52f, 0.96f, 0.55f);
     constexpr int LOG_MARGIN = 20;
     constexpr int LOG_HEADER_HEIGHT = 28;
     constexpr int LOG_PADDING = 6;
@@ -31,6 +34,8 @@ namespace {
     constexpr int SCROLLBAR_WIDTH = LOG_PADDING * 2;
     /// From the top of a line's box to its text's baseline.
     constexpr int TEXT_BASELINE_OFFSET = 14;
+    /// Width of the highlight that marks a selected line break.
+    constexpr float LINE_BREAK_SELECTION_WIDTH = 5.0f;
 
     std::string fileNameFromPath(const std::string& path) {
         const size_t separator = path.find_last_of("/\\");
@@ -39,6 +44,16 @@ namespace {
 
     bool inRect(const int px, const int py, const int x, const int y, const int width, const int height) {
         return px >= x && px <= x + width && py >= y && py <= y + height;
+    }
+
+    /// The caret nearest @p x, from TextRenderer::screenTextCaretPositions.
+    int columnAt(const std::vector<float>& carets, const float x) {
+        for (size_t i = 0; i + 1 < carets.size(); ++i) {
+            if (x < (carets[i] + carets[i + 1]) * 0.5f) {
+                return static_cast<int>(i);
+            }
+        }
+        return static_cast<int>(carets.size()) - 1;
     }
 } // namespace
 
@@ -137,8 +152,9 @@ void Gui::drawLog() {
 
     // The scrollbar, shown when the lines overflow. Its thumb can be dragged and the wheel scrolls over the area.
     const bool leftDown = inputHandler.leftMouseDown;
+    const bool leftPressed = leftDown && !leftMouseWasDown;
+    const int trackX = areaX + areaWidth - LOG_PADDING * 3 + LOG_PADDING / 2;
     if (maxScroll > 0) {
-        const int trackX = areaX + areaWidth - LOG_PADDING * 3 + LOG_PADDING / 2;
         const int trackHeight = viewHeight;
         const int thumbHeight = std::max(1, trackHeight * viewHeight / contentHeight);
         const int thumbRange = trackHeight - thumbHeight;
@@ -147,7 +163,7 @@ void Gui::drawLog() {
         }
         const auto thumbY = [&] { return viewBottom + thumbRange - thumbRange * logScroll / maxScroll; };
         const bool overThumb = inRect(mouseX, mouseY, trackX, thumbY(), SCROLLBAR_WIDTH, thumbHeight);
-        if (leftDown && !leftMouseWasDown && overThumb) {
+        if (leftPressed && overThumb) {
             draggingScrollbar = true;
             dragStartMouseY = mouseY;
             dragStartScroll = logScroll;
@@ -170,20 +186,105 @@ void Gui::drawLog() {
         logScroll = 0;
         draggingScrollbar = false;
     }
+
+    // Text is selected by dragging over it with the left mouse button, and copied with Ctrl+C (Cmd+C on macOS).
+    const int textX = areaX + LOG_PADDING;
+    const int lineCount = static_cast<int>(logBuffer.size());
+    const int firstLogLine = totalLogCount - lineCount;
+    const auto positionAt = [&](const int x, const int y) {
+        const int fromTop = viewTop + logScroll - std::clamp(y, viewBottom, viewTop - 1);
+        const int index = std::clamp(fromTop / lineHeight, 0, lineCount - 1);
+        const std::vector<float> carets = text.screenTextCaretPositions(logBuffer[index]);
+        return LogPosition{firstLogLine + index, columnAt(carets, static_cast<float>(x - textX))};
+    };
+    if (leftPressed && !draggingScrollbar) {
+        const bool overText = lineCount > 0 && inRect(mouseX, mouseY, areaX, viewBottom, trackX - areaX, viewHeight);
+        selectingLog = overText;
+        selectionAnchor = selectionEnd = overText ? positionAt(mouseX, mouseY) : LogPosition{};
+    }
+    if (selectingLog && leftDown && lineCount > 0) {
+        // Dragging past the top or bottom of the view scrolls it.
+        if (mouseY >= viewTop) {
+            logScroll = std::max(0, logScroll - LOG_SCROLL_STEP / 2);
+        } else if (mouseY < viewBottom) {
+            logScroll = std::min(maxScroll, logScroll + LOG_SCROLL_STEP / 2);
+        }
+        selectionEnd = positionAt(mouseX, mouseY);
+    } else {
+        selectingLog = false;
+    }
+    // A drag that started in the log keeps the mouse from selecting in the scene when it is released outside it.
+    mouseOverMenu = mouseOverMenu || selectingLog || draggingScrollbar;
     leftMouseWasDown = leftDown;
     text.flushScreen();
 
-    // Only the visible lines are drawn, clipped to the view.
-    const int textX = areaX + LOG_PADDING;
+    // Only the visible lines are drawn, clipped to the view, over the selection's highlight.
+    const LogPosition selectionStart = std::min(selectionAnchor, selectionEnd);
+    const LogPosition selectionStop = std::max(selectionAnchor, selectionEnd);
     const int firstLine = std::max(0, logScroll / lineHeight);
-    const int lastLine = std::min(static_cast<int>(logBuffer.size()), (logScroll + viewHeight) / lineHeight + 1);
+    const int lastLine = std::min(lineCount, (logScroll + viewHeight) / lineHeight + 1);
     for (int i = firstLine; i < lastLine; ++i) {
         const int lineTop = viewTop + logScroll - i * lineHeight;
-        text.addScreenText(static_cast<float>(textX), static_cast<float>(lineTop - TEXT_BASELINE_OFFSET), logBuffer[i],
-            LOG_TEXT_COLOR);
+        const std::string& line = logBuffer[i];
+        if (const int logLine = firstLogLine + i;
+            selectionStart != selectionStop && logLine >= selectionStart.line && logLine <= selectionStop.line) {
+            const std::vector<float> carets = text.screenTextCaretPositions(line);
+            const int lastColumn = static_cast<int>(line.size());
+            const int from = logLine == selectionStart.line ? std::min(selectionStart.column, lastColumn) : 0;
+            const int to = logLine == selectionStop.line ? std::min(selectionStop.column, lastColumn) : lastColumn;
+            const float left = carets[from];
+            const float right = carets[to] + (logLine == selectionStop.line ? 0.0f : LINE_BREAK_SELECTION_WIDTH);
+            if (right > left) {
+                text.addScreenRect(static_cast<float>(textX) + left, static_cast<float>(lineTop - lineHeight),
+                    right - left, static_cast<float>(lineHeight), 0.0f, SELECTION_COLOR);
+            }
+        }
+        text.addScreenText(
+            static_cast<float>(textX), static_cast<float>(lineTop - TEXT_BASELINE_OFFSET), line, LOG_TEXT_COLOR);
     }
     glEnable(GL_SCISSOR_TEST);
     glScissor(textX, viewBottom, areaWidth - LOG_PADDING * 4, viewHeight);
     text.flushScreen();
     glDisable(GL_SCISSOR_TEST);
+}
+
+bool Gui::copyLogSelection() {
+    const LogPosition start = std::min(selectionAnchor, selectionEnd);
+    const LogPosition stop = std::max(selectionAnchor, selectionEnd);
+    if (start == stop) {
+        return false;
+    }
+    std::string selected;
+    {
+        Logger& logger = Logger::getInstance();
+        std::lock_guard lock(logger.getLogMutex());
+        const std::deque<std::string>& logBuffer = logger.getLogBuffer();
+        const int firstLogLine = logger.getLogCount() - static_cast<int>(logBuffer.size());
+        // Lines that have left the buffer since they were selected are gone.
+        for (int logLine = std::max(start.line, firstLogLine); logLine <= stop.line; ++logLine) {
+            const int index = logLine - firstLogLine;
+            if (index >= static_cast<int>(logBuffer.size())) {
+                break;
+            }
+            const std::string& line = logBuffer[index];
+            const size_t from = logLine == start.line ? std::min(static_cast<size_t>(start.column), line.size()) : 0;
+            const size_t to =
+                logLine == stop.line ? std::min(static_cast<size_t>(stop.column), line.size()) : line.size();
+            selected.append(line, from, to - from);
+            if (logLine != stop.line) {
+                selected += '\n';
+            }
+        }
+    }
+    if (selected.empty() || !wxTheClipboard->Open()) {
+        return false;
+    }
+    wxString clipboardText = wxString::FromUTF8(selected);
+    if (clipboardText.empty()) {
+        // Not valid UTF-8, as when the selection splits a character.
+        clipboardText = wxString::From8BitData(selected.data(), selected.size());
+    }
+    wxTheClipboard->SetData(new wxTextDataObject(clipboardText));
+    wxTheClipboard->Close();
+    return true;
 }

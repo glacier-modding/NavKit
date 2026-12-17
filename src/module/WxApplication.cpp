@@ -168,7 +168,7 @@ void MainFrame::onCanvasMouseWheel(wxMouseEvent& event) {
 }
 
 void MainFrame::onCanvasKeyDown(wxKeyEvent& event) {
-    if (!InputHandler::getInstance().handleKeyDown(event.GetKeyCode(), event.AltDown())) {
+    if (!InputHandler::getInstance().handleKeyDown(event.GetKeyCode(), event.AltDown(), event.ControlDown())) {
         event.Skip();
     }
 }

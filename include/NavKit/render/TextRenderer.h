@@ -34,6 +34,9 @@ public:
     void destroy();
 
     void addScreenText(float x, float y, std::string_view text, const glm::vec4& color);
+    /// Where each character of @p text starts when drawn by addScreenText, in pixels from the text's x, followed by
+    /// where the text ends: text.size() + 1 positions.
+    [[nodiscard]] std::vector<float> screenTextCaretPositions(std::string_view text) const;
     void addScreenRect(float x, float y, float width, float height, float radius, const glm::vec4& color);
     /// Draws the queued rectangles, then the queued text over them.
     void flushScreen();

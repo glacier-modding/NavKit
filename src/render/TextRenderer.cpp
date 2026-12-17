@@ -121,6 +121,27 @@ void TextRenderer::addScreenText(float x, const float y, const std::string_view 
     }
 }
 
+std::vector<float> TextRenderer::screenTextCaretPositions(const std::string_view text) const {
+    std::vector<float> positions;
+    positions.reserve(text.size() + 1);
+    float x = 0.0f;
+    for (const char character : text) {
+        positions.push_back(x);
+        if (!screenFont.texture) {
+            continue;
+        }
+        // Advances as addScreenText does.
+        const int c = static_cast<unsigned char>(character);
+        if (c == '\t') {
+            x = advanceTab(x, 0.0f);
+        } else if (c >= FIRST_CHAR && c < FIRST_CHAR + CHAR_COUNT) {
+            x += screenFont.glyphs[c - FIRST_CHAR].xadvance;
+        }
+    }
+    positions.push_back(x);
+    return positions;
+}
+
 void TextRenderer::addScreenRect(float x, float y, float width, float height, float radius, const glm::vec4& color) {
     // Inset by half a pixel so the fringe straddles the rectangle's edge.
     x += 0.5f;

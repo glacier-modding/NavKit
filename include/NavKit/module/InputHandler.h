@@ -29,8 +29,9 @@ public:
     /// rotation is the wxMouseEvent wheel rotation and delta the amount of rotation that makes up one wheel notch.
     void handleMouseWheel(int rotation, int delta);
 
-    /// keyCode is a wxWidgets key code. Both return true when the key was consumed.
-    bool handleKeyDown(int keyCode, bool altDown);
+    /// keyCode is a wxWidgets key code. Both return true when the key was consumed. controlDown is Ctrl, or Cmd on
+    /// macOS.
+    bool handleKeyDown(int keyCode, bool altDown, bool controlDown);
 
     bool handleKeyUp(int keyCode);
 

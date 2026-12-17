@@ -203,7 +203,10 @@ void InputHandler::handleMouseWheel(const int rotation, const int delta) {
     }
 }
 
-bool InputHandler::handleKeyDown(const int keyCode, const bool altDown) {
+bool InputHandler::handleKeyDown(const int keyCode, const bool altDown, const bool controlDown) {
+    if (controlDown && !altDown && keyCode == 'C') {
+        return Gui::getInstance().copyLogSelection();
+    }
     // Movement keys are tracked from the canvas's own key events rather than polled: polling the keyboard state
     // needs the Input Monitoring permission on macOS.
     if (const int index = movementKeyIndex(keyCode); index != -1) {
