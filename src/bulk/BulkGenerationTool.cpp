@@ -1,4 +1,4 @@
-// NavKit Bulk Generation Tool: generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of vanilla missions and
+// NavKit Bulk Generation Tool: generates NAVP, AIRG, CRMD, GFXF and SCDA files for a queue of missions, old or new, and
 // writes them in the Simple Mod Framework layout <game files output>/<chunk>/<mission>/<hash>.<type>, and can keep each
 // mission's source files in a separate folder. When the game files output folder is an SMF mod's content folder, it
 // deploys the mod and verifies the deployed files once the queue is finished. It also makes the files that a mod shared
@@ -56,6 +56,7 @@
 #include <wx/stattext.h>
 #include <wx/stdpaths.h>
 #include <wx/textctrl.h>
+#include <wx/textdlg.h>
 #include <wx/timer.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -316,6 +317,12 @@ namespace {
                                    "the list, which the tool loads when it opens. Scan again after a game update.");
             missionsBox->Add(scanButton, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
             scanButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { startScan(); });
+            addNewMissionButton = new wxButton(missionsBox->GetStaticBox(), wxID_ANY, "Add New Mission...");
+            addNewMissionButton->SetToolTip("Lists a brand-new mission, such as one a mod adds, by its scene path. "
+                                            "Deploy the mod first. A scene with no NAVP or AIRG gets new ones, named "
+                                            "after the scene. Select a new mission and press Delete to remove it.");
+            missionsBox->Add(addNewMissionButton, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+            addNewMissionButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { onAddNewMission(); });
             middle->Add(missionsBox, 1, wxEXPAND | wxRIGHT, 8);
 
             auto* buttons = new wxBoxSizer(wxVERTICAL);
@@ -394,6 +401,13 @@ namespace {
                 event.Skip();
             });
             missionList->Bind(wxEVT_LISTBOX_DCLICK, &BulkGenerationFrame::onAddToQueue, this);
+            missionList->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& event) {
+                if (event.GetKeyCode() == WXK_DELETE) {
+                    removeSelectedNewMissions();
+                    return;
+                }
+                event.Skip();
+            });
             queueList->Bind(wxEVT_LISTBOX_DCLICK, &BulkGenerationFrame::onRemoveFromQueue, this);
             logLevelChoice->Bind(wxEVT_RADIOBOX, [this](wxCommandEvent&) {
                 logLevel = logLevelChoice->GetSelection();
@@ -617,6 +631,7 @@ namespace {
                 std::string(toolSettings.GetValue(settingsSection, "keepSceneFiles", "false")) == "true");
             saveProjectsCheck->SetValue(
                 std::string(toolSettings.GetValue(settingsSection, "saveProjects", "false")) == "true");
+            newMissionScenes = NavKit::Bulk::splitScenePaths(toolSettings.GetValue(settingsSection, "newMissions", ""));
             const int level = std::clamp(std::atoi(toolSettings.GetValue(settingsSection, "logLevel", "0")), 0, 2);
             logLevelChoice->SetSelection(level);
             logLevel = level;
@@ -644,6 +659,7 @@ namespace {
             setValue("keepSceneFiles", keepSceneFilesCheck->GetValue() ? "true" : "false");
             setValue("saveProjects", saveProjectsCheck->GetValue() ? "true" : "false");
             setValue("logLevel", std::to_string(logLevelChoice->GetSelection()));
+            setValue("newMissions", NavKit::Bulk::joinScenePaths(newMissionScenes));
             if (toolSettings.SaveFile(toolSettingsPath().c_str()) < 0) {
                 Logger::log(NK_ERROR, "Could not save %s.", toolSettingsPath().string().c_str());
             }
@@ -707,6 +723,7 @@ namespace {
             const bool busy = scanning || running || !loaded || closing;
             startButton->Enable(!busy);
             scanButton->Enable(!busy);
+            addNewMissionButton->Enable(!scanning && loaded && !closing);
             pauseButton->Enable(running && !filling && !pauseRequested && !closing);
             GetMenuBar()->Enable(BulkToolMenu::ID_NAVKIT_SETTINGS, !busy);
             GetMenuBar()->Enable(BulkToolMenu::ID_BULK_TOOL_SETTINGS, !busy);
@@ -763,6 +780,78 @@ namespace {
             if (added > 0) {
                 logOperation("Added " + std::to_string(added) + " missions to the queue.");
             }
+        }
+
+        bool isNewMission(const std::string& scene) const {
+            return std::ranges::find(newMissionScenes, NavKit::Bulk::toLower(scene)) != newMissionScenes.end() &&
+                std::ranges::none_of(scannedMissions, [&scene](const Mission& mission) {
+                    return NavKit::Bulk::toLower(mission.scene) == NavKit::Bulk::toLower(scene);
+                });
+        }
+
+        /// Lists a mission the scan does not find, such as one a mod adds, by the scene path the user types.
+        void onAddNewMission() {
+            wxTextEntryDialog dialog(this,
+                "The scene of the new mission, such as assembly:/_pro/scenes/missions/mymod/scene_mymission.entity.\n\n"
+                "Deploy the mod that adds it first, so its scene is in the game's RPKG files. If the scene references "
+                "no NAVP or AIRG, NavKit makes new ones named after the scene and logs which properties to set to "
+                "them.",
+                "Add New Mission");
+            while (dialog.ShowModal() == wxID_OK) {
+                const std::optional<std::string> scene =
+                    NavKit::Bulk::scenePathFromInput(dialog.GetValue().utf8_string());
+                if (!scene) {
+                    wxMessageBox("That is not a scene path. Give the scene's IOI path, starting with assembly:/.",
+                        "Add New Mission", wxOK | wxICON_WARNING, this);
+                    continue;
+                }
+                addNewMissions({*scene}, true);
+                return;
+            }
+        }
+
+        /// Lists @p scenes as new missions, keeping them in the settings, and selects them; with @p log, says so.
+        void addNewMissions(const std::vector<std::string>& scenes, const bool log) {
+            for (const std::string& scene : scenes) {
+                if (listedScenes.contains(scene)) {
+                    if (log) {
+                        logOperation(scene + " is already listed.");
+                    }
+                } else {
+                    newMissionScenes.push_back(scene);
+                    if (log) {
+                        logOperation("Added the new mission " + scene + ".");
+                    }
+                }
+            }
+            saveSettings();
+            showMissions(scannedMissions);
+            missionList->DeselectAll();
+            for (unsigned index = 0; index < missions.size(); ++index) {
+                if (std::ranges::find(scenes, NavKit::Bulk::toLower(missions[index].scene)) != scenes.end()) {
+                    missionList->SetSelection(static_cast<int>(index));
+                    missionList->EnsureVisible(static_cast<int>(index));
+                }
+            }
+        }
+
+        /// Takes the selected missions that were added with Add New Mission off the list.
+        void removeSelectedNewMissions() {
+            wxArrayInt selections;
+            missionList->GetSelections(selections);
+            std::set<std::string> removed;
+            for (const int index : selections) {
+                if (const std::string& scene = missions[static_cast<size_t>(index)].scene; isNewMission(scene)) {
+                    removed.insert(NavKit::Bulk::toLower(scene));
+                }
+            }
+            if (removed.empty()) {
+                return;
+            }
+            std::erase_if(newMissionScenes, [&removed](const std::string& scene) { return removed.contains(scene); });
+            saveSettings();
+            showMissions(scannedMissions);
+            logOperation("Removed " + std::to_string(removed.size()) + " new missions from the Mission Selector.");
         }
 
         void onRemoveFromQueue(wxCommandEvent&) {
@@ -1040,7 +1129,9 @@ namespace {
         /// Lists @p found in the Mission Selector by scene IOI path, sorted by that path.
         void showMissions(std::vector<Mission> found) {
             NavKit::Bulk::sortMissionsByScene(found);
-            missions = std::move(found);
+            scannedMissions = found;
+            // With the new missions added by hand, which no scan finds.
+            missions = NavKit::Bulk::withNewMissions(std::move(found), newMissionScenes);
             listedScenes.clear();
             for (const Mission& mission : missions) {
                 listedScenes.insert(NavKit::Bulk::toLower(mission.scene));
@@ -1048,7 +1139,8 @@ namespace {
             missionList->Freeze();
             missionList->Clear();
             for (const Mission& mission : missions) {
-                missionList->Append(wxString::FromUTF8(mission.scene));
+                missionList->Append(
+                    wxString::FromUTF8(mission.scene + (isNewMission(mission.scene) ? "  (new mission)" : "")));
             }
             missionList->Thaw();
             fitListsToPaths();
@@ -1097,7 +1189,7 @@ namespace {
             std::ostringstream scanned;
             scanned << std::put_time(&local, "%Y-%m-%d %H:%M");
             NavKit::Bulk::MissionScan scan{utf8(hitmanDirectory), scanned.str(), {}};
-            for (const Mission& mission : missions) {
+            for (const Mission& mission : scannedMissions) {
                 scan.scenes.push_back(mission.scene);
             }
             std::ofstream file(missionScanPath(), std::ios::binary | std::ios::trunc);
@@ -1157,6 +1249,10 @@ namespace {
             }
             if (automation.sourceDirectory) {
                 sourceDirectory = wxString::FromUTF8(*automation.sourceDirectory);
+            } else if (automation.outputDirectory) {
+                // The source files go beside the game files given on the command line, not those saved before.
+                sourceDirectory = wxString::FromUTF8(
+                    utf8(NavKit::Bulk::defaultSourceDirectory(std::filesystem::u8path(*automation.outputDirectory))));
             }
             if (automation.smfV3Directory) {
                 useSmfV3 = true;
@@ -1170,13 +1266,24 @@ namespace {
             }
             // Missions are queued in the order of the --queue arguments.
             std::vector<std::string> unmatched;
-            const std::vector<Mission> toQueue =
-                NavKit::Bulk::missionsForQueueArguments(missions, automation.queue, unmatched);
+            NavKit::Bulk::missionsForQueueArguments(missions, automation.queue, unmatched);
+            // A whole scene path that no listed mission matches is a brand-new mission.
+            std::vector<std::string> newScenes;
             for (const std::string& argument : unmatched) {
-                appendLog(LogLevel::Warning, "No mission matches --queue " + argument + ".");
+                if (const std::optional<std::string> scene = NavKit::Bulk::scenePathFromInput(argument)) {
+                    newScenes.push_back(*scene);
+                } else {
+                    appendLog(LogLevel::Warning, "No mission matches --queue " + argument + ".");
+                }
             }
-            if (!toQueue.empty()) {
-                addToQueue(toQueue);
+            if (!newScenes.empty()) {
+                addNewMissions(newScenes, true);
+            }
+            std::vector<std::string> ignored;
+            if (const std::vector<Mission> queued =
+                    NavKit::Bulk::missionsForQueueArguments(missions, automation.queue, ignored);
+                !queued.empty()) {
+                addToQueue(queued);
             }
             if (!automation.fillMods.empty()) {
                 startFillingMods(automation.fillMods);
@@ -1560,6 +1667,7 @@ namespace {
         wxCheckBox* saveProjectsCheck = nullptr;
         wxListBox* missionList = nullptr;
         wxButton* scanButton = nullptr;
+        wxButton* addNewMissionButton = nullptr;
         wxListBox* queueList = nullptr;
         wxListBox* lastFocusedList = nullptr;
         wxButton* startButton = nullptr;
@@ -1571,7 +1679,12 @@ namespace {
 
         std::filesystem::path hitmanDirectory;
         std::filesystem::path blenderExecutable;
+        /// The missions listed in the Mission Selector: the scan's and the new ones.
         std::vector<Mission> missions;
+        /// The missions the last scan found.
+        std::vector<Mission> scannedMissions;
+        /// The scenes of the missions added with Add New Mission, in lower case.
+        std::vector<std::string> newMissionScenes;
         std::set<std::string> listedScenes;
         std::mutex queueMutex;
         std::vector<Mission> queue;

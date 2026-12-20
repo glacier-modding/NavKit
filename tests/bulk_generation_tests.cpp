@@ -522,6 +522,57 @@ namespace {
         checkEqual(joined(unmatched), "no_such_scene, ", "the arguments that matched nothing");
     }
 
+    void testScenePathFromInput() {
+        const std::string scene = "assembly:/_pro/scenes/missions/mymod/scene_mymission.entity";
+        checkEqual(scenePathFromInput(scene).value_or("-"), scene, "a scene path is kept");
+        checkEqual(scenePathFromInput("  ASSEMBLY:/_pro/scenes/missions/MyMod/scene_mymission \n").value_or("-"), scene,
+            "without .entity, in another case and with spaces");
+        checkEqual(scenePathFromInput("\"[" + scene + "].pc_entitytemplate\"").value_or("-"), scene,
+            "as a quoted IOI path with its brackets and extension");
+        check(!scenePathFromInput("").has_value(), "nothing is no scene");
+        check(!scenePathFromInput("skunk").has_value(), "part of a path is no scene");
+        check(!scenePathFromInput("assembly:/").has_value(), "the prefix alone is no scene");
+        check(!scenePathFromInput("[" + scene + "].pc_navp").has_value(), "another resource type is no scene");
+        check(!scenePathFromInput("assembly:/a|b.entity").has_value(), "a path with the list separator is refused");
+    }
+
+    void testNewMissions() {
+        const std::string mine = "assembly:/_pro/scenes/missions/mymod/scene_mymission.entity";
+        const std::vector<std::string> scenes = splitScenePaths(" " + mine + "||bad|" + arrival + "|" + mine);
+        checkEqual(joined(scenes), joined({mine, arrival}), "split keeps each scene path once and skips bad ones");
+        checkEqual(joinScenePaths(scenes), mine + "|" + arrival, "joined with |");
+        check(splitScenePaths("").empty(), "an empty setting has no scenes");
+
+        const std::vector<Mission> listed = withNewMissions(sampleMissions(), {mine, toUpper(arrival)});
+        checkEqual(listed.size(), sampleMissions().size() + 1, "a scene the scan lists is not added again");
+        const auto added =
+            std::ranges::find_if(listed, [&mine](const Mission& mission) { return mission.scene == mine; });
+        check(added != listed.end(), "the new mission is listed");
+        checkEqual(added->name, "mymod: scene_mymission", "named as a mission of an unknown location");
+        std::vector<Mission> sorted = listed;
+        sortMissionsByScene(sorted);
+        checkEqual(joined(scenesOf(listed)), joined(scenesOf(sorted)), "the list stays sorted by scene");
+    }
+
+    void testNewSceneResourcePath() {
+        const std::string scene = "assembly:/_pro/scenes/missions/MyMod/scene_mymission.entity";
+        checkEqual(newSceneResourcePath(scene, "NAVP"),
+            "[assembly:/_pro/scenes/missions/mymod/scene_mymission.navp].pc_navp", "a new NAVP");
+        checkEqual(newSceneResourcePath(scene, "AIRG"),
+            "[assembly:/_pro/scenes/missions/mymod/scene_mymission_scene.airg].pc_airg", "a new AIRG");
+        // The game names its own NAVPs and AIRGs this way; NavKit's hash list has Arrival's.
+        const std::string arrivalNavp = newSceneResourcePath(arrival, "NAVP");
+        check(arrivalNavp.starts_with("[assembly:/_pro/scenes/missions/") && arrivalNavp.ends_with(".navp].pc_navp"),
+            "named like the game's");
+        bool threw = false;
+        try {
+            (void)newSceneResourcePath(scene, "CRMD");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check(threw, "no other type is named after a scene");
+    }
+
     // ------------------------------------------------------------------------------------- saved mission scan
 
     void testMissionScanRoundTrip() {
@@ -863,6 +914,9 @@ int main() {
     runTest("append to queue", testAppendToQueue);
     runTest("move queued missions", testMoveQueued);
     runTest("--queue arguments", testMissionsForQueueArguments);
+    runTest("scene path from input", testScenePathFromInput);
+    runTest("new missions", testNewMissions);
+    runTest("new scene resource path", testNewSceneResourcePath);
     runTest("mission scan round trip", testMissionScanRoundTrip);
     runTest("mission scan rejects", testMissionScanRejects);
     runTest("launch through the main menu", testLaunchThroughMainMenu);

@@ -28,6 +28,9 @@ namespace NavKit::Bulk {
         std::string type;
         std::string chunk;
         std::set<std::string> ownerTblus;
+        /// False for a resource the scene references that is not in the game's RPKGs, as a brand-new mission that a
+        /// mod adds may reference the NAVP and AIRG that NavKit is to make for it. It has no chunk.
+        bool inGame = true;
     };
 
     struct GeneratedFile {
@@ -126,7 +129,8 @@ namespace NavKit::Bulk {
     std::optional<ResourceInfo> getResourceInfo(const std::string& hash);
 
     /// Walks the scene's entity templates and returns the NAVPs, AIRGs, CRMDs and GFXFs they reference, with the TBLUs
-    /// of the templates that reference each CRMD (a crowd's TBLU, as the scene JSON gives it).
+    /// of the templates that reference each CRMD (a crowd's TBLU, as the scene JSON gives it). One that is not in the
+    /// game's RPKGs is returned with inGame false.
     std::vector<SceneResource> findSceneResources(const std::string& sceneHash);
 
     /// The mission scene NavKit's hash list names a NAVP, AIRG or GFXF after ("<scene>.navp", "<scene>_scene.airg" or
@@ -142,6 +146,10 @@ namespace NavKit::Bulk {
     /// RPKGs. Fills @p claimed, when given, with the hashes of the NAVPs and AIRGs these scenes use.
     std::vector<DiscoveredMission> discoverMissions(
         std::set<std::string>* claimed = nullptr, const std::function<void(size_t done, size_t total)>& progress = {});
+
+    /// The IOI path NavKit names a new NAVP or AIRG of a scene by, as the game names its own:
+    /// [<scene>.navp].pc_navp and [<scene>_scene.airg].pc_airg, in lower case, for scene <scene>.entity.
+    std::string newSceneResourcePath(const std::string& scenePath, const std::string& type);
 
     /// "The Showstopper" for a story mission, otherwise "<location>: <scene>", as the demo mod names missions.
     std::string missionDisplayName(const std::string& scenePath);
@@ -175,7 +183,9 @@ namespace NavKit::Bulk {
     void clearMissionFolders(const std::filesystem::path& contentDirectory, const Mission& mission);
 
     /// Generates the selected file types for one mission into the content folder. A NAVP or AIRG named after another
-    /// scene in @p listedScenes is left to that mission. Throws when the mission cannot be generated.
+    /// scene in @p listedScenes is left to that mission. A brand-new mission, one that a deployed mod adds, gets a new
+    /// NAVP and AIRG, named by newSceneResourcePath and written with their SMF metadata, when its scene references
+    /// none or references those names before they are in the game. Throws when the mission cannot be generated.
     void generateMission(const GenerationOptions& options, const Mission& mission,
         const std::set<std::string>& listedScenes, const std::filesystem::path& workDirectory, MissionResult& result,
         const PhaseCallback& onPhase = {});

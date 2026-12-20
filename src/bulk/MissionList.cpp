@@ -98,6 +98,63 @@ namespace NavKit::Bulk {
         return named;
     }
 
+    std::optional<std::string> scenePathFromInput(const std::string& input) {
+        const size_t first = input.find_first_not_of(" \t\r\n\"");
+        if (first == std::string::npos) {
+            return std::nullopt;
+        }
+        std::string path = toLower(input.substr(first, input.find_last_not_of(" \t\r\n\"") - first + 1));
+        if (path.starts_with('[')) {
+            const size_t close = path.find(']');
+            if (close == std::string::npos || path.substr(close) != "].pc_entitytemplate") {
+                return std::nullopt;
+            }
+            path = path.substr(1, close - 1);
+        }
+        if (path.ends_with(".entity")) {
+            path.resize(path.size() - std::string_view(".entity").size());
+        }
+        constexpr std::string_view prefix = "assembly:/";
+        if (!path.starts_with(prefix) || path.size() == prefix.size() || path.ends_with('/') ||
+            path.find_first_of("[]|\t\r\n") != std::string::npos) {
+            return std::nullopt;
+        }
+        return path + ".entity";
+    }
+
+    std::string joinScenePaths(const std::vector<std::string>& scenes) {
+        std::string joined;
+        for (const std::string& scene : scenes) {
+            joined += (joined.empty() ? "" : "|") + scene;
+        }
+        return joined;
+    }
+
+    std::vector<std::string> splitScenePaths(const std::string& joined) {
+        std::vector<std::string> scenes;
+        size_t start = 0;
+        while (start <= joined.size()) {
+            const size_t end = std::min(joined.find('|', start), joined.size());
+            if (const std::optional<std::string> scene = scenePathFromInput(joined.substr(start, end - start));
+                scene && std::ranges::find(scenes, *scene) == scenes.end()) {
+                scenes.push_back(*scene);
+            }
+            start = end + 1;
+        }
+        return scenes;
+    }
+
+    std::vector<Mission> withNewMissions(std::vector<Mission> scanned, const std::vector<std::string>& newScenes) {
+        for (const std::string& scene : newScenes) {
+            if (std::ranges::none_of(
+                    scanned, [&scene](const Mission& mission) { return toLower(mission.scene) == toLower(scene); })) {
+                scanned.push_back({missionDisplayName(scene), scene});
+            }
+        }
+        sortMissionsByScene(scanned);
+        return scanned;
+    }
+
     bool isInsideDirectory(const std::filesystem::path& path, const std::filesystem::path& directory) {
         std::error_code error;
         const std::filesystem::path fullPath = std::filesystem::weakly_canonical(path, error);

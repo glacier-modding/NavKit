@@ -1,0 +1,13 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>New missions</title>
+</head>
+<body>
+<h1>New missions</h1>
+<p>The scan lists only the game's own missions. To generate files for a brand-new mission, such as one a mod adds, first deploy the mod so its scene is in the game's RPKG files, then press Add New Mission under the Mission Selector and give the scene's IOI path, such as assembly:/_pro/scenes/missions/mymod/scene_mymission.entity. The .entity can be left off, and [assembly:/...entity].pc_entitytemplate works too. The mission is listed with "(new mission)" after it and stays listed, saved in NavKitBulkGeneration.ini, until you select it and press Delete. Queue it and press Start like any other mission.</p>
+<p>A new mission's files are written to the chunk of its scene. Files that replace resources the scene already uses keep those resources' hashes. When the scene references no NAVP or AIRG, NavKit makes new ones, named after the scene as the game names its own: [&lt;scene&gt;.navp].pc_navp and [&lt;scene&gt;_scene.airg].pc_airg. They are written with the metadata Simple Mod Framework needs to add a resource (.meta.json, or .metadata.json for SMF v3), and a warning names the property to set to each: m_NavpowerResourceID of the scene's ZPathfinderConfiguration for the NAVP, and m_pGrid of its ZReasoningGridConfigEntity for the AIRG. A scene that already references those paths before they are in the game gets them made the same way. With Brick ticked, the brick uses them too.</p>
+<p>A new mission has no official map or crowd maps to match, so a CRMD is generated only for a crowd whose CRMD is in the game, and a GFXF only when the scene uses a map of its own. Voxel spaces and scatter boxes are built as for any mission.</p>
+<p>On the command line, a --queue argument that is a whole scene path no listed mission matches adds that scene as a new mission and queues it.</p>
+</body>
+</html>

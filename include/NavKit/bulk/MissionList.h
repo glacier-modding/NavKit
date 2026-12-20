@@ -26,6 +26,19 @@ namespace NavKit::Bulk {
     std::vector<Mission> missionsForQueueArguments(const std::vector<Mission>& missions,
         const std::vector<std::string>& arguments, std::vector<std::string>& unmatched);
 
+    /// The scene IOI path in @p input, in lower case as the Mission Selector lists scenes:
+    /// assembly:/.../<scene>.entity. It may be given with or without .entity, or as
+    /// [assembly:/.../<scene>.entity].pc_entitytemplate, and with spaces around it. Nothing when it is not an assembly
+    /// path.
+    std::optional<std::string> scenePathFromInput(const std::string& input);
+
+    /// The scenes of the missions added with Add New Mission, as the tool's settings keep them: joined with '|'.
+    std::string joinScenePaths(const std::vector<std::string>& scenes);
+    std::vector<std::string> splitScenePaths(const std::string& joined);
+
+    /// @p scanned with a mission for each scene in @p newScenes that it does not list, sorted by scene.
+    std::vector<Mission> withNewMissions(std::vector<Mission> scanned, const std::vector<std::string>& newScenes);
+
     /// Whether @p path is @p directory or somewhere inside it.
     bool isInsideDirectory(const std::filesystem::path& path, const std::filesystem::path& directory);
 

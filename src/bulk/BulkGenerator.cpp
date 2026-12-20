@@ -173,6 +173,23 @@ namespace NavKit::Bulk {
             info() << "Wrote " << relativePath.generic_string();
         }
 
+        /// Writes the Simple Mod Framework metadata of a generated resource the game does not have, which SMF needs to
+        /// add it: its .meta.json, or its .metadata.json for SMF v3, beside the file in the mission's folder.
+        void writeNewResourceMetadata(const GenerationOptions& options, const Mission& mission,
+            const SceneResource& resource, const std::string& ioiPath, const std::filesystem::path& source) {
+            const std::filesystem::path folder =
+                options.contentDirectory / contentChunkFolder(options, resource.chunk) / slugify(mission.name);
+            const std::string name = resource.hash + "." + resource.type;
+            const bool v3 = !options.smfV3Directory.empty();
+            const std::filesystem::path file = folder / (name + (v3 ? ".metadata.json" : ".meta.json"));
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << (v3 ? GlacierBrick::metadataJson(ioiPath, resource.type)
+                       : GlacierBrick::metaJson(
+                             ioiPath, resource.type, static_cast<size_t>(std::filesystem::file_size(source))));
+            out.close();
+            require(static_cast<bool>(out), "Could not write " + file.string() + ".");
+        }
+
         void generateCrmds(const GenerationOptions& options, const Mission& mission,
             const std::vector<SceneResource>& resources, const std::map<std::string, std::string>& crmdOwners,
             const std::filesystem::path& workDirectory, MissionResult& result, const PhaseCallback& onPhase) {
@@ -486,7 +503,9 @@ namespace NavKit::Bulk {
             pending.pop_front();
             const std::optional<ResourceInfo> info = getResourceInfo(hash);
             if (!info) {
-                require(hash != sceneHash, "The scene's entity template " + hash + " is not in the game's RPKGs.");
+                require(hash != sceneHash,
+                    "The scene's entity template " + hash +
+                        " is not in the game's RPKGs. For a brand-new mission, deploy the mod that adds it first.");
                 continue;
             }
             ++templateCount;
@@ -507,13 +526,16 @@ namespace NavKit::Bulk {
                     auto [it, inserted] = resources.try_emplace(resourceHash);
                     SceneResource& resource = it->second;
                     if (inserted) {
-                        const std::optional<ResourceInfo> resourceInfo = getResourceInfo(reference.hash);
-                        require(resourceInfo.has_value(),
-                            "Could not find " + reference.type + " " + resourceHash + ", referenced by template " +
-                                hash + ", in the game's RPKGs.");
                         resource.hash = resourceHash;
                         resource.type = reference.type;
-                        resource.chunk = baseChunk(resourceInfo->partition);
+                        // A brand-new mission may reference resources that no mod has added yet.
+                        if (const std::optional<ResourceInfo> resourceInfo = getResourceInfo(reference.hash)) {
+                            resource.chunk = baseChunk(resourceInfo->partition);
+                        } else {
+                            resource.inGame = false;
+                            detail() << "  " << reference.type << " " << resourceHash << ", referenced by template "
+                                     << hash << ", is not in the game's RPKGs.";
+                        }
                     }
                     if (reference.type == "CRMD") {
                         resource.ownerTblus.insert(templateTblus.begin(), templateTblus.end());
@@ -607,6 +629,15 @@ namespace NavKit::Bulk {
             progress(candidates.size(), candidates.size());
         }
         return missions;
+    }
+
+    std::string newSceneResourcePath(const std::string& scenePath, const std::string& type) {
+        std::string scene = toLower(scenePath);
+        if (scene.ends_with(".entity")) {
+            scene.resize(scene.size() - std::string_view(".entity").size());
+        }
+        require(type == "NAVP" || type == "AIRG", "NavKit names no new " + type + " after a scene.");
+        return type == "NAVP" ? "[" + scene + ".navp].pc_navp" : "[" + scene + "_scene.airg].pc_airg";
     }
 
     std::string missionDisplayName(const std::string& scenePath) {
@@ -1190,7 +1221,19 @@ namespace NavKit::Bulk {
         result.sceneHash = sceneTempHash(mission.scene);
         phase(Phase::FindingResources,
             "Finding the official NAVP, AIRG and CRMD resources (scene template " + result.sceneHash + ")");
-        const std::vector<SceneResource> resources = findSceneResources(result.sceneHash);
+        std::vector<SceneResource> resources = findSceneResources(result.sceneHash);
+        // A CRMD or GFXF the game does not have has no official file to match or to take the map's resources from.
+        std::erase_if(resources, [&result](const SceneResource& resource) {
+            if (resource.inGame || resource.type == "NAVP" || resource.type == "AIRG") {
+                return false;
+            }
+            result.warnings.push_back("The scene references " + resource.type + " " + resource.hash +
+                ", which is not in the game's RPKGs; none was generated for it.");
+            return true;
+        });
+        const std::optional<ResourceInfo> sceneInfo = getResourceInfo(result.sceneHash);
+        require(sceneInfo.has_value(), "Could not find the scene's entity template in the game's RPKGs.");
+        const std::string sceneChunk = baseChunk(sceneInfo->partition);
         std::vector<const SceneResource*> navps;
         std::vector<const SceneResource*> airgs;
         std::vector<const SceneResource*> gfxfs;
@@ -1204,7 +1247,48 @@ namespace NavKit::Bulk {
                 gfxfs.push_back(&resource);
             }
         }
-        require(!navps.empty() || !airgs.empty(), "The scene references no NAVP or AIRG.");
+        // A brand-new mission, one that a mod adds, may reference no NAVP or AIRG, or reference the ones NavKit names
+        // after its scene before they are in the game. NavKit makes those, in the scene's chunk, with the metadata SMF
+        // needs to add them.
+        std::deque<SceneResource> newResources;
+        std::map<std::string, std::string> newResourcePaths;
+        const auto useNewResources = [&](std::vector<const SceneResource*>& candidates, const std::string& type,
+                                         const bool selected, const std::string& property) {
+            const std::string path = newSceneResourcePath(mission.scene, type);
+            const std::string hash = GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3);
+            const bool referencesNone = candidates.empty();
+            std::vector<const SceneResource*> kept;
+            for (const SceneResource* resource : candidates) {
+                if (resource->inGame) {
+                    kept.push_back(resource);
+                } else if (resource->hash != hash) {
+                    result.warnings.push_back("The scene uses " + type + " " + resource->hash +
+                        ", which is not in the game's RPKGs and is not the one NavKit names it by, " + path + " (" +
+                        hash + "); none was generated for it.");
+                } else if (selected) {
+                    newResources.push_back({hash, type, sceneChunk, {}, false});
+                    kept.push_back(&newResources.back());
+                    newResourcePaths[hash] = path;
+                    info() << "The scene's " << type << " " << path << " (" << hash
+                           << ") is not in the game yet; NavKit makes it.";
+                }
+            }
+            if (referencesNone && selected) {
+                newResources.push_back({hash, type, sceneChunk, {}, false});
+                kept.push_back(&newResources.back());
+                newResourcePaths[hash] = path;
+                result.warnings.push_back("The scene references no " + type + ", so NavKit made a new one, " + path +
+                    " (" + hash + "). Set " + property + " to it.");
+            }
+            candidates = std::move(kept);
+        };
+        useNewResources(navps, "NAVP", options.types.navp || options.types.brick,
+            "m_NavpowerResourceID of the scene's ZPathfinderConfiguration");
+        useNewResources(airgs, "AIRG", options.types.airg || options.types.brick,
+            "m_pGrid of the scene's ZReasoningGridConfigEntity");
+        for (const SceneResource& resource : newResources) {
+            resources.push_back(resource);
+        }
         // A variant scene also references its base mission's NAVP or AIRG; that one is left to the base mission.
         std::set<std::string> baseScenes;
         const auto keepOwn = [&](std::vector<const SceneResource*>& candidates) {
@@ -1247,11 +1331,16 @@ namespace NavKit::Bulk {
                 }
             }
         }
+        // A new NAVP or AIRG that the brick uses is written when only the brick is selected.
+        const auto isNew = [&newResourcePaths](
+                               const SceneResource* resource) { return newResourcePaths.contains(resource->hash); };
         if (!options.types.navp) {
-            navps.clear();
+            std::erase_if(
+                navps, [&](const SceneResource* resource) { return !options.types.brick || !isNew(resource); });
         }
         if (!options.types.airg) {
-            airgs.clear();
+            std::erase_if(
+                airgs, [&](const SceneResource* resource) { return !options.types.brick || !isNew(resource); });
         }
         if (!options.types.gfxf) {
             gfxfs.clear();
@@ -1380,11 +1469,13 @@ namespace NavKit::Bulk {
         }
 
         phase(Phase::Saving, "Saving the generated files");
-        for (const SceneResource* navp : navps) {
-            writeMissionFile(options, mission, *navp, navpFile, result);
-        }
-        for (const SceneResource* airg : airgs) {
-            writeMissionFile(options, mission, *airg, airgFile, result);
+        for (const auto& [written, file] : {std::pair{&navps, &navpFile}, std::pair{&airgs, &airgFile}}) {
+            for (const SceneResource* resource : *written) {
+                writeMissionFile(options, mission, *resource, *file, result);
+                if (const auto path = newResourcePaths.find(resource->hash); path != newResourcePaths.end()) {
+                    writeNewResourceMetadata(options, mission, *resource, path->second, *file);
+                }
+            }
         }
         if (!gfxfFile.empty()) {
             for (const SceneResource* gfxf : gfxfs) {
@@ -1393,9 +1484,7 @@ namespace NavKit::Bulk {
         }
         for (BuiltVoxl voxl : voxls) {
             if (voxl.resource.chunk.empty()) {
-                const std::optional<ResourceInfo> scene = getResourceInfo(result.sceneHash);
-                require(scene.has_value(), "Could not find the scene's chunk for its new VOXLs.");
-                voxl.resource.chunk = baseChunk(scene->partition);
+                voxl.resource.chunk = sceneChunk;
             }
             writeMissionFile(options, mission, voxl.resource, voxl.file, result);
             if (!voxl.metaFile.empty()) {
@@ -1408,9 +1497,7 @@ namespace NavKit::Bulk {
             }
         }
         if (!scdas.empty()) {
-            const std::optional<ResourceInfo> scene = getResourceInfo(result.sceneHash);
-            require(scene.has_value(), "Could not find the scene's chunk for its SCDAs.");
-            writeScatterData(options, mission, baseChunk(scene->partition), scdas, result);
+            writeScatterData(options, mission, sceneChunk, scdas, result);
         }
         if (options.types.crmd) {
             generateCrmds(options, mission, resources, crmdOwners, workDirectory, result, onPhase);

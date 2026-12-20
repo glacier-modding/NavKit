@@ -11,6 +11,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Menus"><param name="Local" value="menus.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Mission Selector and Queue"><param name="Local" value="mission-selector-and-queue.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="NavKit Bulk Generation Tool"><param name="Local" value="overview.htm"></object>
+<li><object type="text/sitemap"><param name="Name" value="New missions"><param name="Local" value="new-missions.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Saved settings"><param name="Local" value="saved-settings.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="SMF v3"><param name="Local" value="smf-v3.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Source files directory"><param name="Local" value="source-files-directory.htm"></object>
