@@ -759,11 +759,16 @@ const Json::Mesh* Scene::findMeshByHashAndIdAndPos(
     if (closestMeshes.empty()) {
         return nullptr;
     }
+    // Instances of a template share the IDs of its entities, so the meshes of every bus of a template have the same
+    // hash and ID: the one nearest to the point, which is in NavKit's axes, is the one hit. The entity's position is in
+    // the game's.
     Vec3 posVec = {pos[0], pos[1], pos[2]};
-    std::ranges::sort(closestMeshes, [posVec](const Json::Mesh* a, const Json::Mesh* b) {
-        const Vec3 aPos = {a->pos.x, a->pos.y, a->pos.z};
-        const Vec3 bPos = {b->pos.x, b->pos.y, b->pos.z};
-        return posVec.DistanceSquaredTo(aPos) < posVec.DistanceSquaredTo(bPos);
+    const auto navKitPosition = [](const Json::Mesh* mesh) {
+        const Json::Vec3& position = mesh->entity.position;
+        return Vec3{position.x, position.z, -position.y};
+    };
+    std::ranges::sort(closestMeshes, [posVec, navKitPosition](const Json::Mesh* a, const Json::Mesh* b) {
+        return posVec.DistanceSquaredTo(navKitPosition(a)) < posVec.DistanceSquaredTo(navKitPosition(b));
     });
     return closestMeshes[0];
 }
