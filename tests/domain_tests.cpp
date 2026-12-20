@@ -2640,16 +2640,17 @@ namespace {
         Json::Mesh farther;
         farther.alocHash = "asset-hash";
         farther.entity.id = "entity-id";
-        farther.pos = {10.0f, 0.0f, 0.0f};
+        // The entity positions are in the game's axes and the point is in NavKit's, (x, z, -y) of the game's: the
+        // farther mesh would be the nearest if the axes were not converted.
+        farther.entity.position = {0.0f, 1.0f, 0.0f};
         Json::Mesh nearest;
         nearest.primHash = "asset-hash";
         nearest.entity.id = "entity-id";
-        nearest.pos = {1.0f, 0.0f, 0.0f};
+        nearest.entity.position = {0.0f, 0.0f, 1.0f};
         Json::Mesh wrongEntity = nearest;
         wrongEntity.entity.id = "other-entity";
-        wrongEntity.pos = {0.0f, 0.0f, 0.0f};
         scene.meshes = {farther, wrongEntity, nearest};
-        const float position[3] = {0.0f, 0.0f, 0.0f};
+        const float position[3] = {0.0f, 1.0f, 0.0f};
 
         check(scene.findMeshByHashAndIdAndPos("asset-hash", "entity-id", position) == &scene.meshes[2],
             "scene lookup should select the nearest matching mesh");
