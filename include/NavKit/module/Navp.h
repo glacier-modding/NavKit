@@ -188,6 +188,13 @@ public:
 
     void handleSaveNavpClicked();
 
+    /// Saves the nav mesh as a NAVP of @p game, Scene::GAME_HM3 or Scene::GAME_KNT (see writeNavp), whatever game it
+    /// was loaded or built for. Returns whether it was saved.
+    bool saveNavpForGame(const std::string& fileName, const std::string& game);
+
+    /// Asks for a file and saves the nav mesh to it as a First Light NAVP.
+    void handleSaveFirstLightNavpClicked();
+
     /// Saves the nav mesh as a Hitman: Absolution NMSH (see Nmsh::fromNavMesh). Returns whether it was saved.
     bool saveNmsh(const std::string& fileName);
 
@@ -249,6 +256,8 @@ private:
     static char* openLoadNavpFileDialog();
 
     static char* openSaveNavpFileDialog();
+
+    static char* openSaveFirstLightNavpFileDialog();
 
     static char* openSaveNmshFileDialog();
 

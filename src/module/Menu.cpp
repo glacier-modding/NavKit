@@ -79,6 +79,7 @@ wxMenuBar* Menu::createMenuBar() {
     save->Append(IDM_FILE_SAVE_GLB, "&GLB...");
     save->Append(IDM_FILE_SAVE_BLEND, "&Blend...");
     save->Append(IDM_FILE_SAVE_NAVP, "&Navp...");
+    save->Append(IDM_FILE_SAVE_NAVP_FIRST_LIGHT, "Navp for First &Light...");
     save->Append(IDM_FILE_SAVE_NMSH, "N&msh...");
     save->Append(IDM_FILE_SAVE_AIRG, "&Airg...");
     save->Append(IDM_FILE_SAVE_CRMD, "&Crmd...");
@@ -324,6 +325,7 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_OPEN_GFXF_FROM_RPKG, Rpkg::canExtract() && gfxf.canLoad() && hasGfxfResources);
     setMenuItemEnabled(IDM_FILE_SAVE_SCENE, isSceneLoaded);
     setMenuItemEnabled(IDM_FILE_SAVE_NAVP, isNavpLoaded);
+    setMenuItemEnabled(IDM_FILE_SAVE_NAVP_FIRST_LIGHT, isNavpLoaded);
     setMenuItemEnabled(IDM_FILE_SAVE_NMSH, isNavpLoaded);
     setMenuItemEnabled(IDM_FILE_SAVE_AIRG, airg.canSave());
     setMenuItemEnabled(IDM_FILE_SAVE_CRMD, crmd.canSave());
@@ -385,15 +387,15 @@ void Menu::updateMenuState() {
                  IDM_FILE_OPEN_NAVP_FROM_RPKG, IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, IDM_FILE_OPEN_AIRG,
                  IDM_FILE_OPEN_AIRG_FROM_RPKG, IDM_FILE_OPEN_AIRG_FROM_ABSOLUTION, IDM_FILE_OPEN_CRMD,
                  IDM_FILE_OPEN_CRMD_FROM_RPKG, IDM_FILE_OPEN_GFXF, IDM_FILE_OPEN_GFXF_FROM_RPKG, IDM_FILE_OPEN_GFX,
-                 IDM_FILE_SAVE_SCENE, IDM_FILE_SAVE_GLB, IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP, IDM_FILE_SAVE_NMSH,
-                 IDM_FILE_SAVE_AIRG, IDM_FILE_SAVE_CRMD, IDM_FILE_SAVE_GFXF, IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS,
-                 IDM_EDIT_NAVP_PLANNER_EXCLUDED, IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT,
-                 IDM_EXTRACT_SCENE, IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL,
-                 IDM_EXTRACT_WHOLE_MISSION, IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP,
-                 IDM_BUILD_BLEND_FROM_SCENE, IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX,
-                 IDM_BUILD_SCDAS, IDM_BUILD_AIRG, IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL, IDM_FILE_OPEN_VOXL,
-                 IDM_FILE_OPEN_VOXL_FROM_RPKG, IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS, IDM_FILE_OPEN_SCDA,
-                 IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
+                 IDM_FILE_SAVE_SCENE, IDM_FILE_SAVE_GLB, IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP,
+                 IDM_FILE_SAVE_NAVP_FIRST_LIGHT, IDM_FILE_SAVE_NMSH, IDM_FILE_SAVE_AIRG, IDM_FILE_SAVE_CRMD,
+                 IDM_FILE_SAVE_GFXF, IDM_FILE_SAVE_GFX, IDM_EDIT_NAVP_STAIRS, IDM_EDIT_NAVP_PLANNER_EXCLUDED,
+                 IDM_EDIT_AIRG_CONNECT_WAYPOINT, IDM_EDIT_AIRG_DISCONNECT_WAYPOINT, IDM_EXTRACT_SCENE,
+                 IDM_EXTRACT_SCENE_AND_BUILD_GLB, IDM_EXTRACT_SCENE_AND_BUILD_ALL, IDM_EXTRACT_WHOLE_MISSION,
+                 IDM_BUILD_GLB_FROM_SCENE, IDM_BUILD_GLB_FROM_NAVP, IDM_BUILD_BLEND_FROM_SCENE,
+                 IDM_BUILD_BLEND_AND_GLB_FROM_SCENE, IDM_BUILD_NAVP, IDM_BUILD_GFX, IDM_BUILD_SCDAS, IDM_BUILD_AIRG,
+                 IDM_BUILD_ALL_CRMDS, IDM_FILE_NEW_VOXL, IDM_FILE_OPEN_VOXL, IDM_FILE_OPEN_VOXL_FROM_RPKG,
+                 IDM_FILE_SAVE_VOXL, IDM_BUILD_VOXLS, IDM_FILE_OPEN_SCDA, IDM_FILE_OPEN_SCDA_FROM_RPKG}) {
             setMenuItemEnabled(menuId, false);
         }
     }
@@ -584,6 +586,10 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_FILE_SAVE_NAVP:
         Navp::getInstance().handleSaveNavpClicked();
         Logger::log(NK_DEBUG, "File -> Save Navp clicked");
+        break;
+    case IDM_FILE_SAVE_NAVP_FIRST_LIGHT:
+        Navp::getInstance().handleSaveFirstLightNavpClicked();
+        Logger::log(NK_DEBUG, "File -> Save Navp for First Light clicked");
         break;
     case IDM_FILE_SAVE_NMSH:
         Navp::getInstance().handleSaveNmshClicked();

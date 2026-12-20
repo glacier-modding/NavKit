@@ -92,6 +92,7 @@
 <li><object type="text/sitemap"><param name="Name" value="Save Gfxf"><param name="Local" value="file.htm#save-gfxf"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save GLB"><param name="Local" value="file.htm#save-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Navp"><param name="Local" value="file.htm#save-navp"></object>
+<li><object type="text/sitemap"><param name="Name" value="Save Navp for First Light"><param name="Local" value="file.htm#save-navp-for-first-light"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Nmsh"><param name="Local" value="file.htm#save-nmsh"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Project"><param name="Local" value="file.htm#save-project"></object>
 <li><object type="text/sitemap"><param name="Name" value="Save Project As"><param name="Local" value="file.htm#save-project-as"></object>

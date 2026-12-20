@@ -385,6 +385,11 @@ char* Navp::openSaveNavpFileDialog() {
     return FileUtil::openNfdSaveDialog(filters, 2, "output.NAVP");
 }
 
+char* Navp::openSaveFirstLightNavpFileDialog() {
+    nfdu8filteritem_t filters[1] = {{"First Light Navp files", "NAVP"}};
+    return FileUtil::openNfdSaveDialog(filters, 1, "output.NAVP");
+}
+
 char* Navp::openSaveNmshFileDialog() {
     nfdu8filteritem_t filters[1] = {{"Hitman: Absolution navmesh files", "NMSH"}};
     return FileUtil::openNfdSaveDialog(filters, 1, "output.NMSH");
@@ -1114,6 +1119,40 @@ void Navp::handleSaveNavpClicked() {
                     Project::fileSaved([this, fileName] { source = FileSource::disk(fileName); });
                 }
             });
+    }
+}
+
+bool Navp::saveNavpForGame(const std::string& fileName, const std::string& game) {
+    state.saving = true;
+    bool saved = false;
+    const auto start = std::chrono::high_resolution_clock::now();
+    Logger::log(NK_INFO, "Saving %s Navp to file: '%s'...", Scene::gameName(game).c_str(), fileName.c_str());
+    try {
+        // writeNavp recalculates the derived data (flags, k-d tree, checksum), so the area maps are rebuilt after.
+        writeNavp(*navMesh, std::filesystem::u8path(fileName), game);
+        buildAreaMaps();
+        const auto duration =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start);
+        Logger::log(NK_INFO, "Finished saving %s Navp in %lld ms.", Scene::gameName(game).c_str(), duration.count());
+        saved = true;
+    } catch (const std::exception& e) {
+        Logger::log(
+            NK_ERROR, "Error saving %s Navp file '%s': %s", Scene::gameName(game).c_str(), fileName.c_str(), e.what());
+    } catch (...) {
+        Logger::log(NK_ERROR, "An unknown error occurred while saving Navp file '%s'", fileName.c_str());
+    }
+    state.saving = false;
+    return saved;
+}
+
+void Navp::handleSaveFirstLightNavpClicked() {
+    if (const char* chosenFile = openSaveFirstLightNavpFileDialog()) {
+        backgroundWorker.emplace([this, fileName = std::string(chosenFile)] {
+            // A navmesh of another game stays as it is, so only a First Light one is now the saved file.
+            if (saveNavpForGame(fileName, Scene::GAME_KNT) && gameOfNavp(*navMesh) == Scene::GAME_KNT) {
+                Project::fileSaved([this, fileName] { source = FileSource::disk(fileName); });
+            }
+        });
     }
 }
 

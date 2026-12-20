@@ -186,6 +186,11 @@
 <p>Preserves Navp edits or creates a file for use in game.</p>
 <p><b>Requirement:</b> Load a Navp.</p>
 
+<h3><a name="save-navp-for-first-light">Save Navp for First Light</a></h3>
+<p>Saves the loaded navigation mesh as a 007 First Light Navp.</p>
+<p>Any navigation mesh can be saved for First Light: one loaded from a HITMAN 3 or First Light Navp, one built for any game, or one loaded from an NMSH. A navigation mesh that isn't First Light's gets First Light's nav graph headers; its areas, edges and k-d tree are written as they are. The loaded navigation mesh isn't changed, so Save Navp still saves it for its own game.</p>
+<p><b>Requirement:</b> Load a Navp or an NMSH.</p>
+
 <h3><a name="save-nmsh">Save Nmsh</a></h3>
 <p>Saves the loaded navigation mesh as a Hitman: Absolution navmesh (NMSH).</p>
 <p>Any navigation mesh can be saved as an NMSH: one loaded from a Navp, one built, or one loaded from an NMSH. Each area becomes a polygon and Steps areas become stairs polygons. The areas of a navigation mesh built from a Hitman: Absolution scene keep their region masks, as Build describes; one loaded from a Navp has none. A navigation mesh loaded from an NMSH keeps the NMSH's groups and annotations, so saving it unchanged writes the same file; changing its Steps areas changes only their stairs flags.</p>
