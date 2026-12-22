@@ -198,6 +198,7 @@ void Scene::loadRoomsAndVolumes(
     scatters.clear();
     voxelSpaces.clear();
     lights.clear();
+    actors.clear();
     terrains.clear();
     backdrops.clear();
     std::string section = "Gates";
@@ -283,6 +284,13 @@ void Scene::loadRoomsAndVolumes(
             Logger::log(NK_WARN,
                 "The scene was extracted without its terrain, so the ground outdoors may be missing. Extract the scene "
                 "again to get it.");
+        }
+        section = "Actors";
+        // Optional: only HITMAN 3's scenes have them, and scenes extracted before this field existed don't.
+        if (simdjson::ondemand::array actorsJson;
+            jsonDocument["actors"].get_array().get(actorsJson) == simdjson::SUCCESS) {
+            actors = Json::Actors(actorsJson).actors;
+            Logger::log(NK_INFO, "Loaded %zu actors.", actors.size());
         }
         section = "Backdrops";
         Logger::log(NK_INFO, "Loading Backdrops.");
@@ -605,6 +613,14 @@ bool Scene::saveScene(const std::string& fileName) const {
         separator = ",";
     }
 
+    ss << R"(],"actors":[)";
+    separator = "";
+    for (const auto& actor : actors) {
+        ss << separator;
+        actor.writeJson(ss);
+        separator = ",";
+    }
+
     ss << R"(],"backdrops":[)";
     separator = "";
     for (const auto& backdrop : backdrops) {
@@ -711,6 +727,7 @@ void Scene::clear() {
     scatters.clear();
     voxelSpaces.clear();
     lights.clear();
+    actors.clear();
     terrains.clear();
     backdrops.clear();
     meshes.clear();

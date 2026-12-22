@@ -5,6 +5,7 @@
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 #include <cctype>
+#include <string_view>
 
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/SceneMesh.h"
@@ -38,11 +39,17 @@ bool GlbMesh::load(const std::string& fileName) {
 
     auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
     ranges.clear();
+    int skippedActorNodes = 0;
     std::vector<std::pair<const aiNode*, aiMatrix4x4>> pending{{scene->mRootNode, aiMatrix4x4()}};
     while (!pending.empty()) {
         const auto [node, parentTransform] = pending.back();
         pending.pop_back();
         const aiMatrix4x4 transform = parentTransform * node->mTransformation;
+        // The scene's NPCs, and what they wear, are no part of the level.
+        if (std::string_view(node->mName.C_Str()).starts_with(ACTOR_OBJECT_NAME_PREFIX)) {
+            ++skippedActorNodes;
+            continue;
+        }
         // Children are pushed in reverse so that they are visited in the file's order.
         for (unsigned int childIndex = node->mNumChildren; childIndex-- > 0;) {
             pending.emplace_back(node->mChildren[childIndex], transform);
@@ -98,6 +105,9 @@ bool GlbMesh::load(const std::string& fileName) {
                 ranges.emplace_back(objectName, std::make_pair(firstTriangle, triCount));
             }
         }
+    }
+    if (skippedActorNodes) {
+        Logger::log(NK_INFO, "Left the %d meshes of the scene's actors out of the scene mesh.", skippedActorNodes);
     }
     if (waterTriCount) {
         Logger::log(NK_INFO, "Loaded %d water triangles from glTF '%s'.", waterTriCount, fileName.c_str());

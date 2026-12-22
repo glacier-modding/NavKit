@@ -486,6 +486,23 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
             }
         }
     }
+    // The actors' meshes go in a .blend, to frame camera sequences on, whatever the scene mesh is made of.
+    std::set<std::string> actorPrimHashes;
+    for (const auto& actor : scene.actors) {
+        for (const auto& mesh : actor.meshes) {
+            if (!mesh.primHash.empty()) {
+                actorPrimHashes.insert(mesh.primHash);
+            }
+        }
+    }
+    if (!skipExtractingAlocsOrPrims && !actorPrimHashes.empty()) {
+        Logger::log(NK_INFO, "Extracting the %zu PRIMs of the scene's %zu actors from Rpkg files.",
+            actorPrimHashes.size(), scene.actors.size());
+        const std::vector<std::string> hashes(actorPrimHashes.begin(), actorPrimHashes.end());
+        if (Rpkg::extractResourcesFromRpkgs(hashes, PRIM_RESOURCE) != 0) {
+            Logger::log(NK_WARN, "Error extracting the actors' PRIMs. Actors will be missing from the .blend.");
+        }
+    }
     if (!skipExtractingAlocsOrPrims && !scene.terrains.empty()) {
         TerrainData::extract(scene.terrains, meshTypeForBuild == ALOC,
             std::filesystem::u8path(navKitSettings.outputFolder) / TerrainData::FOLDER_NAME);
@@ -502,32 +519,45 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
     } else if (shouldExtractTextures()) {
         simdjson::ondemand::parser parser;
         Logger::log(NK_INFO, "Extracting texture files from Rpkg files.");
-        for (auto& mesh : scene.meshes) {
-            if (!scene.primMatis.contains(mesh.primHash)) {
-                Logger::log(NK_WARN, "Prim matis missing prim hash: {}.", mesh.primHash.c_str());
+        // The textures that the actors' outfits have in place of their PRIMs' own.
+        for (const auto& actor : scene.actors) {
+            for (const auto& mesh : actor.meshes) {
+                for (const auto& matiHash : mesh.matiHashes) {
+                    if (const auto mati = scene.matis.find(matiHash); mati != scene.matis.end()) {
+                        neededTextHashes.insert(mati->second.diffuse);
+                        neededTextHashes.insert(mati->second.normal);
+                        neededTextHashes.insert(mati->second.specular);
+                    }
+                }
+            }
+        }
+        std::vector<std::string> texturedPrimHashes;
+        for (const auto& mesh : scene.meshes) {
+            texturedPrimHashes.push_back(mesh.primHash);
+        }
+        texturedPrimHashes.insert(texturedPrimHashes.end(), actorPrimHashes.begin(), actorPrimHashes.end());
+        for (const auto& primHash : texturedPrimHashes) {
+            if (!scene.primMatis.contains(primHash)) {
+                Logger::log(NK_WARN, "Prim matis missing prim hash: %s.", primHash.c_str());
                 continue;
             }
-            for (auto primMatiHashes = scene.primMatis[mesh.primHash].matiHashes;
-                const auto& matiHash : primMatiHashes) {
+            for (auto primMatiHashes = scene.primMatis[primHash].matiHashes; const auto& matiHash : primMatiHashes) {
                 if (!scene.matis.contains(matiHash)) {
-                    Logger::log(
-                        NK_WARN, "Matis missing for prim: {} mati: {}.", mesh.primHash.c_str(), matiHash.c_str());
+                    Logger::log(NK_WARN, "Matis missing for prim: {} mati: {}.", primHash.c_str(), matiHash.c_str());
                     continue;
                 }
                 auto diffuseHash = scene.matis[matiHash].diffuse;
-                Logger::log(
-                    NK_DEBUG, "Found diffuse texture %s for mesh %s.", diffuseHash.c_str(), mesh.primHash.c_str());
+                Logger::log(NK_DEBUG, "Found diffuse texture %s for mesh %s.", diffuseHash.c_str(), primHash.c_str());
                 neededTextHashes.insert(diffuseHash);
                 auto normalHash = scene.matis[matiHash].normal;
-                Logger::log(
-                    NK_DEBUG, "Found normal texture %s for mesh %s.", normalHash.c_str(), mesh.primHash.c_str());
+                Logger::log(NK_DEBUG, "Found normal texture %s for mesh %s.", normalHash.c_str(), primHash.c_str());
                 neededTextHashes.insert(normalHash);
                 auto specularHash = scene.matis[matiHash].specular;
-                Logger::log(
-                    NK_DEBUG, "Found specular texture %s for mesh %s.", specularHash.c_str(), mesh.primHash.c_str());
+                Logger::log(NK_DEBUG, "Found specular texture %s for mesh %s.", specularHash.c_str(), primHash.c_str());
                 neededTextHashes.insert(specularHash);
             }
         }
+        neededTextHashes.erase("");
         Logger::log(NK_INFO, "Found %d text files to extract from Rpkg files.", neededTextHashes.size());
         if (!neededTextHashes.empty()) {
             std::vector neededTextHashesVec(neededTextHashes.begin(), neededTextHashes.end());

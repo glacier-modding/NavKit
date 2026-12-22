@@ -734,6 +734,46 @@ namespace Json {
         std::vector<Light> lights{};
     };
 
+    // A mesh an actor wears or carries, such as its body, head or a weapon, where it is now.
+    class ActorMesh {
+    public:
+        std::string primHash;
+        std::string name;
+        // The materials in the order of the PRIM's, when the actor's outfit changes some of them. Otherwise empty.
+        std::vector<std::string> matiHashes{};
+        Transform transform{};
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    // An NPC of HITMAN 3 where it stands now, with its outfit and the meshes it is drawn with, in the pose they are
+    // modelled in: a camera sequence is framed on them.
+    class Actor : public CrowdEntityIdentity {
+    public:
+        Transform transform{};
+        std::string actorName; // m_sActorName, such as "Robert Knox"
+        std::string outfit; // m_OutfitRepositoryID
+        int charset = 0; // m_nOutfitCharset
+        int variation = 0; // m_nOutfitVariation
+        bool alive = true;
+        std::vector<ActorMesh> meshes{};
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class Actors {
+    public:
+        Actors() = default;
+
+        explicit Actors(simdjson::ondemand::array actorsJson);
+
+        std::vector<Actor> actors{};
+    };
+
     // A ZTerrainEntity of 007 First Light: a landscape that is no mesh but a grid of heights, centred on the entity.
     class Terrain : public CrowdEntityIdentity {
     public:
@@ -867,6 +907,8 @@ namespace Json {
         std::string diffuse;
         std::string normal;
         std::string specular;
+        // The color an outfit tints the diffuse texture with, in sRGB. Empty when it has none.
+        std::vector<float> color;
     };
 
     class Matis {

@@ -11,6 +11,9 @@
 // The material Glacier2Glb gives water surfaces in the scene mesh. Water is drawn as WATER_COLOR and is kept out of
 // the navmesh.
 inline constexpr const char* WATER_MATERIAL_NAME = "NavKitWater";
+// The start of the names of the objects of a scene's NPCs, which a scene GLB has for camera sequences to be framed on.
+// They are no part of the level, so the navmesh and what is built from the scene mesh leave them out.
+inline constexpr const char* ACTOR_OBJECT_NAME_PREFIX = "NavKitActor_";
 inline constexpr glm::vec4 WATER_COLOR{0.2f, 0.45f, 0.95f, 1.0f};
 // The materials of a scene mesh made of Hitman: Absolution's ALOCs, which say what is stairs. The navmesh of a scene
 // mesh with either has its stairs there, rather than where the ground is steep.

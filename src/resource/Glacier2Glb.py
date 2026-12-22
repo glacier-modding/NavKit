@@ -367,6 +367,10 @@ class PrimMeshClothId:
     def isSmoll(self):  # thank PawRep for this amazing name :)
         return self.bitfield & 0x80 == 0x80
 
+    def isCage(self):
+        """Whether the mesh is a cage that the cloth is simulated with, which the game doesn't draw."""
+        return self.isSmoll()
+
     def write(self, br):
         br.writeUInt(self.bitfield)
 
@@ -1506,7 +1510,7 @@ def load_prim(filepath, lod_mask, temp_coll):
             if lod_mask[bit] == '1' and bit_value == 1:
                 include_mesh = True
                 break
-        if not include_mesh:
+        if not include_mesh or prim.header.object_table[submesh_index].cloth_id.isCage():
             continue
         mesh, material_index = load_prim_mesh(prim, prim_name, submesh_index)
         obj = bpy.data.objects.new(mesh.name, mesh)
@@ -2626,7 +2630,12 @@ def load_knt_materials(output_dir):
                 for mati_hash, textures in json.load(file).items()}
 
 
-def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash, extension=".TGA"):
+def srgb_to_linear(channel):
+    return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+
+def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash, extension=".TGA",
+                color=None):
     diffuse_tga_path = os.path.join(path_to_tga_dir, diffuse_hash + extension)
     normal_tga_path = os.path.join(path_to_tga_dir, normal_hash + extension)
     specular_tga_path = os.path.join(path_to_tga_dir, specular_hash + extension)
@@ -2687,7 +2696,18 @@ def add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, spec
         img_diff.alpha_mode = 'STRAIGHT'
         node_diffuse.image = img_diff
 
-        links.new(node_diffuse.outputs['Color'], node_spec_bsdf.inputs['Base Color'])
+        if color:
+            node_tint = nodes.new(type='ShaderNodeMix')
+            node_tint.name = "Tint"
+            node_tint.location = (50, 350)
+            node_tint.data_type = 'RGBA'
+            node_tint.blend_type = 'MULTIPLY'
+            node_tint.inputs[0].default_value = 1.0
+            node_tint.inputs[7].default_value = [srgb_to_linear(channel) for channel in color] + [1.0]
+            links.new(node_diffuse.outputs['Color'], node_tint.inputs[6])
+            links.new(node_tint.outputs[2], node_spec_bsdf.inputs['Base Color'])
+        else:
+            links.new(node_diffuse.outputs['Color'], node_spec_bsdf.inputs['Base Color'])
 
         links.new(node_diffuse.outputs['Alpha'], node_spec_bsdf.inputs['Alpha'])
 
@@ -2861,6 +2881,87 @@ TERRAIN_NODE_QUADS = 128
 TERRAIN_HOLE_FLAG = 127  # PhysX's material for a hole, in the flags of a square's first point
 TERRAIN_TOLERANCE = 0.05  # metres that the simplified terrain may be off at the points it leaves out
 TERRAIN_TILE_SIZE = 256  # metres to a side of the objects a terrain is split into
+
+
+def transform_matrix(transform):
+    """The 4x4 world matrix of a transform of the scene, its x, y and z axes and its translation t."""
+    matrix = mathutils.Matrix.Identity(4)
+    for column, axis in enumerate(("x", "y", "z", "t")):
+        values = (transform or {}).get(axis, {})
+        for row, c in enumerate(("x", "y", "z")):
+            matrix[row][column] = values.get(c, 1.0 if row == column else 0.0)
+    return matrix
+
+
+ACTORS_COLLECTION = "Actors"
+# The start of the names of the actors' objects, by which NavKit leaves them out of the navmesh. It is
+# ACTOR_OBJECT_NAME_PREFIX in NavKit.
+ACTOR_OBJECT_NAME_PREFIX = "NavKitActor_"
+
+
+def load_actors(actors, prim_dir, lod_mask, temp_coll, apply_textures, matis, prim_matis, output_dir):
+    """The scene's NPCs in a collection of their own: each in a collection named after them, with an arrow where they
+    stand and the meshes they are drawn with, in the pose those are modelled in, as the game keeps the bones of its
+    characters to itself. A camera sequence is framed on them. Their objects' names start with ACTOR_OBJECT_NAME_PREFIX,
+    by which NavKit leaves them out of the navmesh."""
+    actors_coll = bpy.data.collections.new(ACTORS_COLLECTION)
+    bpy.context.scene.collection.children.link(actors_coll)
+    loaded = {}  # (PRIM hash, its materials): its objects, to copy for each actor that wears it
+    missing = set()
+    for actor in actors:
+        name = (actor.get("actorName") or actor.get("name") or actor.get("id") or "Actor")[:63]
+        actor_coll = bpy.data.collections.new(name)
+        actors_coll.children.link(actor_coll)
+        marker = bpy.data.objects.new(ACTOR_OBJECT_NAME_PREFIX + name, None)
+        marker.empty_display_type = 'SINGLE_ARROW'
+        marker.empty_display_size = 0.5
+        marker.matrix_world = transform_matrix(actor.get("transform"))
+        for key in ("id", "name", "outfit", "charset", "variation", "alive"):
+            if key in actor:
+                marker["navkit_actor_" + key] = actor[key]
+        actor_coll.objects.link(marker)
+        for mesh in actor.get("meshes", []):
+            prim_hash = mesh.get("primHash") or ""
+            # An outfit can give a PRIM other materials than its own
+            mesh_matis = {prim_hash: {"matiHashes": mesh["matiHashes"]}} if mesh.get("matiHashes") else prim_matis
+            key = (prim_hash, tuple(mesh.get("matiHashes") or ()))
+            if key not in loaded:
+                path = os.path.join(prim_dir, prim_hash + ".prim")
+                if not prim_hash or not os.path.isfile(path):
+                    missing.add(prim_hash)
+                    continue
+                try:
+                    submeshes, material_indices = load_prim(path, lod_mask, temp_coll)
+                except (struct.error, OSError, RuntimeError) as err:
+                    log("WARNING", "Could not load the actor PRIM " + prim_hash + ": " + str(err), "glacier2glb")
+                    missing.add(prim_hash)
+                    continue
+                for submesh in submeshes:
+                    for collection in list(submesh.users_collection):
+                        collection.objects.unlink(submesh)
+                if apply_textures and prim_hash in mesh_matis:
+                    for submesh_i, submesh in enumerate(submeshes):
+                        try:
+                            add_textures(submesh, matis, prim_hash, output_dir, mesh_matis, submesh_i,
+                                         material_indices[submesh_i])
+                        except struct.error as err:
+                            log("ERROR", "Error adding texture " + str(err), "glacier2glb")
+                loaded[key] = submeshes
+                objects = submeshes
+            else:
+                objects = [submesh.copy() for submesh in loaded[key]]
+            matrix = transform_matrix(mesh.get("transform") or actor.get("transform"))
+            for obj in objects:
+                obj.name = ACTOR_OBJECT_NAME_PREFIX + name + " " + (mesh.get("name") or prim_hash)
+                obj.matrix_world = matrix
+                obj.hide_viewport = False
+                obj.hide_render = False
+                actor_coll.objects.link(obj)
+    missing.discard("")
+    if missing:
+        log("WARNING", "The PRIMs of " + str(len(missing)) + " actor meshes are missing: " + ", ".join(sorted(missing)),
+            "glacier2glb")
+    log("INFO", "Added the scene's " + str(len(actors)) + " actors.", "glacier2glb")
 
 
 def bin1_array(data, offset):
@@ -3658,7 +3759,9 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
                     modifier["Socket_3"] = "rotation"
                     modifier["Socket_4"] = "scale"
 
+                # The source stays at the origin, where nothing in the scene is: it shows only through its placements.
                 submesh.hide_viewport = True
+                submesh.hide_render = True
 
                 if mesh_type == "PRIM" and apply_textures and mesh_hash in prim_matis and not is_water:
                     log("TRACE", "Adding texture", "glacier2glb")
@@ -3758,6 +3861,10 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
                       if filter_to_include_box and pf_box_bounding_sphere_center is not None else None,
                       os.path.join(output_dir, KNT_TEXTURES_FOLDER) if apply_textures else None)
 
+    if data.get("actors"):
+        load_actors(data["actors"], os.path.join(output_dir, "prim"), lod_mask, temp_coll, apply_textures, matis,
+                    prim_matis, output_dir)
+
     missing_mesh_hashes = transforms.keys() - processed_mesh_hashes
     if len(missing_mesh_hashes) > 0:
         for missing_mesh_hash in missing_mesh_hashes:
@@ -3804,7 +3911,7 @@ def add_textures(obj, matis, mesh_hash, output_dir, prim_matis, submesh_i, mater
     if not diffuse_hash and "folder" in mati:
         return  # a material without a texture, such as plain glass
     add_texture(obj, path_to_tga_dir, mati_hash, diffuse_hash, normal_hash, specular_hash,
-                mati.get("extension", ".TGA"))
+                mati.get("extension", ".TGA"), mati.get("color"))
 
 
 # The PRIM conversions NavKit can make, as (source game, target game), by NavKit's game names: HM3 (HITMAN World of

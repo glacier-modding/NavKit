@@ -1324,6 +1324,83 @@ Json::Terrains::Terrains(simdjson::ondemand::array terrainsJson) {
     }
 }
 
+void Json::ActorMesh::readJson(simdjson::ondemand::object json) {
+    if (std::string_view value; json["primHash"].get_string().get(value) == simdjson::SUCCESS) {
+        primHash = value;
+    }
+    if (std::string_view value; json["name"].get_string().get(value) == simdjson::SUCCESS) {
+        name = value;
+    }
+    // Optional: only the meshes whose materials the outfit changes have them.
+    if (simdjson::ondemand::array hashesJson; json["matiHashes"].get_array().get(hashesJson) == simdjson::SUCCESS) {
+        for (auto hashJson : hashesJson) {
+            matiHashes.emplace_back(std::string_view(hashJson.get_string().value()));
+        }
+    }
+    readObject(json, "transform", transform);
+}
+
+void Json::ActorMesh::writeJson(std::ostream& f) const {
+    f << R"({"primHash":")" << escaped(primHash) << R"(","name":")" << escaped(name) << R"(",)";
+    if (!matiHashes.empty()) {
+        f << R"("matiHashes":[)";
+        for (size_t i = 0; i < matiHashes.size(); ++i) {
+            f << (i ? "," : "") << '"' << escaped(matiHashes[i]) << '"';
+        }
+        f << "],";
+    }
+    transform.writeJson(f);
+    f << "}";
+}
+
+void Json::Actor::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    readObject(json, "transform", transform);
+    if (std::string_view value; json["actorName"].get_string().get(value) == simdjson::SUCCESS) {
+        actorName = value;
+    }
+    if (std::string_view value; json["outfit"].get_string().get(value) == simdjson::SUCCESS) {
+        outfit = value;
+    }
+    if (int64_t value; json["charset"].get_int64().get(value) == simdjson::SUCCESS) {
+        charset = static_cast<int>(value);
+    }
+    if (int64_t value; json["variation"].get_int64().get(value) == simdjson::SUCCESS) {
+        variation = static_cast<int>(value);
+    }
+    if (bool value; json["alive"].get_bool().get(value) == simdjson::SUCCESS) {
+        alive = value;
+    }
+    if (simdjson::ondemand::array meshesJson; json["meshes"].get_array().get(meshesJson) == simdjson::SUCCESS) {
+        for (auto meshJson : meshesJson) {
+            ActorMesh mesh;
+            mesh.readJson(meshJson.get_object().value());
+            meshes.push_back(mesh);
+        }
+    }
+}
+
+void Json::Actor::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    transform.writeJson(f);
+    f << R"(,"actorName":")" << escaped(actorName) << R"(","outfit":")" << escaped(outfit) << R"(","charset":)"
+      << charset << R"(,"variation":)" << variation << R"(,"alive":)" << (alive ? "true" : "false") << R"(,"meshes":[)";
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        f << (i ? "," : "");
+        meshes[i].writeJson(f);
+    }
+    f << "]}";
+}
+
+Json::Actors::Actors(simdjson::ondemand::array actorsJson) {
+    for (auto actorJsonResult : actorsJson) {
+        Actor actor;
+        actor.readJson(actorJsonResult.get_object().value());
+        actors.push_back(actor);
+    }
+}
+
 const char* Json::teleportActionName(const TeleportActionType action) {
     switch (action) {
     case TeleportActionType::TELEPORT:
@@ -1507,12 +1584,23 @@ void Json::Mati::readJsonFromScene(simdjson::ondemand::object json) {
     diffuse = getValue(json, "diffuse");
     normal = getValue(json, "normal");
     specular = getValue(json, "specular");
+    // Optional: only the materials that an outfit tints have it.
+    color.clear();
+    if (simdjson::ondemand::array colorJson; json["color"].get_array().get(colorJson) == simdjson::SUCCESS) {
+        for (auto channel : colorJson) {
+            color.push_back(static_cast<float>(channel.get_double().value()));
+        }
+    }
 }
 
 void Json::Mati::writeJson(std::ostream& f) const {
     f << R"({"hash":")" << escaped(hash) << R"(","diffuse":")" << escaped(diffuse) << R"(","normal":")"
       << escaped(normal) << R"(","specular":")" << escaped(specular);
-    f << R"("})";
+    f << '"';
+    if (color.size() == 3) {
+        f << R"(,"color":[)" << color[0] << "," << color[1] << "," << color[2] << "]";
+    }
+    f << "}";
 }
 
 Json::Matis::Matis(simdjson::ondemand::array matisJson) {
