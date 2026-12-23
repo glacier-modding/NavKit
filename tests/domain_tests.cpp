@@ -1352,6 +1352,108 @@ namespace {
         }
     }
 
+    // The paint of vehicles, whose textures are masks and whose colors are numbers.
+    void testVehicleMaterials() {
+        using GlacierMaterial::VehiclePaint;
+        GlacierMaterial::Material car;
+        car.flags = GlacierMaterial::Material::flagLighting;
+        for (const std::string name : {"maptexture2d_01", "maptexture2d_02", "maptexture2d_03", "maptexture2d_04"}) {
+            car.properties[name].textures = {name};
+        }
+        car.properties["maptexture2dnormal_01"].textures = {"NORMAL"};
+        car.properties["maptexture2dnormal_01"].isNormalMap = true;
+        const auto color = [&car](const std::string& index, const float red, const float green, const float blue) {
+            car.properties["constantcolorrgb_" + index + "_value"].values = {red, green, blue};
+        };
+        const auto number = [&car](const std::string& index, const float value) {
+            car.properties["constantvector1d_" + index + "_value"].values = {value};
+        };
+        check(!GlacierMaterial::surfaceOf(car).vehiclePaint, "a material without paint is no vehicle");
+        GlacierMaterial::Material truck = car;
+        car.properties["lod_speccolor"].values = {0.1f};
+        color("01", 1, 0, 0); // red paint
+        color("20", 0, 0, 1); // with a blue stripe
+        color("19", 0, 0, 0);
+        color("18", 0, 0, 0);
+        color("25", 0, 0, 0);
+        color("02", 1, 1, 1); // chrome
+        color("06", 1, 1, 1); // reflects all light
+        color("09", 0, 1, 0); // green dirt
+        number("05", 0.5f);
+        number("01", 0.9f);
+        number("02", 0.6f);
+        const GlacierMaterial::Surface sedan = GlacierMaterial::surfaceOf(car);
+        check(sedan.vehiclePaint && sedan.vehiclePaint->kind == VehiclePaint::Kind::Car && sedan.normal == "NORMAL" &&
+                sedan.diffuse.empty() && sedan.vehiclePaint->wear == "maptexture2d_01" &&
+                sedan.vehiclePaint->parts == "maptexture2d_03" && sedan.vehiclePaint->livery == "maptexture2d_04",
+            "a car's textures were read wrongly");
+        constexpr VehiclePaint::Texel lit{0, 0, 0, 1};
+        constexpr VehiclePaint::Texel none{0, 0, 0, 0};
+        constexpr VehiclePaint::Texel red{1, 0, 0, 0};
+        const auto paint = sedan.vehiclePaint->at(lit, red, none, {1, 1, 0, 0}, none);
+        checkNear(paint.color[0], 0.5f); // whatever is in its masks
+        checkNear(paint.color[1], 0);
+        checkNear(paint.color[2], 0);
+        checkNear(paint.gloss, 0.9f);
+        checkNear(sedan.vehiclePaint->at(lit, red, red, none, none).color[2], 1);
+        const auto chrome = sedan.vehiclePaint->at(lit, {0, 1, 0, 0}, red, none, none);
+        checkNear(chrome.color[1], 1);
+        checkNear(chrome.specular[0], 1);
+        checkNear(chrome.gloss, 0.6f);
+        number("10", 1); // dirty everywhere that its texture is
+        const auto dirty = GlacierMaterial::surfaceOf(car).vehiclePaint->at(lit, red, none, {1, 1, 0, 0}, none);
+        checkNear(dirty.color[0], 0);
+        checkNear(dirty.color[1], 1);
+        checkNear(dirty.specular[0], 0.033f);
+
+        truck.properties["boxmap_01_scale"].values = {1, 1, 1};
+        truck.properties["constantvector3d_01_value"].values = {0, 0, 1};
+        car = std::move(truck);
+        color("01", 0, 1, 0);
+        color("10", 1, 1, 1);
+        color("11", 0, 0, 0);
+        for (const std::string index : {"05", "11", "13", "15", "16", "17", "20", "27"}) {
+            number(index, 1);
+        }
+        number("12", 0);
+        number("18", 0);
+        const GlacierMaterial::Surface van = GlacierMaterial::surfaceOf(car);
+        check(van.vehiclePaint && van.vehiclePaint->kind == VehiclePaint::Kind::Vehicle &&
+                van.vehiclePaint->hasSecondPaint && van.vehiclePaint->livery.empty() &&
+                van.vehiclePaint->smudges == "maptexture2d_04",
+            "a truck's textures were read wrongly");
+        // An edge is lighter than what is even.
+        const auto even = van.vehiclePaint->at(lit, red, none, none, none);
+        checkNear(even.color[0], 0);
+        checkNear(even.color[1], 0.21f);
+        check(van.vehiclePaint->at({0.5f, 0, 0, 1}, red, none, none, none).color[1] > even.color[1],
+            "an edge should be lighter");
+        checkNear(van.vehiclePaint->at(lit, {0.5f, 0, 0, 0}, none, none, none).color[0], 0.21f); // the second paint
+        color("15", 0, 0, 1);
+        const GlacierMaterial::Surface plane = GlacierMaterial::surfaceOf(car);
+        check(plane.vehiclePaint && plane.vehiclePaint->kind == VehiclePaint::Kind::Aircraft &&
+                !plane.vehiclePaint->hasSecondPaint,
+            "an aircraft has a livery instead of a second paint");
+        checkNear(plane.vehiclePaint->at(lit, red, none, none, none).color[2], 1);
+        checkNear(plane.vehiclePaint->at(lit, red, red, none, none).color[1], 1);
+
+        GlacierMaterial::Material seats;
+        for (const std::string name : {"01", "02", "03"}) {
+            seats.properties["maptexture2dcompoundnormal_" + name].textures = {name};
+        }
+        for (const std::string name : {"multiply_22_v2", "constantcolorrgb_05_value", "constantvector1d_09_value",
+                 "constantvector1d_12_value", "constantvector1d_16_value"}) {
+            seats.properties[name].values = {0.25f, 0.25f, 0.25f, 0.25f};
+        }
+        seats.properties["constantcolorrgb_01_value"].values = {1, 0.5f, 0};
+        seats.properties["maptexture2d_01"].textures = {"BURNS"};
+        const GlacierMaterial::Surface inside = GlacierMaterial::surfaceOf(seats);
+        check(inside.vehicleInterior && inside.vehicleInterior->surface == "02" && inside.normal == "02" &&
+                inside.diffuse.empty() && inside.vehicleInterior->color[1] == 0.5f &&
+                inside.vehicleInterior->brightness == 0.25f,
+            "the inside of a vehicle has the color of its numbers, not of its texture for burning");
+    }
+
     void testGlacierMaterials() {
         // A First Light MATI: flags, the names and, after them, each property's name, size, kind and values.
         std::vector<uint8_t> mati(32);
@@ -1425,6 +1527,7 @@ namespace {
         checkNear(dirty.color[1], 0.4f);
         checkNear(dirty.roughness, 0.5f);
         checkNear(carved.marble->at({1, 1, 1, 1}, {1, 0, 1, 1}, {1, 0, 0, 1}).roughness, 0.25f);
+        testVehicleMaterials();
         const auto stateOf = [](const std::string& mati) {
             return GlacierMaterial::hitmanRenderState({mati.begin(), mati.end()});
         };
@@ -1453,6 +1556,26 @@ namespace {
         check(cutOut.references.size() == 5 && cutOut.references[0].first == "NORMAL" &&
                 cutOut.references[1].first == "SPECULAR" && cutOut.references[2].first == "DIFFUSE",
             "a HITMAN 3 material should reference its textures by their TXID");
+        // NavKit reads the HITMAN 3 materials that it writes.
+        const GlacierMaterial::Material readBack =
+            GlacierMaterial::parseHitman(cutOut.data, {"NORMAL", "SPECULAR", "DIFFUSE", "EMISSIVE"});
+        check(readBack.cutsOut() && (readBack.flags & GlacierMaterial::Material::flagLighting) != 0 &&
+                readBack.find("mapTexture2D_01")->textures.front() == "DIFFUSE" &&
+                !readBack.find("mapTexture2D_01")->isNormalMap &&
+                readBack.find("mapTexture2DNormal_01")->textures.front() == "NORMAL" &&
+                readBack.find("mapTexture2DNormal_01")->isNormalMap,
+            "a HITMAN 3 material's textures were read wrongly");
+        checkNear(readBack.number("ConstantVector1D_01_Value", 0), surface.brightness);
+        check(readBack.find("Diffuse_Color_01_Value")->values.size() == 3, "a color has three numbers");
+        for (size_t size = 0; size < cutOut.data.size(); size += 4) {
+            try {
+                GlacierMaterial::parseHitman(
+                    {cutOut.data.begin(), cutOut.data.begin() + static_cast<std::ptrdiff_t>(size)}, {});
+                check(false, "a HITMAN 3 MATI cut short should be refused");
+            } catch (const std::runtime_error& error) {
+                check(std::string(error.what()).find("MATI") != std::string::npos, error.what());
+            }
+        }
         GlacierMaterial::Surface solid = surface;
         solid.cutsOut = false;
         check(GlacierMaterial::hitmanMaterial("Test", solid, {"D", "N", "S", "E"}).references != cutOut.references,

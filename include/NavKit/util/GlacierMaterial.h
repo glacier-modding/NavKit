@@ -7,9 +7,10 @@
 #include <string>
 #include <vector>
 
-/// 007 First Light's material instances (MATI), and HITMAN World of Assassination's that NavKit makes of them.
+/// 007 First Light's and HITMAN World of Assassination's material instances (MATI), and those of HITMAN's that NavKit
+/// makes of First Light's.
 namespace GlacierMaterial {
-    /// A property of a First Light material: textures, or numbers. A layered material, such as a terrain's, has a value
+    /// A property of a material: textures, or numbers. A layered material, such as a terrain's, has a value
     /// for each layer.
     struct Property {
         /// The hashes of the textures; empty for one the material doesn't have.
@@ -45,6 +46,10 @@ namespace GlacierMaterial {
     /// Reads a First Light MATI whose references, in order, are @p references. Throws std::runtime_error when it is
     /// malformed.
     Material parseFirstLight(const std::vector<uint8_t>& mati, const std::vector<std::string>& references);
+
+    /// Reads a HITMAN 3 MATI whose references, in order, are @p references. Throws std::runtime_error when it is
+    /// malformed.
+    Material parseHitman(const std::vector<uint8_t>& mati, const std::vector<std::string>& references);
 
     /// How a surface is drawn over what is behind it.
     enum class Blend {
@@ -86,7 +91,76 @@ namespace GlacierMaterial {
             const std::array<float, 4>& roughnessTexel) const;
     };
 
-    /// What a surface of a First Light material looks like, as far as NavKit carries it over. The textures are hashes,
+    /// The paint of cars, aircraft and other vehicles, whose textures are masks: the shaders of both games make its
+    /// color and gloss of them. The textures are hashes, empty for one there is none of.
+    struct VehiclePaint {
+        enum class Kind {
+            Car, // has a livery, and dirt that is painted on the vehicle's own texture coordinates
+            Vehicle, // may have a second paint, and its dirt is projected on it from the sides
+            Aircraft, // as Vehicle, with a livery instead of the second paint
+        };
+        /// What a part of the vehicle is coated with.
+        struct Coat {
+            std::array<float, 3> color{}; // in sRGB
+            float brightness = 1; // what the color is multiplied by, as light
+            std::array<float, 3> reflectance{}; // in sRGB
+            float gloss = 0;
+        };
+        Kind kind = Kind::Car;
+        /// Where the vehicle is worn, hollow and in the light: red, green and alpha.
+        std::string wear;
+        /// Which part is painted, chrome, plastic and chassis: red, green, blue and alpha.
+        std::string parts;
+        /// Where the livery has its second, third and fourth paint: red, green and blue.
+        std::string livery;
+        std::string dirt;
+        std::string smudges; // of a Vehicle and an Aircraft; a Car's are in the blue of its dirt
+        /// The texture coordinate transform of a Car's dirt, by rows of which the third number is the offset.
+        std::array<float, 8> dirtTransform{1, 0, 0, 0, 0, 1, 0, 0};
+        std::array<Coat, 4> paints;
+        /// Whether what is less than half red in parts has the second paint, as a Vehicle's.
+        bool hasSecondPaint = false;
+        Coat chrome;
+        Coat plastic;
+        Coat chassis;
+        Coat dirtCoat;
+        float edgeWear = 0;
+        float edgeSharpness = 1;
+        float dirtBase = 0; // how dirty it is everywhere
+        float dirtInHollows = 0; // how much dirtier a Car's hollows are
+        float dirtContrast = 1;
+        float dirtSharpness = 1;
+        float dirtPower = 1;
+        float dirtOffEdges = 0; // how much cleaner the edges are
+        float smudge = 0; // how much the smudges take of the gloss
+        float smudgeBase = 0;
+        float smudgeContrast = 1;
+        float smudgeSharpness = 1;
+        float smudgePower = 1;
+
+        /// What it looks like where its textures are these colors: the light it scatters and reflects, and its gloss.
+        struct Look {
+            std::array<float, 3> color{};
+            std::array<float, 3> specular{};
+            float gloss = 0;
+        };
+        using Texel = std::array<float, 4>;
+        [[nodiscard]] Look at(const Texel& wearTexel, const Texel& partsTexel, const Texel& liveryTexel,
+            const Texel& dirtTexel, const Texel& smudgesTexel) const;
+    };
+
+    /// The inside of a vehicle, which has no color texture: its colors are numbers, and the meshes' vertex colors say
+    /// which of four is where. This is the first one, which the others are painted on.
+    struct VehicleInterior {
+        std::array<float, 3> color{}; // in sRGB
+        float brightness = 0.5f; // 0.5 leaves the color as it is
+        /// The hash of its surface: a normal map in red and green, how much it reflects in blue and its gloss in alpha.
+        std::string surface;
+        float minGloss = 0;
+        float maxGloss = 1;
+    };
+
+    /// What a surface of a material looks like, as far as NavKit carries it over. The textures are hashes,
     /// empty for one there is none of.
     struct Surface {
         std::string diffuse;
@@ -121,6 +195,8 @@ namespace GlacierMaterial {
         float bump = 1;
         /// What to paint the color and gloss of, instead of the diffuse and specular textures.
         std::optional<Marble> marble;
+        std::optional<VehiclePaint> vehiclePaint;
+        std::optional<VehicleInterior> vehicleInterior;
         /// The 2 by 4 texture coordinate transform, by rows.
         std::array<float, 8> transform{1, 0, 0, 0, 0, 1, 0, 0};
 

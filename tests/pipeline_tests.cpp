@@ -6,6 +6,7 @@
 #include "../include/NavKit/module/NavKitSettings.h"
 #include "../include/NavKit/module/Rpkg.h"
 #include "../include/NavKit/module/Scene.h"
+#include "../include/NavKit/module/SceneMesh.h"
 #include "../include/NavKit/util/FirstLightMaterials.h"
 #include "../include/NavKit/util/GlacierBrick.h"
 #include "../include/NavKit/util/TerrainData.h"
@@ -46,14 +47,14 @@ namespace {
         std::string game = "hm3"; // hm3, or knt for 007 First Light
         /// For 007 First Light: the HITMAN 3 install its scene is played in, as a HITMAN 3 mod.
         std::filesystem::path hitman3Directory;
-        /// For 007 First Light: an earlier run's folder, whose extracted scene and NAVP are used instead of
-        /// extracting the level from the running game.
+        /// An earlier run's folder, whose extracted scene and, for 007 First Light, NAVP are used instead of extracting
+        /// the level from the running game. For HITMAN 3, only with exportOnly.
         std::filesystem::path existingRun;
         /// For 007 First Light: leave HITMAN running in the mod's scene, and restore Simple Mod Framework once it is
         /// closed.
         bool keepPlaying = false;
-        /// For 007 First Light: only write the mod and build the scene mesh with textures, to the
-        /// folders "mod" and "scene-mesh" in the output directory.
+        /// With existingRun: only build the scene mesh with textures and, for 007 First Light, write the mod, to the
+        /// folders "scene-mesh" and "mod" in the output directory.
         bool exportOnly = false;
     };
 
@@ -320,19 +321,16 @@ namespace {
         mod.restore();
     }
 
-    // Builds the loaded 007 First Light scene's PRIM scene mesh with its textures, in @p folder.
-    void buildTexturedFirstLightSceneMesh(const std::filesystem::path& scenePath, const std::filesystem::path& folder) {
+    // Builds the loaded scene's PRIM scene mesh with its textures, in @p folder.
+    void buildTexturedSceneMesh(const std::filesystem::path& scenePath, const std::filesystem::path& folder) {
         std::cout << "[integration] Building the scene mesh with textures in " << folder.string() << "...\n";
-        const Scene& scene = Scene::getInstance();
         std::filesystem::create_directories(folder);
-        std::set<std::string> prims;
-        for (const Json::Mesh& mesh : scene.meshes) {
-            prims.insert(mesh.primHash);
-        }
-        Rpkg::extractResourcesFromRpkgs({prims.begin(), prims.end()}, "PRIM", folder / "prim");
-        TerrainData::extract(scene.terrains, false, folder / TerrainData::FOLDER_NAME);
-        FirstLightMaterials::extractScene(
-            folder / FirstLightMaterials::SCENE_FOLDER, folder / TerrainData::FOLDER_NAME);
+        NavKitSettings::getInstance().outputFolder = folder.string();
+        SceneMesh& sceneMesh = SceneMesh::getInstance();
+        sceneMesh.meshTypeForBuild = PRIM;
+        sceneMesh.applyTextures = sceneMesh.extractTextures = true;
+        sceneMesh.extractResourcesAndStartSceneMeshBuild();
+        require(!sceneMesh.errorExtracting, "Could not extract the scene mesh's resources.");
         const std::filesystem::path glb = folder / "output.glb";
         require(runBlenderFromTest({"-b", "--factory-startup", "-P", "Glacier2Glb.py", "--", scenePath.string(),
                                        glb.string(), "PRIM", "11111111", "instance", "false", "true"},
@@ -363,7 +361,7 @@ namespace {
             require(Navp::getInstance().navMesh != nullptr, "Could not load the run's NAVP.");
             if (exportOnly) {
                 exportMod(outputRoot / "mod", "NavKitIntegrationFirstLight");
-                buildTexturedFirstLightSceneMesh(existingRun / "output.nav.json", outputRoot / "scene-mesh");
+                buildTexturedSceneMesh(existingRun / "output.nav.json", outputRoot / "scene-mesh");
             } else {
                 playModInHitman(hitmanDirectory, "NavKitIntegrationFirstLight", keepPlaying);
             }
@@ -397,8 +395,18 @@ namespace {
     }
 
     void runIntegration(const std::filesystem::path& hitmanDirectory, const std::filesystem::path& blenderExecutable,
-        const std::filesystem::path& outputRoot, const std::string_view gameVersion) {
+        const std::filesystem::path& outputRoot, const std::string_view gameVersion,
+        const std::filesystem::path& existingRun, const bool exportOnly) {
+        require(
+            existingRun.empty() == !exportOnly, "For HITMAN 3, --existing-run needs --export-only and the reverse.");
         initRpkg(hitmanDirectory, blenderExecutable, outputRoot);
+        if (exportOnly) {
+            loadExtractedScene(existingRun);
+            require(Scene::getInstance().game == Scene::GAME_HM3, "The run's scene is not from HITMAN 3.");
+            buildTexturedSceneMesh(existingRun / "output.nav.json", outputRoot / "scene-mesh");
+            std::cout << "[integration] Passed.\n";
+            return;
+        }
 
         const std::string scenePath =
             "assembly:/_pro/scenes/missions/thefacility/_scene_mission_polarbear_intro_firsttime.entity";
@@ -455,7 +463,7 @@ int main(const int argc, char** argv) {
                     arguments.exportOnly);
             } else {
                 runIntegration(arguments.hitmanDirectory, arguments.blenderExecutable, arguments.outputDirectory,
-                    arguments.gameVersion);
+                    arguments.gameVersion, arguments.existingRun, arguments.exportOnly);
             }
             std::cout << "[pass] End-to-end integration test completed successfully.\n";
         } catch (const std::exception& error) {

@@ -520,6 +520,12 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
             Logger::log(NK_ERROR, "Error extracting 007 First Light's textures: %s", error.what());
         }
     } else if (shouldExtractTextures()) {
+        try {
+            FirstLightMaterials::extractHitmanScene(
+                std::filesystem::u8path(navKitSettings.outputFolder) / FirstLightMaterials::HITMAN_SCENE_FOLDER);
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "Error making the textures of the scene's vehicles and glass: %s", error.what());
+        }
         simdjson::ondemand::parser parser;
         Logger::log(NK_INFO, "Extracting texture files from Rpkg files.");
         // The textures that the actors' outfits have in place of their PRIMs' own.
@@ -568,6 +574,12 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
             if (result != 0) {
                 Logger::log(NK_ERROR, "Error extracting Text files from Rpkg files.");
             } else {
+                try {
+                    FirstLightMaterials::replaceSmallTgas(
+                        neededTextHashes, std::filesystem::u8path(navKitSettings.outputFolder) / "tga");
+                } catch (const std::exception& error) {
+                    Logger::log(NK_WARN, "Error extracting the flat textures: %s", error.what());
+                }
                 Logger::log(NK_INFO, "Finished extracting %d Text files from Rpkg files.", neededTextHashes.size());
             }
         } else {

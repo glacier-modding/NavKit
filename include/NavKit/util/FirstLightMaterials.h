@@ -18,10 +18,14 @@ namespace Json {
 }
 
 /// 007 First Light's materials and textures, from its packages, for what NavKit makes of a scene: a HITMAN 3 mod, and
-/// the scene mesh.
+/// the scene mesh. Also those of HITMAN 3's vehicles and glass for the scene mesh, whose shaders are much the same.
+/// What reads the packages reads those of the game that Rpkg has.
 namespace FirstLightMaterials {
     /// The folder, in the output folder, of the scene mesh's textures.
     constexpr const char* SCENE_FOLDER = "knt-textures";
+
+    /// The folder, in the output folder, of the textures that NavKit makes for a HITMAN 3 scene mesh.
+    constexpr const char* HITMAN_SCENE_FOLDER = "hm3-textures";
 
     /// The file, beside the scene mesh's textures, that names the textures of each material: a JSON object, by MATI
     /// hash, of objects with diffuse, normal and specular file names without extension.
@@ -44,6 +48,7 @@ namespace FirstLightMaterials {
     private:
         std::filesystem::path folder;
         std::map<std::string, std::string> texds;
+        bool isFirstLight;
     };
 
     /// The textures that @p materials use, as GlacierMaterial::surfaceOf and layersOf give them.
@@ -74,6 +79,15 @@ namespace FirstLightMaterials {
     /// Extracts the materials and textures of the loaded 007 First Light scene to @p folder, and paints the ground of
     /// its terrains from the TDATs and TDPKs in @p terrainFolder, for a scene mesh with textures.
     void extractScene(const std::filesystem::path& folder, const std::filesystem::path& terrainFolder);
+
+    /// Makes the textures of the materials of the loaded HITMAN 3 scene whose first texture is not their color, to
+    /// @p folder for a scene mesh with textures: a vehicle's is a mask, and glass's a normal map. The textures of the
+    /// other materials are used as they are.
+    void extractHitmanScene(const std::filesystem::path& folder);
+
+    /// Writes those of the TEXTs @p hashes that have no TEXD, which are flat colors, to their TGAs in @p folder again:
+    /// navkit-rpkg-lib reads their colors from the wrong place, and makes them all blue.
+    void replaceSmallTgas(const std::set<std::string>& hashes, const std::filesystem::path& folder);
 
     /// The MATI of the ground of the terrain with TDAT @p terrainData, or an empty string for one NavKit doesn't know:
     /// neither the scene nor the TDAT names it.

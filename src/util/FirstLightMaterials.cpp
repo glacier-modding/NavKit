@@ -76,7 +76,29 @@ namespace {
         return value;
     }
 
-    // What to make of a First Light texture or two.
+    // The color of a texture as a whole.
+    std::array<float, 4> average(const Image& image) {
+        std::array<float, 4> sum{};
+        for (size_t at = 0; at < image.rgba.size(); ++at) {
+            sum[at % 4] += static_cast<float>(image.rgba[at]) / 255.0f;
+        }
+        for (float& channel : sum) {
+            channel /= static_cast<float>(image.width) * static_cast<float>(image.height);
+        }
+        return sum;
+    }
+
+    // The image of @p texture, which repeats by @p transform, whose pixels are as large as the @p side ones that it is
+    // painted on.
+    Image repeatedImage(const Texture& texture, const std::array<float, 8>& transform, const uint32_t side) {
+        const float repeats = std::max(std::hypot(transform[0], transform[4]), std::hypot(transform[1], transform[5]));
+        const float texels =
+            repeats * static_cast<float>(std::max(texture.width, texture.height)) / static_cast<float>(side);
+        const auto mip = static_cast<size_t>(std::round(std::log2(std::max(texels, 1.0f))));
+        return GlacierTexture::decode(texture, std::min(mip, texture.mips.size() - 1));
+    }
+
+    // What to make of a texture or two.
     struct Recipe {
         enum class Kind {
             Same, // the texture as it is
@@ -86,11 +108,18 @@ namespace {
             MetalSpecular, // the specular color and gloss of a base color and a specular, roughness and metallic
             MarbleDiffuse, // the color of a statue's marble
             MarbleSpecular, // its specular color and gloss
+            VehicleDiffuse, // the color of a vehicle's paint
+            VehicleSpecular, // its specular color and gloss
+            InteriorDiffuse, // the color of the inside of a vehicle
+            InteriorSpecular, // its specular color and gloss
         };
         Kind kind = Kind::Same;
         std::string first;
         std::string second;
-        std::optional<GlacierMaterial::Marble> marble = std::nullopt; // whose material is first
+        // What to paint, whose material is first
+        std::optional<GlacierMaterial::Marble> marble = std::nullopt;
+        std::optional<GlacierMaterial::VehiclePaint> vehicle = std::nullopt;
+        std::optional<GlacierMaterial::VehicleInterior> interior = std::nullopt;
 
         [[nodiscard]] std::string name() const {
             switch (kind) {
@@ -106,6 +135,14 @@ namespace {
                 return first + "_marble_diffuse";
             case Kind::MarbleSpecular:
                 return first + "_marble_specular";
+            case Kind::VehicleDiffuse:
+                return first + "_vehicle_diffuse";
+            case Kind::VehicleSpecular:
+                return first + "_vehicle_specular";
+            case Kind::InteriorDiffuse:
+                return first + "_interior_diffuse";
+            case Kind::InteriorSpecular:
+                return first + "_interior_specular";
             default:
                 return first;
             }
@@ -130,6 +167,16 @@ namespace {
         if (surface.marble) {
             recipes.diffuse = {Kind::MarbleDiffuse, hash, "", surface.marble};
             recipes.specular = {Kind::MarbleSpecular, hash, "", surface.marble};
+            return recipes;
+        }
+        if (surface.vehiclePaint) {
+            recipes.diffuse = {Kind::VehicleDiffuse, hash, "", std::nullopt, surface.vehiclePaint};
+            recipes.specular = {Kind::VehicleSpecular, hash, "", std::nullopt, surface.vehiclePaint};
+            return recipes;
+        }
+        if (surface.vehicleInterior) {
+            recipes.diffuse = {Kind::InteriorDiffuse, hash, "", std::nullopt, std::nullopt, surface.vehicleInterior};
+            recipes.specular = {Kind::InteriorSpecular, hash, "", std::nullopt, std::nullopt, surface.vehicleInterior};
             return recipes;
         }
         recipes.diffuse.first = surface.diffuse;
@@ -168,15 +215,9 @@ namespace {
         const uint32_t scale = std::max(1u, maxSide / std::max(mask.width, mask.height));
         Image out{mask.width * scale, mask.height * scale, {}};
         out.rgba.resize(static_cast<size_t>(out.width) * out.height * 4);
-        // The images of what repeats whose pixels are as large as the painted ones.
         const auto load = [&](const std::string& hash) {
-            const Texture texture = textures.load(hash, std::numeric_limits<uint16_t>::max());
-            const float repeats =
-                std::max(std::hypot(transform[0], transform[4]), std::hypot(transform[1], transform[5]));
-            const float texels = repeats * static_cast<float>(std::max(texture.width, texture.height)) /
-                static_cast<float>(std::max(out.width, out.height));
-            const auto mip = static_cast<size_t>(std::round(std::log2(std::max(texels, 1.0f))));
-            return GlacierTexture::decode(texture, std::min(mip, texture.mips.size() - 1));
+            return repeatedImage(
+                textures.load(hash, std::numeric_limits<uint16_t>::max()), transform, std::max(out.width, out.height));
         };
         const Image veins = load(marble.veins);
         const Image roughness = load(marble.roughness);
@@ -200,10 +241,90 @@ namespace {
         return {{}, std::move(out), recipe.kind == Recipe::Kind::MarbleDiffuse ? Format::BC1 : Format::BC3};
     }
 
+    Cooked cookVehicle(const Recipe& recipe, const FirstLightMaterials::Textures& textures, const uint16_t maxSide) {
+        using GlacierMaterial::VehiclePaint;
+        const VehiclePaint& paint = *recipe.vehicle;
+        const Image parts = GlacierTexture::decode(textures.load(paint.parts, maxSide));
+        const Image wear = GlacierTexture::decode(textures.load(paint.wear, maxSide));
+        Image out{std::max(parts.width, wear.width), std::max(parts.height, wear.height), {}};
+        out.rgba.resize(static_cast<size_t>(out.width) * out.height * 4);
+        const Image black{1, 1, {0, 0, 0, 0}};
+        const Image livery =
+            paint.livery.empty() ? black : GlacierTexture::decode(textures.load(paint.livery, maxSide));
+        const auto loadWhole = [&](const std::string& hash) {
+            return textures.load(hash, std::numeric_limits<uint16_t>::max());
+        };
+        // What is projected on the vehicle from its sides has no place on its texture, so it is there evenly.
+        const auto evenly = [&](const std::string& hash) {
+            if (hash.empty()) {
+                return std::array<float, 4>{};
+            }
+            const Texture texture = loadWhole(hash);
+            return average(GlacierTexture::decode(texture, texture.mips.size() - 1));
+        };
+        const bool isCar = paint.kind == VehiclePaint::Kind::Car;
+        const std::array<float, 8>& transform = paint.dirtTransform;
+        const Image dirt = isCar && !paint.dirt.empty()
+            ? repeatedImage(loadWhole(paint.dirt), transform, std::max(out.width, out.height))
+            : black;
+        const std::array<float, 4> evenDirt = isCar ? std::array<float, 4>{} : evenly(paint.dirt);
+        const std::array<float, 4> evenSmudges = isCar ? std::array<float, 4>{} : evenly(paint.smudges);
+        const bool isDiffuse = recipe.kind == Recipe::Kind::VehicleDiffuse;
+        for (uint32_t y = 0; y < out.height; ++y) {
+            for (uint32_t x = 0; x < out.width; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(out.width);
+                const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(out.height);
+                const std::array<float, 4> dirtTexel = isCar
+                    ? sample(dirt, u * transform[0] + v * transform[1] + transform[2],
+                          u * transform[4] + v * transform[5] + transform[6])
+                    : evenDirt;
+                const VehiclePaint::Look look =
+                    paint.at(sample(wear, u, v), sample(parts, u, v), sample(livery, u, v), dirtTexel, evenSmudges);
+                uint8_t* pixel = &out.rgba[(static_cast<size_t>(y) * out.width + x) * 4];
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    pixel[channel] =
+                        byteOf(GlacierTexture::toSrgb(isDiffuse ? look.color[channel] : look.specular[channel]));
+                }
+                pixel[3] = isDiffuse ? 255 : byteOf(look.gloss);
+            }
+        }
+        return {{}, std::move(out), isDiffuse ? Format::BC1 : Format::BC3};
+    }
+
+    Cooked cookInterior(const Recipe& recipe, const FirstLightMaterials::Textures& textures, const uint16_t maxSide) {
+        const GlacierMaterial::VehicleInterior& interior = *recipe.interior;
+        if (recipe.kind == Recipe::Kind::InteriorDiffuse) {
+            constexpr uint32_t side = 4; // the smallest that is stored
+            Image flat{side, side, {}};
+            for (size_t pixel = 0; pixel < static_cast<size_t>(side) * side; ++pixel) {
+                for (const float channel : interior.color) {
+                    flat.rgba.push_back(
+                        byteOf(GlacierTexture::toSrgb(2 * interior.brightness * GlacierTexture::toLinear(channel))));
+                }
+                flat.rgba.push_back(255);
+            }
+            return {{}, std::move(flat), Format::BC1};
+        }
+        Image image = GlacierTexture::decode(textures.load(interior.surface, maxSide));
+        for (size_t at = 0; at < image.rgba.size(); at += 4) {
+            const float reflectance = static_cast<float>(image.rgba[at + 2]) / 255.0f;
+            const float gloss = static_cast<float>(image.rgba[at + 3]) / 255.0f;
+            std::fill_n(&image.rgba[at], 3, byteOf(GlacierTexture::toSrgb(reflectance)));
+            image.rgba[at + 3] = byteOf(std::lerp(interior.minGloss, interior.maxGloss, gloss));
+        }
+        return {{}, std::move(image), Format::BC3};
+    }
+
     Cooked cook(const Recipe& recipe, const FirstLightMaterials::Textures& textures, const uint16_t maxSide) {
         using Kind = Recipe::Kind;
         if (recipe.marble) {
             return cookMarble(recipe, textures, maxSide);
+        }
+        if (recipe.vehicle) {
+            return cookVehicle(recipe, textures, maxSide);
+        }
+        if (recipe.interior) {
+            return cookInterior(recipe, textures, maxSide);
         }
         Cooked cooked;
         const Texture first = textures.load(recipe.first, maxSide);
@@ -308,6 +429,33 @@ namespace {
         return recipes;
     }
 
+    // Whether Rpkg has the packages of First Light, rather than of HITMAN 3.
+    bool readsFirstLight() {
+        return Rpkg::gameVersion == ::Scene::GAME_KNT;
+    }
+
+    // The materials of the loaded scene's meshes.
+    std::set<std::string> sceneMaterials() {
+        const ::Scene& scene = ::Scene::getInstance();
+        std::set<std::string> hashes;
+        for (const Json::Mesh& mesh : scene.meshes) {
+            if (const auto found = scene.primMatis.find(mesh.primHash); found != scene.primMatis.end()) {
+                hashes.insert(found->second.matiHashes.begin(), found->second.matiHashes.end());
+            }
+        }
+        hashes.erase("");
+        return hashes;
+    }
+
+    // Extracts the textures of @p materials to @p folder, with @p work for the files of the packages.
+    void extractTextures(const std::map<std::string, Material>& materials, const std::filesystem::path& folder,
+        const std::filesystem::path& work) {
+        const FirstLightMaterials::Textures textures(FirstLightMaterials::texturesOf(materials), work);
+        for (const std::string& failure : FirstLightMaterials::writeScene(materials, textures, folder)) {
+            Logger::log(NK_WARN, "Could not extract texture %s.", failure.c_str());
+        }
+    }
+
     // A normal map with the third channel, which the game's shaders work out.
     void addNormalZ(Image& image) {
         for (size_t at = 0; at < image.rgba.size(); at += 4) {
@@ -340,8 +488,9 @@ namespace FirstLightMaterials {
         Threading::parallelFor(list.size(), [&](const size_t index) {
             const std::string& hash = list[index];
             try {
-                Material material =
-                    GlacierMaterial::parseFirstLight(readFile(folder / (hash + ".MATI")), Rpkg::references(hash));
+                const std::vector<uint8_t> mati = readFile(folder / (hash + ".MATI"));
+                Material material = readsFirstLight() ? GlacierMaterial::parseFirstLight(mati, Rpkg::references(hash))
+                                                      : GlacierMaterial::parseHitman(mati, Rpkg::references(hash));
                 const std::lock_guard lock(mutex);
                 materials.emplace(hash, std::move(material));
             } catch (const std::exception& error) {
@@ -351,7 +500,8 @@ namespace FirstLightMaterials {
         return materials;
     }
 
-    Textures::Textures(const std::set<std::string>& hashes, std::filesystem::path folder) : folder(std::move(folder)) {
+    Textures::Textures(const std::set<std::string>& hashes, std::filesystem::path folder) :
+        folder(std::move(folder)), isFirstLight(readsFirstLight()) {
         if (hashes.empty()) {
             return;
         }
@@ -379,7 +529,7 @@ namespace FirstLightMaterials {
         if (const auto found = texds.find(hash); found != texds.end()) {
             texd = readFile(folder / (found->second + ".TEXD"));
         }
-        Texture texture = GlacierTexture::read(readFile(folder / (hash + "." + RAW_TEXT)), texd, true);
+        Texture texture = GlacierTexture::read(readFile(folder / (hash + "." + RAW_TEXT)), texd, isFirstLight);
         GlacierTexture::limitSize(texture, maxSide);
         return texture;
     }
@@ -391,6 +541,12 @@ namespace FirstLightMaterials {
             textures.insert({surface.diffuse, surface.normal, surface.specular, surface.emissive});
             if (surface.marble) {
                 textures.insert({surface.marble->veins, surface.marble->mask, surface.marble->roughness});
+            }
+            if (const std::optional<GlacierMaterial::VehiclePaint>& paint = surface.vehiclePaint) {
+                textures.insert({paint->wear, paint->parts, paint->livery, paint->dirt, paint->smudges});
+            }
+            if (surface.vehicleInterior) {
+                textures.insert(surface.vehicleInterior->surface);
             }
             for (const GlacierMaterial::Layer& layer : GlacierMaterial::layersOf(material)) {
                 textures.insert(layer.baseColor);
@@ -504,31 +660,64 @@ namespace FirstLightMaterials {
     }
 
     void extractScene(const std::filesystem::path& folder, const std::filesystem::path& terrainFolder) {
-        const ::Scene& scene = ::Scene::getInstance();
-        std::set<std::string> hashes;
-        for (const Json::Mesh& mesh : scene.meshes) {
-            if (const auto found = scene.primMatis.find(mesh.primHash); found != scene.primMatis.end()) {
-                hashes.insert(found->second.matiHashes.begin(), found->second.matiHashes.end());
-            }
-        }
         // Earlier files may be of another scene's terrain.
         std::error_code error;
         std::filesystem::remove_all(folder, error);
         const std::filesystem::path work = folder / "packages";
-        const std::map<std::string, Material> materials = read(hashes, work);
+        const std::map<std::string, Material> materials = read(sceneMaterials(), work);
         Logger::log(
             NK_INFO, "Extracting the textures of %zu materials from 007 First Light's packages...", materials.size());
-        const Textures textures(texturesOf(materials), work);
-        const std::vector<std::string> failures = writeScene(materials, textures, folder);
-        for (const std::string& failure : failures) {
-            Logger::log(NK_WARN, "Could not extract texture %s.", failure.c_str());
-        }
-        paintTerrains(
-            scene.terrains, terrainFolder, work, SCENE_TILE_SIDE, [&](const std::string& name, const Image& image) {
+        extractTextures(materials, folder, work);
+        paintTerrains(::Scene::getInstance().terrains, terrainFolder, work, SCENE_TILE_SIDE,
+            [&](const std::string& name, const Image& image) {
                 GlacierTexture::writePng(image, folder / (name + ".png"));
             });
         std::filesystem::remove_all(work, error);
         Logger::log(NK_INFO, "Finished extracting the scene's textures.");
+    }
+
+    void extractHitmanScene(const std::filesystem::path& folder) {
+        std::error_code error;
+        std::filesystem::remove_all(folder, error); // of another scene
+        const std::filesystem::path work = folder / "packages";
+        std::map<std::string, Material> materials = read(sceneMaterials(), work);
+        std::erase_if(materials, [](const auto& entry) {
+            const Surface surface = GlacierMaterial::surfaceOf(entry.second);
+            const GlacierMaterial::Property* first = entry.second.find("mapTexture2D_01");
+            const bool isGlass = first != nullptr && first->isNormalMap && !surface.diffuse.empty();
+            return !surface.vehiclePaint && !surface.vehicleInterior && !isGlass;
+        });
+        if (!materials.empty()) {
+            Logger::log(
+                NK_INFO, "Making the textures of the scene's %zu vehicle and glass materials...", materials.size());
+            extractTextures(materials, folder, work);
+        }
+        std::filesystem::remove_all(work, error);
+    }
+
+    void replaceSmallTgas(const std::set<std::string>& hashes, const std::filesystem::path& folder) {
+        std::set<std::string> small;
+        for (const std::string& hash : hashes) {
+            if (Rpkg::references(hash).empty()) {
+                small.insert(hash);
+            }
+        }
+        const std::filesystem::path work = folder / "packages";
+        const Textures textures(small, work);
+        for (const std::string& hash : small) {
+            try {
+                const Texture texture = textures.load(hash, MAX_SIDE);
+                Image image = GlacierTexture::decode(texture);
+                if (texture.format == static_cast<uint16_t>(Format::BC5)) {
+                    addNormalZ(image);
+                }
+                GlacierTexture::writeTga(image, folder / (hash + ".TGA"));
+            } catch (const std::exception& error) {
+                Logger::log(NK_WARN, "Could not extract texture %s: %s.", hash.c_str(), error.what());
+            }
+        }
+        std::error_code error;
+        std::filesystem::remove_all(work, error);
     }
 
     void paintTerrains(const std::vector<Json::Terrain>& terrains, const std::filesystem::path& terrainFolder,

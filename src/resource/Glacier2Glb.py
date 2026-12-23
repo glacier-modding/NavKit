@@ -2700,20 +2700,23 @@ def is_water_object(obj):
         material is not None and material.name == NAVKIT_WATER_MATERIAL for material in data.materials)
 
 
-# The folder, in the output folder, of what NavKit makes of a 007 First Light scene's textures, and the file there that
-# names the textures of each material.
+# The folders, in the output folder, of what NavKit makes of a 007 First Light scene's textures and of those of a
+# HITMAN 3 scene's vehicles and glass, and the file there that names the textures of each material.
 KNT_TEXTURES_FOLDER = "knt-textures"
-KNT_MATERIALS_FILE = "navkit_materials.json"
+HM3_TEXTURES_FOLDER = "hm3-textures"
+NAVKIT_MATERIALS_FILE = "navkit_materials.json"
 
 
-def load_knt_materials(output_dir):
-    """The textures, by MATI hash, that NavKit made for a 007 First Light scene."""
-    path = os.path.join(output_dir, KNT_TEXTURES_FOLDER, KNT_MATERIALS_FILE)
+def load_navkit_materials(output_dir, folder):
+    """The textures, by MATI hash, that NavKit made in a folder of the output folder."""
+    path = os.path.join(output_dir, folder, NAVKIT_MATERIALS_FILE)
     if not os.path.isfile(path):
-        log("WARNING", "There are no First Light textures at " + path, "glacier2glb")
+        # A HITMAN 3 scene may have neither.
+        log("WARNING" if folder == KNT_TEXTURES_FOLDER else "DEBUG", "NavKit made no textures at " + path,
+            "glacier2glb")
         return {}
     with open(path, encoding="utf-8") as file:
-        return {mati_hash: {**textures, "hash": mati_hash, "folder": KNT_TEXTURES_FOLDER, "extension": ".png"}
+        return {mati_hash: {**textures, "hash": mati_hash, "folder": folder, "extension": ".png"}
                 for mati_hash, textures in json.load(file).items()}
 
 
@@ -3563,7 +3566,9 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
         for mati in matis_list:
             matis[mati["hash"]] = mati
         if data.get("game") == "KNT":
-            matis.update(load_knt_materials(output_dir))
+            matis.update(load_navkit_materials(output_dir, KNT_TEXTURES_FOLDER))
+        elif data.get("game", "HM3") == "HM3":
+            matis.update(load_navkit_materials(output_dir, HM3_TEXTURES_FOLDER))
         prim_matis_list = data['primMatis']
         for prim_mati in prim_matis_list:
             prim_matis[prim_mati["primHash"]] = prim_mati

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <stdexcept>
 
 #include "../../include/NavKit/util/AbsolutionTexture.h"
@@ -562,5 +563,21 @@ namespace GlacierTexture {
 
     void writePng(const Image& image, const std::filesystem::path& path) {
         AbsolutionTexture::writePng({image.width, image.height, image.rgba}, path);
+    }
+
+    void writeTga(const Image& image, const std::filesystem::path& path) {
+        // Uncompressed 32-bit color with 8 bits of alpha, from the top row.
+        std::vector<uint8_t> data{0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, static_cast<uint8_t>(image.width),
+            static_cast<uint8_t>(image.width >> 8), static_cast<uint8_t>(image.height),
+            static_cast<uint8_t>(image.height >> 8), 32, 0x28};
+        for (size_t at = 0; at + 4 <= image.rgba.size(); at += 4) {
+            data.insert(data.end(), {image.rgba[at + 2], image.rgba[at + 1], image.rgba[at], image.rgba[at + 3]});
+        }
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        file.close();
+        if (!file) {
+            throw std::runtime_error("could not write " + path.string());
+        }
     }
 } // namespace GlacierTexture

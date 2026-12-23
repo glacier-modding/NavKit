@@ -61,6 +61,7 @@ namespace GlacierTexture {
 
     /// Throws std::runtime_error when it can't be written.
     void writePng(const Image& image, const std::filesystem::path& path);
+    void writeTga(const Image& image, const std::filesystem::path& path);
 
     /// An LZ4 block, as the images are stored. decompressLz4 throws std::runtime_error when it is malformed.
     std::vector<uint8_t> compressLz4(const std::vector<uint8_t>& data);
