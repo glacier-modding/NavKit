@@ -779,7 +779,13 @@ class VertexBuffer:
                     4, mesh.pos_scale, mesh.pos_bias
                 )
 
-        if flags.isWeightedObject():
+        if is_knt and flags.isWeightedObject():
+            # 007 First Light keeps the bones and weights in a block of their own, which NavKit doesn't need, and has 8
+            # bytes a vertex of unknown meaning here. The w of a position is a bone.
+            br.seek(br.tell() + 8 * num_vertices)
+            for vertex in self.vertices:
+                vertex.position[3] = 1
+        elif flags.isWeightedObject():
             for vertex in self.vertices:
                 vertex.weight[0][0] = br.readUByte() / 255
                 vertex.weight[0][1] = br.readUByte() / 255
@@ -811,12 +817,14 @@ class VertexBuffer:
                     2, mesh.tex_scale_bias[0:2], mesh.tex_scale_bias[2:4]
                 )
 
-        # HITMAN 3's weighted vertices always have a colour; 007 First Light's never do.
+        # Weighted vertices always have a colour. 007 First Light's meshes that use color1 have one too when they also
+        # have property bit 0x80 (kept in sync with io_scene_glacier's file_prim/format.py has_vertex_colors).
         has_vertex_colors = not mesh.prim_object.properties.useColor1() or flags.isWeightedObject()
-        if is_knt:
-            has_vertex_colors = not mesh.prim_object.properties.useColor1() and not flags.isWeightedObject()
+        knt_colors = is_knt and (mesh.prim_object.properties.bitfield | sub_mesh_flags.bitfield) & 0x80
+        if knt_colors:
+            has_vertex_colors = True
         if has_vertex_colors:
-            if not sub_mesh_flags.useColor1():
+            if not sub_mesh_flags.useColor1() or flags.isWeightedObject() or knt_colors:
                 for vertex in self.vertices:
                     vertex.color = br.readUByteVec(4)
             else:
