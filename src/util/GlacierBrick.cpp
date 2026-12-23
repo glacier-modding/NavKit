@@ -908,8 +908,8 @@ namespace GlacierBrick {
                 entity.properties.push_back(resourceProperty("m_CollisionResourceID", *convertedAloc));
                 entity.properties.push_back(boolProperty("m_bRemovePhysics", false));
             }
-            if (convertedPrim &&
-                (!mesh.isVisible || resources.hiddenPrims.contains(mesh.primHash) || isHelperMesh(mesh.entity.name))) {
+            if (!mesh.isVisible ||
+                (convertedPrim && (resources.hiddenPrims.contains(mesh.primHash) || isHelperMesh(mesh.entity.name)))) {
                 entity.properties.push_back(boolProperty("m_bVisible", false));
             }
             const Json::Vec3& scale = mesh.entity.scale.data;

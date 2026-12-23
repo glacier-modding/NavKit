@@ -1001,6 +1001,16 @@ namespace {
         unseen.meshes[0].isVisible = false;
         check(hiddenCount(GlacierBrick::build(unseen, resources, "Test").json) == hiddenCount(solid) + 1,
             "a mesh that its game doesn't draw should not be seen");
+        // Nor in a brick for its own game, where it is the game's template.
+        for (Json::Mesh& mesh : unseen.meshes) {
+            mesh.factory = "0112345678901234";
+            mesh.blueprint = "0112345678901235";
+        }
+        GlacierBrick::Scene seen = unseen;
+        seen.meshes[0].isVisible = true;
+        check(hiddenCount(GlacierBrick::build(unseen, {}, "Test").json) ==
+                hiddenCount(GlacierBrick::build(seen, {}, "Test").json) + 1,
+            "a mesh that its game doesn't draw should not be seen in a brick for that game");
         check(result.meshCount == 1 && result.json.find("Missing") == std::string::npos,
             "a mesh whose PRIM wasn't converted should be left out");
         check(result.json.find("geometrytemplatenocoll.template?/geomentity01.entitytemplate].pc_entitytype") !=
