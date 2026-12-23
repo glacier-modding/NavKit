@@ -4,7 +4,9 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -41,6 +43,9 @@ namespace {
         }
         return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     }
+
+    // A surface that isn't metal reflects 4% of the light, in white, at a specular of 0.5.
+    constexpr float specularReflectance = 0.08f;
 
     uint8_t byteOf(const float value) {
         return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -79,10 +84,13 @@ namespace {
             WithAlpha, // a texture whose brightness is its alpha when it has none
             MetalDiffuse, // a base color without what is metal
             MetalSpecular, // the specular color and gloss of a base color and a specular, roughness and metallic
+            MarbleDiffuse, // the color of a statue's marble
+            MarbleSpecular, // its specular color and gloss
         };
         Kind kind = Kind::Same;
         std::string first;
         std::string second;
+        std::optional<GlacierMaterial::Marble> marble = std::nullopt; // whose material is first
 
         [[nodiscard]] std::string name() const {
             switch (kind) {
@@ -94,6 +102,10 @@ namespace {
                 return first + "_" + second + "_diffuse";
             case Kind::MetalSpecular:
                 return first + "_" + second + "_specular";
+            case Kind::MarbleDiffuse:
+                return first + "_marble_diffuse";
+            case Kind::MarbleSpecular:
+                return first + "_marble_specular";
             default:
                 return first;
             }
@@ -110,10 +122,16 @@ namespace {
         Recipe emissive;
     };
 
-    Recipes recipesOf(const Surface& surface, const bool forScene) {
+    // How @p hash, a material that looks like @p surface, is textured.
+    Recipes recipesOf(const std::string& hash, const Surface& surface, const bool forScene) {
         using Kind = Recipe::Kind;
         Recipes recipes;
         recipes.normal.first = surface.normal;
+        if (surface.marble) {
+            recipes.diffuse = {Kind::MarbleDiffuse, hash, "", surface.marble};
+            recipes.specular = {Kind::MarbleSpecular, hash, "", surface.marble};
+            return recipes;
+        }
         recipes.diffuse.first = surface.diffuse;
         // Blender and the viewer cut out by the alpha of any texture, and don't blend.
         if (surface.blend == Blend::Additive || (forScene && surface.blend == Blend::Translucent)) {
@@ -142,8 +160,51 @@ namespace {
         Format format = Format::BC1;
     };
 
+    Cooked cookMarble(const Recipe& recipe, const FirstLightMaterials::Textures& textures, const uint16_t maxSide) {
+        const GlacierMaterial::Marble& marble = *recipe.marble;
+        const std::array<float, 8>& transform = marble.transform;
+        const Image mask = GlacierTexture::decode(textures.load(marble.mask, maxSide));
+        // As detailed as the veins allow, which are finer than the mask.
+        const uint32_t scale = std::max(1u, maxSide / std::max(mask.width, mask.height));
+        Image out{mask.width * scale, mask.height * scale, {}};
+        out.rgba.resize(static_cast<size_t>(out.width) * out.height * 4);
+        // The images of what repeats whose pixels are as large as the painted ones.
+        const auto load = [&](const std::string& hash) {
+            const Texture texture = textures.load(hash, std::numeric_limits<uint16_t>::max());
+            const float repeats =
+                std::max(std::hypot(transform[0], transform[4]), std::hypot(transform[1], transform[5]));
+            const float texels = repeats * static_cast<float>(std::max(texture.width, texture.height)) /
+                static_cast<float>(std::max(out.width, out.height));
+            const auto mip = static_cast<size_t>(std::round(std::log2(std::max(texels, 1.0f))));
+            return GlacierTexture::decode(texture, std::min(mip, texture.mips.size() - 1));
+        };
+        const Image veins = load(marble.veins);
+        const Image roughness = load(marble.roughness);
+        for (uint32_t y = 0; y < out.height; ++y) {
+            for (uint32_t x = 0; x < out.width; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(out.width);
+                const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(out.height);
+                const float repeatedU = u * transform[0] + v * transform[1] + transform[2];
+                const float repeatedV = u * transform[4] + v * transform[5] + transform[6];
+                const GlacierMaterial::Marble::Look look = marble.at(
+                    sample(veins, repeatedU, repeatedV), sample(mask, u, v), sample(roughness, repeatedU, repeatedV));
+                uint8_t* pixel = &out.rgba[(static_cast<size_t>(y) * out.width + x) * 4];
+                const bool isDiffuse = recipe.kind == Recipe::Kind::MarbleDiffuse;
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    pixel[channel] = byteOf(
+                        GlacierTexture::toSrgb(isDiffuse ? look.color[channel] : specularReflectance * look.specular));
+                }
+                pixel[3] = isDiffuse ? 255 : byteOf(1 - look.roughness);
+            }
+        }
+        return {{}, std::move(out), recipe.kind == Recipe::Kind::MarbleDiffuse ? Format::BC1 : Format::BC3};
+    }
+
     Cooked cook(const Recipe& recipe, const FirstLightMaterials::Textures& textures, const uint16_t maxSide) {
         using Kind = Recipe::Kind;
+        if (recipe.marble) {
+            return cookMarble(recipe, textures, maxSide);
+        }
         Cooked cooked;
         const Texture first = textures.load(recipe.first, maxSide);
         if (recipe.kind == Kind::Same) {
@@ -198,10 +259,9 @@ namespace {
                 const auto [specular, roughness, metallic, unused] = surface;
                 for (size_t channel = 0; channel < 3; ++channel) {
                     const float linear = GlacierTexture::toLinear(color[channel]);
-                    // A surface that isn't metal reflects 4% of the light, in white, at a specular of 0.5.
                     const float value = recipe.kind == Kind::MetalDiffuse
                         ? linear * (1 - metallic)
-                        : 0.08f * specular * (1 - metallic) + linear * metallic;
+                        : specularReflectance * specular * (1 - metallic) + linear * metallic;
                     out.rgba[at + channel] = byteOf(GlacierTexture::toSrgb(value));
                 }
                 const float alpha = recipe.kind == Kind::MetalDiffuse ? color[3] : 1 - roughness;
@@ -329,6 +389,9 @@ namespace FirstLightMaterials {
         for (const auto& [hash, material] : materials) {
             const Surface surface = GlacierMaterial::surfaceOf(material);
             textures.insert({surface.diffuse, surface.normal, surface.specular, surface.emissive});
+            if (surface.marble) {
+                textures.insert({surface.marble->veins, surface.marble->mask, surface.marble->roughness});
+            }
             for (const GlacierMaterial::Layer& layer : GlacierMaterial::layersOf(material)) {
                 textures.insert(layer.baseColor);
             }
@@ -343,7 +406,7 @@ namespace FirstLightMaterials {
         std::filesystem::create_directories(content);
         std::map<std::string, Recipes> recipes;
         for (const auto& [hash, material] : materials) {
-            recipes[hash] = recipesOf(GlacierMaterial::surfaceOf(material), false);
+            recipes[hash] = recipesOf(hash, GlacierMaterial::surfaceOf(material), false);
         }
         const std::set<std::string> written = cookAll(allRecipes(recipes), textures, MAX_SIDE, result.failures,
             [&](const std::string& name, const Cooked& cooked) {
@@ -381,7 +444,7 @@ namespace FirstLightMaterials {
         std::filesystem::create_directories(folder);
         std::map<std::string, Recipes> recipes;
         for (const auto& [hash, material] : materials) {
-            recipes[hash] = recipesOf(GlacierMaterial::surfaceOf(material), true);
+            recipes[hash] = recipesOf(hash, GlacierMaterial::surfaceOf(material), true);
         }
         std::set<std::string> normals;
         for (const auto& [hash, own] : recipes) {

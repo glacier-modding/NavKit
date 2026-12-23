@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,38 @@ namespace GlacierMaterial {
         Decal, // on the surface under it
     };
 
+    /// The marble of First Light's statues, whose textures are masks: its shader makes its color and gloss of them. The
+    /// textures are hashes.
+    struct Marble {
+        /// The veins, which repeat: how bright they are in red, and how much they darken the dirt in green.
+        std::string veins;
+        /// Where the statue is dirty, reflects and is greasy: red, green and blue.
+        std::string mask;
+        /// How rough the marble is, in red. Repeats as the veins do.
+        std::string roughness;
+        /// The texture coordinate transform of what repeats, by rows of which the third number is the offset.
+        std::array<float, 8> transform{1, 0, 0, 0, 0, 1, 0, 0};
+        /// Colors, in sRGB.
+        std::array<float, 3> color{1, 1, 1};
+        std::array<float, 3> dirtColor{1, 1, 1};
+        float brightness = 0.5f; // 0.5 leaves the color as it is
+        float dirt = 0;
+        float minRoughness = 0;
+        float maxRoughness = 1;
+        float dirtRoughness = 1;
+        float greaseRoughness = 0;
+
+        /// What it looks like where its textures are these colors: a color as linear light, how much it reflects, as
+        /// First Light's specular, and its roughness.
+        struct Look {
+            std::array<float, 3> color{};
+            float specular = 0;
+            float roughness = 0;
+        };
+        [[nodiscard]] Look at(const std::array<float, 4>& veinsTexel, const std::array<float, 4>& maskTexel,
+            const std::array<float, 4>& roughnessTexel) const;
+    };
+
     /// What a surface of a First Light material looks like, as far as NavKit carries it over. The textures are hashes,
     /// empty for one there is none of.
     struct Surface {
@@ -86,6 +119,8 @@ namespace GlacierMaterial {
         float minGloss = 0;
         float maxGloss = 1;
         float bump = 1;
+        /// What to paint the color and gloss of, instead of the diffuse and specular textures.
+        std::optional<Marble> marble;
         /// The 2 by 4 texture coordinate transform, by rows.
         std::array<float, 8> transform{1, 0, 0, 0, 0, 1, 0, 0};
 

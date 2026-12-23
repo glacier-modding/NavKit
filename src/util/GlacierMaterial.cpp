@@ -1,7 +1,9 @@
 #include "../../include/NavKit/util/GlacierMaterial.h"
+#include "../../include/NavKit/util/GlacierTexture.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -10,6 +12,7 @@
 namespace {
     using GlacierMaterial::Blend;
     using GlacierMaterial::Layer;
+    using GlacierMaterial::Marble;
     using GlacierMaterial::Material;
     using GlacierMaterial::Property;
     using GlacierMaterial::Surface;
@@ -84,6 +87,27 @@ namespace {
         return prefix;
     }
 
+    // The marble shader is told by its dirt, which the game spells so.
+    std::optional<Marble> marbleOf(const Material& material) {
+        const std::optional<std::string> veins = textureOf(material, "mapTexture2D_01");
+        const std::optional<std::string> mask = textureOf(material, "mapTexture2D_02");
+        const std::optional<std::string> roughness = textureOf(material, "mapTexture2D_03");
+        if (material.find("DirtAmmount") == nullptr || !veins || !mask || !roughness) {
+            return std::nullopt;
+        }
+        Marble marble{*veins, *mask, *roughness};
+        setValues(marble.transform, material.find("gm_mTransform2D_01"));
+        setValues(marble.color, material.find("ConstantColorRGB_03_Value"));
+        setValues(marble.dirtColor, material.find("DirtColor"));
+        marble.brightness = material.number("BaseColor", marble.brightness);
+        marble.dirt = material.number("DirtAmmount", marble.dirt);
+        marble.minRoughness = material.number("ConstantVector1D_06_Value", marble.minRoughness);
+        marble.maxRoughness = material.number("ConstantVector1D_07_Value", marble.maxRoughness);
+        marble.dirtRoughness = material.number("DirtRoughness", marble.dirtRoughness);
+        marble.greaseRoughness = material.number("RoughnessGrease", marble.greaseRoughness);
+        return marble;
+    }
+
     // Writes the property tree of a HITMAN 3 MATI: entries of a tag, a value, a count and a type, whose strings, lists
     // and longer values are elsewhere in the file.
     class TreeWriter {
@@ -154,6 +178,26 @@ namespace GlacierMaterial {
     float Material::number(const std::string& name, const float fallback) const {
         const Property* property = find(name);
         return property == nullptr || property->values.empty() ? fallback : property->values.front();
+    }
+
+    Marble::Look Marble::at(const std::array<float, 4>& veinsTexel, const std::array<float, 4>& maskTexel,
+        const std::array<float, 4>& roughnessTexel) const {
+        using GlacierTexture::toLinear;
+        const float vein = toLinear(veinsTexel[0]);
+        const float dirtVein = toLinear(veinsTexel[1]);
+        const float dirtiness = toLinear(maskTexel[0]) * dirt;
+        Look look;
+        for (size_t channel = 0; channel < 3; ++channel) {
+            const float clean = 2 * brightness * vein * toLinear(color[channel]);
+            const float dirty = toLinear(dirtColor[channel]) * dirtVein;
+            look.color[channel] = std::clamp(clean * (1 + dirtiness * (dirty - 1)), 0.0f, 1.0f);
+        }
+        look.specular = toLinear(maskTexel[1]);
+        float rough = std::lerp(minRoughness, maxRoughness, toLinear(roughnessTexel[0]));
+        rough = std::lerp(rough, dirtRoughness, dirtiness * dirtVein);
+        rough = std::lerp(rough, greaseRoughness, toLinear(maskTexel[2]));
+        look.roughness = std::clamp(rough, 0.0f, 1.0f);
+        return look;
     }
 
     Material parseFirstLight(const std::vector<uint8_t>& mati, const std::vector<std::string>& references) {
@@ -239,6 +283,12 @@ namespace GlacierMaterial {
             }
         }
         surface.cutsOut = surface.blend == Blend::None && material.cutsOut();
+        surface.marble = marbleOf(material);
+        if (surface.marble) {
+            surface.normal = firstTexture(material, {"mapTexture2DNormal_01"}, true);
+            surface.bump = material.number("ConstantVector1D_08_Value", surface.bump);
+            return surface; // only the marble repeats, not the normal map
+        }
         const std::optional<std::string> prefix = metallicPrefix(material);
         if (prefix) {
             surface.isMetallic = true;

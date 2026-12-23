@@ -1381,6 +1381,40 @@ namespace {
         check(surface.minGloss == GlacierMaterial::plainGloss && surface.maxGloss == GlacierMaterial::plainGloss,
             "a surface without a specular texture should be matte, not a mirror");
         check(GlacierMaterial::layersOf(material).empty(), "a plain material has no layers");
+        // The marble of statues: its textures are masks, and its color a number.
+        GlacierMaterial::Material statue;
+        statue.flags = GlacierMaterial::Material::flagLighting;
+        statue.drawClass = 8;
+        for (const std::string name : {"maptexture2d_01", "maptexture2d_02", "maptexture2d_03"}) {
+            statue.properties[name].textures = {name};
+        }
+        statue.properties["maptexture2dnormal_01"].textures = {"NORMAL"};
+        statue.properties["maptexture2dnormal_01"].isNormalMap = true;
+        statue.properties["gm_mtransform2d_01"].values = {4, 0, 0, 0, 0, 4, 0, 1};
+        const GlacierMaterial::Surface unlike = GlacierMaterial::surfaceOf(statue);
+        check(!unlike.marble && unlike.diffuse == "maptexture2d_01", "a material without dirt is no marble");
+        statue.properties["dirtammount"].values = {0.5f};
+        statue.properties["dirtcolor"].values = {1, 0, 0};
+        statue.properties["basecolor"].values = {0.4f};
+        statue.properties["dirtroughness"].values = {1};
+        statue.properties["roughnessgrease"].values = {0.25f};
+        const GlacierMaterial::Surface carved = GlacierMaterial::surfaceOf(statue);
+        check(carved.marble && carved.marble->veins == "maptexture2d_01" && carved.marble->mask == "maptexture2d_02" &&
+                carved.marble->roughness == "maptexture2d_03" && carved.normal == "NORMAL",
+            "a statue's textures were read wrongly");
+        check(carved.diffuse.empty() && carved.transform[0] == 1 && carved.marble->transform[0] == 4,
+            "only the marble of a statue repeats");
+        const auto clean = carved.marble->at({1, 0, 1, 1}, {0, 1, 0, 1}, {0, 0, 0, 1});
+        checkNear(clean.color[0], 0.8f);
+        checkNear(clean.color[1], clean.color[0]);
+        checkNear(clean.color[2], clean.color[0]); // whatever the blue of the veins
+        checkNear(clean.specular, 1);
+        checkNear(clean.roughness, 0);
+        const auto dirty = carved.marble->at({1, 1, 1, 1}, {1, 0, 0, 1}, {0, 0, 0, 1});
+        checkNear(dirty.color[0], 0.8f);
+        checkNear(dirty.color[1], 0.4f);
+        checkNear(dirty.roughness, 0.5f);
+        checkNear(carved.marble->at({1, 1, 1, 1}, {1, 0, 1, 1}, {1, 0, 0, 1}).roughness, 0.25f);
         const auto stateOf = [](const std::string& mati) {
             return GlacierMaterial::hitmanRenderState({mati.begin(), mati.end()});
         };
