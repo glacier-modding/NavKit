@@ -28,6 +28,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -220,11 +221,12 @@ std::string BrickModExport::partition(const std::string& targetGame) {
     throw std::runtime_error("NavKit can't make mods for " + Scene::gameName(targetGame));
 }
 
-std::string BrickModExport::contentChunk(const std::string& targetGame) {
-    if (targetGame == Scene::GAME_HM3) {
-        return "chunk1";
-    }
-    throw std::runtime_error("NavKit can't make mods for " + Scene::gameName(targetGame));
+std::filesystem::path BrickModExport::contentFolder(
+    const std::filesystem::path& modDirectory, const std::string& targetGame) {
+    std::ifstream manifest(modDirectory / "manifest.json", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(manifest)), std::istreambuf_iterator<char>());
+    static const std::regex v2(R"(["']?frameworkVersion["']?\s*:\s*["']2\.)");
+    return modDirectory / "content" / (std::regex_search(text, v2) ? "chunk1" : partition(targetGame));
 }
 
 std::string BrickModExport::defaultMaterial(const std::string& targetGame) {
@@ -258,7 +260,15 @@ bool BrickModExport::canExport(const std::string& targetGame) const {
 }
 
 std::string BrickModExport::modId(const std::string& name, const std::string& sourceGame) {
-    return "NavKit." + sourceGame + "." + GlacierBrick::fileName(name);
+    std::string id = "NavKit." + sourceGame;
+    bool startsWord = true;
+    for (const char c : GlacierBrick::fileName(name)) {
+        if (c != '_') {
+            id += startsWord ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+        }
+        startsWord = c == '_';
+    }
+    return id;
 }
 
 std::string BrickModExport::modName(const std::string& name, const std::string& sourceGame) {
@@ -272,12 +282,11 @@ std::optional<std::filesystem::path> BrickModExport::smfModDirectory(
     if (targetGame != Scene::GAME_HM3 || !settings.hasHitmanFolder()) {
         return std::nullopt;
     }
-    const std::filesystem::path mods = std::filesystem::u8path(settings.hitmanFolder) / "Simple Mod Framework" / "Mods";
-    std::error_code error;
-    if (!std::filesystem::is_directory(mods, error)) {
+    const std::filesystem::path smf = settings.smfV3Directory();
+    if (smf.empty()) {
         return std::nullopt;
     }
-    return mods / ("NavKit " + sourceGame + " " + GlacierBrick::fileName(name));
+    return smf / "Mods" / modId(name, sourceGame);
 }
 
 std::filesystem::path BrickModExport::workFolder(
@@ -365,15 +374,14 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
         const std::string resourceHash = GlacierBrick::pathHash(path, targetGame);
         const std::filesystem::path file = content / (resourceHash + ".PRIM");
         std::filesystem::copy_file(source, file, std::filesystem::copy_options::overwrite_existing);
-        const auto size = static_cast<size_t>(std::filesystem::file_size(file));
-        std::vector<std::string> slotMaterials(slots, plainMaterial);
+        std::vector<std::pair<std::string, std::string>> slotMaterials(slots, {plainMaterial, "5F"});
         const std::vector<std::string>& sourceMaterials = primMaterials[hash];
         for (size_t slot = 0; slot < std::min(slots, sourceMaterials.size()); ++slot) {
             if (const auto found = written.paths.find(sourceMaterials[slot]); found != written.paths.end()) {
-                slotMaterials[slot] = found->second;
+                slotMaterials[slot].first = found->second;
             }
         }
-        writeText(file.string() + ".meta.json", GlacierBrick::primMetaJson(path, size, slotMaterials));
+        HitmanResources::writeMetadata(file, path, "PRIM", slotMaterials, 0xFFFFFFFF);
         result.paths[hash] = path;
         if (slots > 0 && sourceMaterials.size() >= slots &&
             std::all_of(sourceMaterials.begin(), sourceMaterials.begin() + static_cast<std::ptrdiff_t>(slots),
@@ -456,9 +464,7 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
             const std::string path = GlacierBrick::convertedPath(sourceGame, "alocs", hash, "aloc", "pc_aloc");
             const std::filesystem::path file = content / (GlacierBrick::pathHash(path, targetGame) + ".ALOC");
             std::filesystem::copy_file(target / rest, file, std::filesystem::copy_options::overwrite_existing);
-            writeText(file.string() + ".meta.json",
-                GlacierBrick::metaJson(
-                    path, "ALOC", static_cast<size_t>(std::filesystem::file_size(file)), targetGame));
+            HitmanResources::writeMetadata(file, path, "ALOC");
             collision.paths[hash] = path;
             ++collision.converted;
         }
@@ -559,15 +565,13 @@ BrickModExport::Ground BrickModExport::writeGround(const std::vector<Json::Terra
         };
         tile.prim = GlacierBrick::convertedPath(sourceGame, "terrain", name, "prim", "pc_prim");
         const std::filesystem::path prim = copy("PRIM");
-        writeText(prim.string() + ".meta.json",
-            GlacierBrick::primMetaJson(tile.prim, static_cast<size_t>(std::filesystem::file_size(prim)),
-                {painted.contains(name) ? FirstLightMaterials::materialPath(name) : defaultMaterial(targetGame)}));
+        HitmanResources::writeMetadata(prim, tile.prim, "PRIM",
+            {{painted.contains(name) ? FirstLightMaterials::materialPath(name) : defaultMaterial(targetGame), "5F"}},
+            0xFFFFFFFF);
         if (hasCollision) {
             tile.aloc = GlacierBrick::convertedPath(sourceGame, "terrain", name, "aloc", "pc_aloc");
             const std::filesystem::path aloc = copy("ALOC");
-            writeText(aloc.string() + ".meta.json",
-                GlacierBrick::metaJson(
-                    tile.aloc, "ALOC", static_cast<size_t>(std::filesystem::file_size(aloc)), targetGame));
+            HitmanResources::writeMetadata(aloc, tile.aloc, "ALOC");
         }
         ground.tiles.push_back(std::move(tile));
     }
@@ -582,7 +586,7 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
     }
     ExportedResources exported;
     exported.directory = std::filesystem::is_regular_file(directory / "manifest.json")
-        ? directory / "content" / contentChunk(targetGame)
+        ? contentFolder(directory, targetGame)
         : directory;
     const std::vector<Json::Mesh> meshes = meshesToExport(Scene::getInstance().meshes, *sourceGame);
     const PrimResources prims = writePrimResources(meshes, *sourceGame, targetGame, exported.directory, "resources");
@@ -621,8 +625,7 @@ void BrickModExport::writeCrowdMaps(std::vector<Json::Crowd>& crowds, const std:
             exported.warnings.push_back("The crowd " + crowd.name + " is not in the brick: " + error.what());
             continue;
         }
-        writeText(file.string() + ".meta.json",
-            GlacierBrick::metaJson(path, "CRMD", static_cast<size_t>(std::filesystem::file_size(file)), targetGame));
+        HitmanResources::writeMetadata(file, path, "CRMD");
         resources.crowdMaps.push_back(path);
         written.push_back(crowd);
     }
@@ -656,6 +659,7 @@ BrickModExport::Exported BrickModExport::exportMod(
     brick.game = targetGame;
     brick.meshes = meshesToExport(brick.meshes, *sourceGame);
     brick.lights = Scene::getInstance().lights;
+    brick.turnGates = *sourceGame == Scene::GAME_KNT;
     // The textures of both games are darker than HITMAN's.
     brick.exposureLuminance = 20.0f;
     brick.sunPower = 250.0f;
@@ -679,8 +683,7 @@ BrickModExport::Exported BrickModExport::exportMod(
     }
 
     // The mod's content, replaced.
-    const std::string chunk = contentChunk(targetGame);
-    const std::filesystem::path content = modDirectory / "content" / chunk;
+    const std::filesystem::path content = modDirectory / "content" / partition(targetGame);
     std::filesystem::remove_all(modDirectory / "content");
     std::filesystem::create_directories(content);
 
@@ -708,9 +711,7 @@ BrickModExport::Exported BrickModExport::exportMod(
     const std::string navpPath = GlacierBrick::resourcePath(name, name, "navp");
     const std::filesystem::path navpFile = content / (GlacierBrick::pathHash(navpPath, targetGame) + ".NAVP");
     Navp::writeNavp(*navp.navMesh, navpFile, targetGame);
-    writeText(navpFile.string() + ".meta.json",
-        GlacierBrick::metaJson(
-            navpPath, "NAVP", static_cast<size_t>(std::filesystem::file_size(navpFile)), targetGame));
+    HitmanResources::writeMetadata(navpFile, navpPath, "NAVP");
     resources.navp = navpPath;
 
     writeCrowdMaps(brick.crowds, targetGame, content, name, resources, exported);
@@ -721,12 +722,15 @@ BrickModExport::Exported BrickModExport::exportMod(
     exported.meshCount = result.meshCount;
     exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
 
+    const std::filesystem::path contracts = modDirectory / "content" / "super";
+    std::filesystem::create_directories(contracts);
+    writeText(contracts / (GlacierBrick::fileName(name) + ".contract.json"),
+        GlacierBrick::smfContractJson(exported.modId, exported.modName, exported.sceneLoadPath));
     writeText(modDirectory / "manifest.json",
         GlacierBrick::smfManifestJson(exported.modId, exported.modName,
             sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
                 (*sourceGame == Scene::GAME_KNT ? "'s meshes, textures, ground and static collision."
-                                                : "'s meshes, textures and static collision."),
-            partition(targetGame), exported.sceneLoadPath, result.gameResources, std::stoi(chunk.substr(5))));
+                                                : "'s meshes, textures and static collision.")));
     return exported;
 }
 
@@ -780,7 +784,8 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
                 partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
-                    if (wxMessageBox("Deploy the mod with Simple Mod Framework and start its scene in " + targetName +
+                    if (wxMessageBox("Deploy the mod with Simple Mod Framework v3 and start its scene in " +
+                                targetName +
                                 "?\n\nThis enables the mod in Simple Mod Framework, deploys every enabled mod, and "
                                 "starts " +
                                 targetName + " with the NavKitSDKMod's auto_load_scene set to the mod's scene.",

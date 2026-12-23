@@ -201,6 +201,7 @@ void Scene::loadRoomsAndVolumes(
     actors.clear();
     terrains.clear();
     backdrops.clear();
+    decorations.clear();
     std::string section = "Gates";
     try {
         Logger::log(NK_INFO, "Loading Gates.");
@@ -300,6 +301,15 @@ void Scene::loadRoomsAndVolumes(
             backdrops = Json::Meshes(backdropsJson).meshes;
         } else {
             Logger::log(NK_INFO, "No Backdrops found in scene file.");
+        }
+        section = "Decorations";
+        Logger::log(NK_INFO, "Loading Decorations.");
+        // Optional: scenes extracted before this field existed don't have it.
+        if (simdjson::ondemand::array decorationsJson;
+            jsonDocument["decorations"].get_array().get(decorationsJson) == simdjson::SUCCESS) {
+            decorations = Json::Meshes(decorationsJson).meshes;
+        } else {
+            Logger::log(NK_INFO, "No Decorations found in scene file.");
         }
     } catch (const std::exception& e) {
         recordLoadError(section +
@@ -628,6 +638,14 @@ bool Scene::saveScene(const std::string& fileName) const {
         backdrop.writeJson(ss);
         separator = ",";
     }
+
+    ss << R"(],"decorations":[)";
+    separator = "";
+    for (const auto& decoration : decorations) {
+        ss << separator;
+        decoration.writeJson(ss);
+        separator = ",";
+    }
     ss << "]}";
 
     std::ofstream f(fileName);
@@ -730,6 +748,7 @@ void Scene::clear() {
     actors.clear();
     terrains.clear();
     backdrops.clear();
+    decorations.clear();
     meshes.clear();
     prims.clear();
     includeBox = {};

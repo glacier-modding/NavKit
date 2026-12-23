@@ -1,8 +1,10 @@
+#include "../include/NavKit/module/BrickExport.h"
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
 #include "../include/NavKit/util/GlacierBrick.h"
 #include "../include/NavKit/util/GlacierMaterial.h"
 #include "../include/NavKit/util/GlacierTexture.h"
+#include "../include/NavKit/util/HitmanResources.h"
 #include "../include/NavKit/util/SceneLighting.h"
 #include "../include/NavKit/util/ShadowViews.h"
 #include "../include/NavKit/util/TerrainData.h"
@@ -80,6 +82,7 @@
 #include <map>
 #include <numbers>
 #include <optional>
+#include <regex>
 #include <set>
 #include <memory>
 #include <sstream>
@@ -398,12 +401,17 @@ namespace {
         Json::Mesh outside = inRoom;
         outside.roomName = "Somewhere (00000000000000ff)";
         outside.entity.id = "00000000000000b2";
+        outside.entity.position = {30.0f, 2.0f, 0.0f};
         outside.entity.scale = {"SVector3", {1.0f, 1.0f, 1.0f}};
         Json::Mesh untemplated = outside;
         untemplated.factory.clear();
         untemplated.entity.id = "00000000000000b3";
+        // A door in the Lobby, whose parent is no room.
+        Json::Mesh door = outside;
+        door.entity.id = "00000000000000b4";
+        door.entity.position = {12.0f, 0.0f, 1.0f};
         // The same entity again, as a backdrop: it goes in once.
-        scene.meshes = {inRoom, outside, untemplated, inRoom};
+        scene.meshes = {inRoom, outside, untemplated, inRoom, door};
         Json::Entity volume;
         volume.id = "00000000000000c1";
         volume.name = "Lobby Volume";
@@ -437,7 +445,7 @@ namespace {
         resources.scatterData = {"[assembly:/navkit/scatter/00000000000000f1.scatterdata].pc_scatterdata"};
 
         const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
-        check(result.meshCount == 2, "the brick should have the two meshes with templates, once each");
+        check(result.meshCount == 3, "the brick should have the three meshes with templates, once each");
         // The Lobby has no light of its own: the sun is in the outside room. It gets a fill light.
         const auto count = [&result](const std::string& text) {
             size_t found = 0;
@@ -465,11 +473,11 @@ namespace {
         simdjson::ondemand::parser parser;
         simdjson::ondemand::document document = parser.iterate(input);
         check(std::string_view(document["subType"]) == "brick", "the brick should be a brick");
-        check(std::string_view(document["tempHash"]) == ScatterData::pathHash(GlacierBrick::templatePath("Test")),
+        check(std::string_view(document["factory"]) == ScatterData::pathHash(GlacierBrick::templatePath("Test")),
             "the brick's TEMP hash should be its path's");
         std::map<std::string, std::string> entities;
         size_t entityCount = 0;
-        for (auto field : document["entities"].get_object()) {
+        for (auto field : document["subEntities"].get_object()) {
             ++entityCount;
             const std::string id(field.unescaped_key().value());
             entities[id] = std::string(field.value().raw_json().value());
@@ -494,9 +502,11 @@ namespace {
                 has("00000000000000b1", R"("m_PrimitiveScale")"),
             "the mesh in the room should be placed in the room: " + entities["00000000000000b1"]);
         check(has("00000000000000b2", R"("parent":"abcd0b045d13d43f")") &&
-                has("00000000000000b2", R"("position":{"x":10,"y":2,"z":0})") &&
+                has("00000000000000b2", R"("position":{"x":30,"y":2,"z":0})") &&
                 !has("00000000000000b2", "m_PrimitiveScale"),
             "the mesh in no room should be outside, where it is in the world");
+        check(has("00000000000000b4", R"("m_eidParent":{"type":"SEntityTemplateReference","value":"00000000000000a1")"),
+            "a mesh in no room should be in the one around it: " + entities["00000000000000b4"]);
         check(!entities.contains("00000000000000b3"), "the mesh without a template should be left out");
         check(has("00000000000000d1", R"("parent":"00000000000000d0")") &&
                 has("00000000000000d1",
@@ -505,14 +515,13 @@ namespace {
             "the AI area should be under its world, with its volume under it");
         check(has("00000000000000e1", "PFBT_INCLUDE_MESH_COLLISION") && has("00000000000000e2", "zpfseedpoint"),
             "the pathfinding boxes and seed points should be in the brick");
-        check(result.json.find(R"("m_NavpowerResourceID":{"type":"ZRuntimeResourceID","value":{"resource":")" +
+        check(result.json.find(R"("m_NavpowerResourceID":{"type":"ZRuntimeResourceID","value":{"id":")" +
                   resources.navp) != std::string::npos &&
-                result.json.find(R"("m_pGrid":{"type":"ZRuntimeResourceID","value":{"resource":")" + resources.airg) !=
+                result.json.find(R"("m_pGrid":{"type":"ZRuntimeResourceID","value":{"id":")" + resources.airg) !=
                     std::string::npos,
             "the brick should use the navmesh and reasoning grid");
         check(has("00000000000000f1", resources.scatterData[0]) && has("00000000000000f1", R"("m_nRandomSeed")") &&
-                result.json.find(
-                    R"("Primitive":{"type":"ZRuntimeResourceID","value":{"resource":"00DA252A48BB94AE")") !=
+                result.json.find(R"("Primitive":{"type":"ZRuntimeResourceID","value":{"id":"00DA252A48BB94AE")") !=
                     std::string::npos,
             "the scatter should have its SCDA, materials and meshes");
 
@@ -592,7 +601,7 @@ namespace {
             return std::ranges::any_of(
                 result.warnings, [&](const std::string& warning) { return warning.find(text) != std::string::npos; });
         };
-        check(result.json.find(R"("tempHash":")" +
+        check(result.json.find(R"("factory":")" +
                   GlacierBrick::pathHash(GlacierBrick::templatePath("Test"), GlacierBrick::GAME_KNT)) !=
                     std::string::npos &&
                 GlacierBrick::pathHash(GlacierBrick::templatePath("Test"), GlacierBrick::GAME_KNT).starts_with("01"),
@@ -600,7 +609,7 @@ namespace {
         check(result.json.find(R"("factory":"01671F9B609D59F2","blueprint":"01F240E74582DC2A")") != std::string::npos &&
                 result.json.find("[modules:/") == std::string::npos,
             "a First Light brick should name its classes by their First Light hashes: " + result.json.substr(0, 600));
-        check(result.json.find(R"("resource":"0112345678ABCDEF")") != std::string::npos,
+        check(result.json.find(R"("id":"0112345678ABCDEF")") != std::string::npos,
             "a First Light brick should use the navmesh");
         check(result.json.find("01FEDCBA87654321") == std::string::npos &&
                 result.json.find("00000000000000c1") == std::string::npos &&
@@ -888,22 +897,55 @@ namespace {
                 meta.find(R"({"hash":"00719D4976B733B9","flag":"5F"},{"hash":"00719D4976B733B9","flag":"5F"})") !=
                     std::string::npos,
             "a PRIM's meta should reference a material for each slot: " + meta);
-        const std::string manifest = GlacierBrick::smfManifestJson(
-            "NavKit.KNT.test", "Test", "A test", "base", GlacierBrick::sceneLoadPath("Test"));
-        check(manifest.find(R"("id":"NavKit.KNT.test")") != std::string::npos &&
-                manifest.find(R"("contentFolders":["content"])") != std::string::npos &&
-                manifest.find(
-                    R"("partition":"base","path":"[assembly:/_pro/scenes/navkit/test/scene_test.entity].entitytemplate")") !=
-                    std::string::npos,
-            "the manifest should add the scene to the partition: " + manifest);
+        check(GlacierBrick::metadataJson("[assembly:/x.text].pc_texture", "TEXT",
+                  {{"0011223344556677", "9F"}, {"0011223344556688", "5F"}, {"0011223344556699", "1F"}}) ==
+                R"({"id":"[assembly:/x.text].pc_texture","type":"TEXT","references":[)"
+                R"({"id":"0011223344556677","type":"weak"},{"id":"0011223344556688","type":"normal"},)"
+                R"("0011223344556699"]})",
+            "SMF v3's metadata should name the kinds of references");
+        const std::string manifest = GlacierBrick::smfManifestJson("NavKit.KNTTest", "Test \"1\"", "A test");
+        simdjson::dom::parser manifestParser;
+        simdjson::dom::element read;
+        check(manifestParser.parse(manifest).get(read) == simdjson::SUCCESS &&
+                std::string_view(read["id"]) == "NavKit.KNTTest" && std::string_view(read["name"]) == "Test \"1\"" &&
+                std::string_view(read["frameworkVersion"]).starts_with("3.") && read["url"].is_null() &&
+                std::string_view(read["data"]["contentFolders"].at(0)) == "content",
+            "the manifest should be SMF v3's: " + manifest);
+        const std::string scenePath = GlacierBrick::sceneLoadPath("Test");
+        const std::string contract = GlacierBrick::smfContractJson("NavKit.KNTTest", "Test", scenePath);
+        check(manifestParser.parse(contract).get(read) == simdjson::SUCCESS &&
+                std::string_view(read["Metadata"]["ScenePath"]) == scenePath &&
+                std::regex_match(std::string(std::string_view(read["Metadata"]["Id"])),
+                    std::regex("[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}")) &&
+                contract != GlacierBrick::smfContractJson("NavKit.KNTOther", "Test", scenePath),
+            "the contract should load the scene, with an ID of its own: " + contract);
+        const std::regex idPattern("^[a-zA-Z0-9]+\\.[A-Z0-9][a-zA-Z0-9]*$"); // SMF v3's
+        for (const char* name : {"museum", "My Museum-2", "47's flat", "\xC3\xA9"}) {
+            check(std::regex_match(BrickModExport::modId(name, Scene::GAME_KNT), idPattern),
+                "SMF v3 should accept the ID " + BrickModExport::modId(name, Scene::GAME_KNT));
+        }
+        check(BrickModExport::modId("My Museum-2", Scene::GAME_KNT) == "NavKit.KNTMyMuseum2",
+            "a mod's ID should have its name's words: " + BrickModExport::modId("My Museum-2", Scene::GAME_KNT));
         check(BrickModExport::canConvert(Scene::GAME_KNT, Scene::GAME_HM3) &&
                 !BrickModExport::canConvert(Scene::GAME_HM3, Scene::GAME_KNT) &&
                 BrickModExport::canConvert(Scene::GAME_HMA, Scene::GAME_HM3) &&
                 !BrickModExport::canConvert(Scene::GAME_HMA, Scene::GAME_KNT),
             "NavKit should convert 007 First Light and Hitman: Absolution scenes to HITMAN 3 only");
-        check(BrickModExport::contentChunk(Scene::GAME_HM3) == "chunk1" &&
-                BrickModExport::partition(Scene::GAME_HM3) == "base",
-            "a HITMAN 3 mod should be in base, chunk1");
+        const std::filesystem::path mod = std::filesystem::temp_directory_path() / "navkit-smf-mod-test";
+        std::filesystem::remove_all(mod);
+        for (const auto& [version, folder, extension] :
+            {std::tuple{"3.0.0", "base", ".metadata.json"}, std::tuple{"2.33.6", "chunk1", ".meta.json"}}) {
+            std::filesystem::create_directories(mod / "content" / folder);
+            std::ofstream(mod / "manifest.json") << R"({"frameworkVersion": ")" << version << "\"}";
+            const std::filesystem::path content = BrickModExport::contentFolder(mod, Scene::GAME_HM3);
+            check(content == mod / "content" / folder, "the files of an SMF mod should go where its version has them");
+            HitmanResources::writeFile(content / "x.ALOC", "abc", 3);
+            HitmanResources::writeMetadata(content / "x.ALOC", "[assembly:/x.aloc].pc_aloc", "ALOC");
+            check(std::filesystem::is_regular_file(content / (std::string("x.ALOC") + extension)) &&
+                    std::ranges::distance(std::filesystem::directory_iterator(content)) == 2,
+                "a file should have the metadata of the mod's SMF");
+        }
+        std::filesystem::remove_all(mod);
 
         // A First Light scene built as a HITMAN 3 brick: meshes show their converted PRIMs in geometry entities, and
         // a mesh whose PRIM wasn't converted is left out.
@@ -1058,7 +1100,7 @@ namespace {
         simdjson::ondemand::parser parser;
         simdjson::ondemand::document brickDocument = parser.iterate(brick);
         std::map<std::string, std::string> entities; // by name
-        for (auto field : brickDocument["entities"].get_object()) {
+        for (auto field : brickDocument["subEntities"].get_object()) {
             simdjson::ondemand::object entity = field.value().get_object();
             const std::string text(entity.raw_json().value());
             entity.reset();
@@ -1145,7 +1187,7 @@ namespace {
         simdjson::ondemand::parser parser;
         simdjson::ondemand::document document = parser.iterate(input);
         std::map<std::string, std::vector<std::string>> entities; // by name
-        for (auto field : document["entities"].get_object()) {
+        for (auto field : document["subEntities"].get_object()) {
             simdjson::ondemand::object entity = field.value().get_object();
             const std::string text(entity.raw_json().value());
             entity.reset();
@@ -1170,6 +1212,27 @@ namespace {
         check(inner.find("m_vLeftFadeAngles") != std::string::npos &&
                 inner.find("m_fRightFadeLength") != std::string::npos,
             "a gate should fade as the gates of the game's levels do: " + inner);
+        // The rooms of 007 First Light's gates are on either side.
+        std::swap(scene.gates.front().left, scene.gates.front().right);
+        scene.gates.front().left = {"00000000000000a1", 0.0f, 30.0f, 7.5f};
+        scene.gates.front().right = {"00000000000000a2", 0.0f, 30.0f, 2.5f};
+        const auto innerGate = [&scene, &resources] {
+            const std::string brick = GlacierBrick::build(scene, resources, "Test").json;
+            const size_t start = brick.find(quote("00000000000000b1") + ":");
+            return brick.substr(start, brick.find("\"subsets\"", start) - start);
+        };
+        const std::string kept = innerGate();
+        check(refersTo(kept, "m_RoomLeft", "00000000000000a1") && refersTo(kept, "m_RoomRight", "00000000000000a2"),
+            "a gate should keep the rooms that a HITMAN 3 scene says: " + kept);
+        scene.turnGates = true;
+        const std::string turned = innerGate();
+        check(refersTo(turned, "m_RoomLeft", "00000000000000a2") &&
+                refersTo(turned, "m_RoomRight", "00000000000000a1") &&
+                turned.find(R"("m_fLeftFadeLength":{"type":"float32","value":2.5})") != std::string::npos,
+            "a gate with its left room on its -y side should be turned, with its fades: " + turned);
+        std::swap(scene.gates.front().left, scene.gates.front().right);
+        check(innerGate() == turned, "a gate with its left room on its +y side should stay");
+
         check(entities.at("South").front().find("m_bCSMRoom") != std::string::npos, "the sun should reach into rooms");
 
         const std::vector<std::string>& tiles = entities.at("Tile");
@@ -1615,7 +1678,7 @@ namespace {
         simdjson::dom::parser domParser;
         simdjson::dom::element root;
         check(domParser.parse(brick.json).get(root) == simdjson::SUCCESS, "the brick should be JSON");
-        const simdjson::dom::element properties = root["entities"]["00000000000000c1"]["properties"];
+        const simdjson::dom::element properties = root["subEntities"]["00000000000000c1"]["properties"];
         const auto count = [&](const std::string& name) { return properties[name]["value"].get_array().size(); };
         check(count("m_aCrowdGroupBoxes") == 2 && count("m_aCrowdTeleports") == 1 && count("m_aActorTemplates") == 16,
             "the crowd should have its groups, teleports and people: " + simdjson::minify(properties));
@@ -1635,16 +1698,13 @@ namespace {
             "the crowd should leave through its teleports and be drawn in the outside room");
         for (const simdjson::dom::element actor : properties["m_aActorTemplates"]["value"].get_array()) {
             const std::string id(actor.get_string().value());
-            check(root["entities"][id]["properties"]["m_animationLibrary"].error() == simdjson::SUCCESS,
+            check(root["subEntities"][id]["properties"]["m_animationLibrary"].error() == simdjson::SUCCESS,
                 "each of the people should have animations");
         }
-        const std::string manifest =
-            GlacierBrick::smfManifestJson("id", "name", "text", "base", "path", brick.gameResources, 1);
-        check(!brick.gameResources.empty() && domParser.parse(manifest).get(root) == simdjson::SUCCESS &&
-                root["dependencies"].get_array().size() == brick.gameResources.size() &&
-                manifest.find(R"({"runtimeID":"00CC6576DF93EE0F")") != std::string::npos &&
-                manifest.find(R"("toChunk":1})") != std::string::npos,
-            "the mod should bring the crowd's people and animations into its chunk: " + manifest);
+        check(std::ranges::find(brick.gameResources,
+                  std::string("[assembly:/_pro/design/gamecore/crowd.template?/crowd.entitytemplate].pc_entitytype")) !=
+                brick.gameResources.end(),
+            "the brick should say which of the game's own resources its crowd uses");
         check(std::ranges::none_of(brick.warnings,
                   [](const std::string& warning) { return warning.find("no actors") != std::string::npos; }),
             "a crowd with people should not be warned about");
@@ -1906,6 +1966,10 @@ namespace {
                 scene.backdrops[0].entity.position.z == 3,
             "a saved backdrop should load back");
         check(load("") == 0 && scene.backdrops.empty(), "scenes without backdrops should load and clear them");
+        check(load(R"(,"decorations":[)" + backdrop + "]") == 0 && scene.decorations.size() == 1 &&
+                scene.backdrops.empty() && scene.meshes.empty() && BrickExport::brickScene(scene).meshes.size() == 1,
+            "decorations should load apart from the meshes, and go into bricks");
+        check(load("") == 0 && scene.decorations.empty(), "scenes without decorations should load and clear them");
         scene.scatters = originalScatters;
     }
 

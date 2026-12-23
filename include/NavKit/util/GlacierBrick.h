@@ -56,6 +56,9 @@ namespace GlacierBrick {
         /// hashes, as QuickEntity hashes IOI paths as HITMAN 3 does, and it has no reasoning grid, voxel spaces or
         /// crowd template that NavKit knows, so those are left out of its bricks.
         std::string game = GAME_HM3;
+        /// Whether to swap the rooms of a gate whose left room is on its -y side: 007 First Light sees through such a
+        /// gate, but HITMAN 3 doesn't.
+        bool turnGates = false;
     };
 
     /// A part of the ground of a 007 First Light terrain, as NavKit converted it for HITMAN 3.
@@ -158,16 +161,21 @@ namespace GlacierBrick {
     /// source PRIM, so a released brick finds the PRIMs that anyone converts from their own copy of the game.
     [[nodiscard]] std::string convertedPrimPath(const std::string& sourceGame, const std::string& primHash);
 
-    /// The manifest.json of a Simple Mod Framework mod, @p id and @p name, whose content folder "content" has a brick
-    /// and its scene, which loads from @p sceneLoadPath and which the mod adds to partition @p partition. The mod
-    /// brings
-    /// @p gameResources, IOI paths of the game's own resources, into chunk @p chunk.
-    [[nodiscard]] std::string smfManifestJson(const std::string& id, const std::string& name,
-        const std::string& description, const std::string& partition, const std::string& sceneLoadPath,
-        const std::vector<std::string>& gameResources = {}, int chunk = 1);
+    /// The manifest.json of a Simple Mod Framework v3 mod for HITMAN 3, @p id and @p name, whose content folder
+    /// "content" has a folder for each partition it adds to. It packs only what a scene that the
+    /// game loads uses, so the mod also needs smfContractJson.
+    [[nodiscard]] std::string smfManifestJson(
+        const std::string& id, const std::string& name, const std::string& description);
 
-    /// The .metadata.json of a resource without references, for Simple Mod Framework v3.
-    [[nodiscard]] std::string metadataJson(const std::string& ioiPath, const std::string& resourceType);
+    /// The .contract.json of the mod @p id, @p name, for the content folder of partition super: a mission without
+    /// objectives in the scene that loads from @p sceneLoadPath, which makes SMF v3 pack that scene.
+    [[nodiscard]] std::string smfContractJson(
+        const std::string& id, const std::string& name, const std::string& sceneLoadPath);
+
+    /// The .metadata.json of a resource for Simple Mod Framework v3, with its @p references: hashes or IOI paths, each
+    /// with its flag as in a .meta.json.
+    [[nodiscard]] std::string metadataJson(const std::string& ioiPath, const std::string& resourceType,
+        const std::vector<std::pair<std::string, std::string>>& references = {});
 
     /// The rotation of a QuickEntity SMatrix43 for a rotation matrix whose columns are the X, Y and Z axes, in
     /// degrees, as the ZHMModSDK Editor's QN export gives it.

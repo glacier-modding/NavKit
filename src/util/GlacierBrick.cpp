@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <ranges>
 #include <set>
 #include <sstream>
 
@@ -342,7 +343,7 @@ namespace {
     }
 
     Property resourceProperty(const std::string& name, const std::string& resource) {
-        return {name, "ZRuntimeResourceID", R"({"resource":)" + quoted(resource) + R"(,"flag":"5F"})"};
+        return {name, "ZRuntimeResourceID", R"({"id":)" + quoted(resource) + R"(,"type":"normal"})"};
     }
 
     Property floatProperty(const std::string& name, const float value) {
@@ -639,22 +640,25 @@ namespace GlacierBrick {
         return convertedPath(sourceGame, "prims", primHash, "prim", "pc_prim");
     }
 
-    std::string smfManifestJson(const std::string& id, const std::string& name, const std::string& description,
-        const std::string& partition, const std::string& sceneLoadPath, const std::vector<std::string>& gameResources,
-        const int chunk) {
-        std::string dependencies;
-        for (const std::string& resource : gameResources) {
-            dependencies += (dependencies.empty() ? R"(,"dependencies":[)" : ",") + std::string(R"({"runtimeID":)") +
-                quoted(pathHash(resource, GAME_HM3)) + R"(,"comment":)" + quoted(resource) + R"(,"toChunk":)" +
-                std::to_string(chunk) + "}";
-        }
-        if (!dependencies.empty()) {
-            dependencies += "]";
-        }
+    std::string smfManifestJson(const std::string& id, const std::string& name, const std::string& description) {
         return R"({"id":)" + quoted(id) + R"(,"name":)" + quoted(name) + R"(,"description":)" + quoted(description) +
-            R"(,"authors":["NavKit"],"version":"1.0.0","frameworkVersion":"2.33.6","contentFolders":["content"],)" +
-            R"("packagedefinition":[{"type":"entity","partition":)" + quoted(partition) + R"(,"path":)" +
-            quoted("[" + sceneLoadPath + "].entitytemplate") + "}]" + dependencies + "}";
+            R"(,"authors":["NavKit"],"version":"1.0.0","frameworkVersion":"3.0.0-rc.30","url":null,)" +
+            R"("conditions":{"supportedGames":["h3"]},"data":{"contentFolders":["content"]}})";
+    }
+
+    std::string smfContractJson(const std::string& id, const std::string& name, const std::string& sceneLoadPath) {
+        // A mod's contract keeps its ID, a version 8 (custom) UUID of the mod's.
+        std::string hex = lower(pathHash(id + "/contract/a", GAME_HM3).substr(2) +
+            pathHash(id + "/contract/b", GAME_HM3).substr(2) + pathHash(id + "/contract/c", GAME_HM3).substr(12));
+        hex[12] = '8';
+        hex[16] = 'a';
+        const std::string uuid = hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" +
+            hex.substr(16, 4) + "-" + hex.substr(20, 12);
+        return R"({"Data":{"Objectives":[],"Bricks":[]},"Metadata":{"Id":")" + uuid + R"(","Title":)" + quoted(name) +
+            R"(,"ScenePath":)" + quoted(sceneLoadPath) +
+            R"(,"Location":"LOCATION_PARENT_ICA_FACILITY","Type":"mission","Release":"3.0.0 Release",)" +
+            R"("CreatorUserId":"fadb923c-e6bb-4283-a537-eb4d1150262e","CreationTimestamp":"2026-01-01T00:00:00.0Z",)" +
+            R"("LastUpdate":"2026-01-01T00:00:00.0Z","Entitlements":[]},"UserData":{}})";
     }
 
     Json::Crowd crowdWithEveryoneInGroups(Json::Crowd crowd) {
@@ -678,8 +682,19 @@ namespace GlacierBrick {
         return crowd;
     }
 
-    std::string metadataJson(const std::string& ioiPath, const std::string& resourceType) {
-        return R"({"id":")" + ioiPath + R"(","type":")" + resourceType + R"(","references":[]})";
+    std::string metadataJson(const std::string& ioiPath, const std::string& resourceType,
+        const std::vector<std::pair<std::string, std::string>>& references) {
+        std::string list;
+        for (const auto& [resource, flag] : references) {
+            // A reference is an install one in the global language unless it says otherwise.
+            const std::string type = flag == "5F" ? "normal" : flag == "9F" ? "weak" : "";
+            if (type.empty() && flag != "1F") {
+                throw std::invalid_argument("no Simple Mod Framework v3 reference type for flag " + flag);
+            }
+            list += (list.empty() ? "" : ",") +
+                (type.empty() ? quoted(resource) : R"({"id":)" + quoted(resource) + R"(,"type":")" + type + R"("})");
+        }
+        return R"({"id":")" + ioiPath + R"(","type":")" + resourceType + R"(","references":[)" + list + "]}";
     }
 
     Result build(const Scene& scene, const Resources& resources, const std::string& name) {
@@ -872,6 +887,14 @@ namespace GlacierBrick {
                 continue;
             }
             const BrickRoom* ownRoom = roomById(idInName(mesh.roomName), world.position);
+            // What belongs to no room, such as a door between two, goes in the one it is in: the outside room isn't
+            // drawn from inside.
+            if (ownRoom == nullptr) {
+                if (const RoomBox* box = roomAt(indoorRooms, world.position)) {
+                    const auto found = std::ranges::find(rooms | std::views::values, box->id, &BrickRoom::id);
+                    ownRoom = &*found;
+                }
+            }
             const BrickRoom* room = ownRoom != nullptr ? ownRoom : outsideRoom ? &*outsideRoom : nullptr;
             const bool inRoom = room != nullptr;
             BrickEntity entity{ids.take(mesh.entity.id, "mesh:" + std::to_string(index)),
@@ -963,6 +986,21 @@ namespace GlacierBrick {
             }
             return outsideRoom ? outsideRoom->id : std::string();
         };
+        // How many of some points on one side of a gate are in the indoor room @p roomId.
+        const auto roomOnSide = [&indoorRooms](const Json::Gate& gate, const std::string& roomId, const float side) {
+            const auto room = std::ranges::find(indoorRooms, roomId, &RoomBox::id);
+            if (room == indoorRooms.end()) {
+                return 0;
+            }
+            const Placement placement = placementOf(gate.position, gate.rotation);
+            const float depth = gate.bboxHalfSize.y;
+            int count = 0;
+            for (const float distance : {depth * 0.5f, depth + 0.3f, depth + 0.8f, depth + 1.5f, depth + 3.0f}) {
+                const glm::vec3 point(gate.bboxCenter.x, gate.bboxCenter.y + side * distance, gate.bboxCenter.z);
+                count += room->contains(placement.position + placement.rotation * point) ? 1 : 0;
+            }
+            return count;
+        };
         for (size_t index = 0; index < scene.gates.size(); ++index) {
             const Json::Gate& gate = scene.gates[index];
             BrickEntity entity{ids.take(gate.id, "gate:" + std::to_string(index)), GATES_FOLDER,
@@ -978,8 +1016,17 @@ namespace GlacierBrick {
                 }
                 return isKnt ? std::string() : roomBeside(gate, direction);
             };
-            const std::string left = roomOf(gate.left, 1.0f);
-            const std::string right = roomOf(gate.right, -1.0f);
+            Json::Gate::Side leftSide = gate.left;
+            Json::Gate::Side rightSide = gate.right;
+            std::string left = roomOf(leftSide, 1.0f);
+            std::string right = roomOf(rightSide, -1.0f);
+            // HITMAN 3 doesn't see through a gate whose left room is on its -y side. First Light has many.
+            if (scene.turnGates &&
+                roomOnSide(gate, left, -1.0f) + roomOnSide(gate, right, 1.0f) >
+                    roomOnSide(gate, left, 1.0f) + roomOnSide(gate, right, -1.0f)) {
+                std::swap(left, right);
+                std::swap(leftSide, rightSide);
+            }
             if (!left.empty() && !right.empty() && left != right) {
                 entity.properties.push_back(referenceProperty("m_RoomLeft", left, true));
                 entity.properties.push_back(referenceProperty("m_RoomRight", right, true));
@@ -992,8 +1039,8 @@ namespace GlacierBrick {
                 entity.properties.push_back(floatProperty("m_f" + name + "FadeLength", side.fadeLength));
                 entity.properties.push_back(floatProperty("m_f" + name + "FadeStart", side.fadeStart));
             };
-            addFade("Left", gate.left);
-            addFade("Right", gate.right);
+            addFade("Left", leftSide);
+            addFade("Right", rightSide);
             if (gate.disableCulling) {
                 entity.properties.push_back(boolProperty("m_bDisableCulling", true));
             }
@@ -1152,7 +1199,7 @@ namespace GlacierBrick {
                     moduleBlueprint("zanimationlibrarycomposite", scene.game)};
                 entity.properties = {{"m_libraries", "TArray<SEntityTemplateReference>",
                                          "[" + quoted(base) + R"(,{"ref":)" + quoted(activities) +
-                                             R"(,"externalScene":null,"exposedEntity":"m_aAnimations"}])"},
+                                             R"(,"exposedEntity":"m_aAnimations"}])"},
                     resourceProperty("m_rigResourceID", CROWD_RIG)};
                 useOfGame(CROWD_RIG);
                 id = entity.id;
@@ -1532,8 +1579,8 @@ namespace GlacierBrick {
         }
 
         std::ostringstream json;
-        json << R"({"tempHash":")" << pathHash(templatePath(name), scene.game) << R"(","tbluHash":")"
-             << pathHash(blueprintPath(name), scene.game) << R"(","rootEntity":")" << ROOT_ID << R"(","entities":{)";
+        json << R"({"factory":")" << pathHash(templatePath(name), scene.game) << R"(","blueprint":")"
+             << pathHash(blueprintPath(name), scene.game) << R"(","rootEntity":")" << ROOT_ID << R"(","subEntities":{)";
         for (size_t index = 0; index < entities.size(); ++index) {
             json << (index == 0 ? "" : ",");
             writeEntity(json, entities[index]);
@@ -1543,24 +1590,24 @@ namespace GlacierBrick {
         for (size_t index = 0; index < externalScenes.size(); ++index) {
             json << (index == 0 ? "" : ",") << quoted(externalScenes[index]);
         }
-        json << R"(],"subType":"brick","quickEntityVersion":3.1,)"
-             << R"("extraFactoryDependencies":[],"extraBlueprintDependencies":[],"comments":[]})";
+        json << R"(],"subType":"brick","quickEntityVersion":3.2,)"
+             << R"("extraFactoryReferences":[],"extraBlueprintReferences":[],"comments":[]})";
         result.json = json.str();
         result.entityCount = entities.size();
 
         // The scene that loads the brick, as the Custom Scenes and navptestworld scenes load their scenarios.
         if (!isKnt) {
             std::ostringstream sceneJson;
-            sceneJson << R"({"tempHash":")" << pathHash(scenePath(name), scene.game) << R"(","tbluHash":")"
+            sceneJson << R"({"factory":")" << pathHash(scenePath(name), scene.game) << R"(","blueprint":")"
                       << pathHash(sceneBlueprintPath(name), scene.game) << R"(","rootEntity":")" << ROOT_ID
-                      << R"(","entities":{)";
+                      << R"(","subEntities":{)";
             writeEntity(sceneJson,
                 {ROOT_ID, "", "Scene", moduleFactory("zspatialentity", scene.game),
                     moduleBlueprint("zspatialentity", scene.game)});
             sceneJson << R"(},"propertyOverrides":[],"overrideDeletes":[],"pinConnectionOverrides":[],)"
                       << R"("pinConnectionOverrideDeletes":[],"externalScenes":[)" << quoted(templatePath(name))
-                      << R"(],"subType":"scene","quickEntityVersion":3.1,)"
-                      << R"("extraFactoryDependencies":[],"extraBlueprintDependencies":[],"comments":[]})";
+                      << R"(],"subType":"scene","quickEntityVersion":3.2,)"
+                      << R"("extraFactoryReferences":[],"extraBlueprintReferences":[],"comments":[]})";
             result.sceneJson = sceneJson.str();
         }
         return result;

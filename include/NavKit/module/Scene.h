@@ -103,6 +103,8 @@ public:
     std::vector<Json::Terrain> terrains;
     // Large visible meshes that are no part of the collision, such as distant buildings and terrain.
     std::vector<Json::Mesh> backdrops;
+    // Smaller visible meshes that the game leaves out of the navmesh, such as lamps. Only bricks and mods have them.
+    std::vector<Json::Mesh> decorations;
     std::vector<Json::Mesh> meshes;
     std::vector<Json::Mesh> prims;
     Json::PfBox includeBox;

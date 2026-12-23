@@ -71,6 +71,7 @@ GlacierBrick::Scene BrickExport::brickScene(const Scene& scene) {
     brick.meshes = scene.meshes;
     // Backdrops are visible meshes that the navmesh leaves out, such as distant buildings.
     brick.meshes.insert(brick.meshes.end(), scene.backdrops.begin(), scene.backdrops.end());
+    brick.meshes.insert(brick.meshes.end(), scene.decorations.begin(), scene.decorations.end());
     brick.rooms = scene.rooms;
     brick.roomVolumes = scene.roomVolumes;
     brick.gates = scene.gates;
@@ -243,10 +244,11 @@ void BrickExport::handleExportBrickClicked() {
                 exported.resourceFiles.size());
             if (!exported.sceneFile.empty()) {
                 Logger::log(NK_INFO,
-                    "To play it, add the scene [%s].entitytemplate to the packagedefinition of the mod, in the "
-                    "partition of the mission it came from (in base, chunk1, for a mission in super, chunk0, as "
-                    "the brick's sky is in base), and load %s.",
-                    GlacierBrick::sceneLoadPath(name).c_str(), GlacierBrick::sceneLoadPath(name).c_str());
+                    "To play it, put the files in the content folder of the partition of the mission it came from (in "
+                    "base "
+                    "for a mission in super, as the brick's sky is in base) of a Simple Mod Framework v3 mod, and load "
+                    "%s.",
+                    GlacierBrick::sceneLoadPath(name).c_str());
             }
         } catch (const std::exception& error) {
             Logger::log(NK_ERROR, "Failed to export the brick: %s", error.what());

@@ -1,5 +1,6 @@
 import ctypes
 import enum
+import io
 import json
 import math
 import os
@@ -915,8 +916,14 @@ class PrimSubMesh:
                                self.prim_object.properties, flags, is_knt=True)
         br.seek(indices_offset)
         self.indices = [br.readUShort() for _ in range(num_indices + num_additional_indices)]
-        br.seek(collision_offset)
-        self.collision.read(br)
+        if self.prim_object.sub_type == PrimObjectSubtype.Linked:
+            # The w of a linked vertex's position is its bone, and the mesh's collision is a table of boxes by bone.
+            for vertex in self.vertexBuffer.vertices:
+                vertex.joint[0][0] = round(vertex.position[3])
+                vertex.position[3] = 1
+        else:
+            br.seek(collision_offset)
+            self.collision.read(br)
         self.cloth = -1
 
     def read(self, br, mesh: PrimMesh, flags: PrimObjectHeaderPropertyFlags):
@@ -1723,9 +1730,8 @@ def collidable_layer(collision_layer):
 
 
 def read_convex_mesh_header(br, aloc_name):
-    """Reads the PhysX chunks before a convex mesh's hull data: the 4 bytes before NXS, the NXS mesh chunk with its
-    version and serial flags, and the ICE chunks with their versions, which differ between PhysX versions."""
-    br.readUByteVec(4)
+    """Reads the PhysX chunks before a convex mesh's hull data: the NXS mesh chunk with its version and
+    serial flags, and the ICE chunks with their versions, which differ between PhysX versions."""
     magic = bytes(br.readUByteVec(4))
     if magic != b"NXS\x01":
         log("WARNING", "Unexpected convex mesh header " + str(magic) + " at offset " + str(br.tell() - 4), aloc_name)
@@ -1744,10 +1750,11 @@ def read_convex_mesh(br, aloc_name):
     # CollisionLayer, position, rotation: sizeof = 36
     convex_mesh = ConvexMesh()
     convex_mesh.collision_layer = br.readUInt()
+    br.readUInt()  # flags NavKit doesn't use
     convex_mesh.position = br.readFloatVec(3)
     convex_mesh.rotation = br.readFloatVec(4)
-    # HITMAN 3's PhysX writes "\0\0.?NXS.VCXM\u{13}\0\0\0\0\0\0\0ICE.CLCL\u{8}\0\0\0ICE.CVHL\u{8}\0\0\0", 44 bytes, and
-    # 007 First Light's "\0\0.?NXS.CVXM\u{d}\0\0\0\0\0\0\0ICE.CLHL\u{9}\0\0\0", 32 bytes.
+    # HITMAN 3's PhysX writes "NXS.VCXM\u{13}\0\0\0\0\0\0\0ICE.CLCL\u{8}\0\0\0ICE.CVHL\u{8}\0\0\0", 40 bytes, and
+    # 007 First Light's "NXS.CVXM\u{d}\0\0\0\0\0\0\0ICE.CLHL\u{9}\0\0\0", 28 bytes.
     read_convex_mesh_header(br, aloc_name)
     # For first mesh, current position = 103 = 0x67
     # ---- Variable data for each Convex Mesh Hull
@@ -2081,6 +2088,62 @@ def read_triangle_mesh(aloc_name, br):
     return triangle_mesh
 
 
+class ShatterPiece:
+    """A piece of what breaks into pieces: its bone, the bone of the piece it is a part of, and its ICP and CVX blocks."""
+
+    def __init__(self, bone, parent, primitives, convex):
+        self.bone = bone
+        self.parent = parent
+        self.primitives = primitives
+        self.convex = convex
+
+
+def read_shatter_pieces(data):
+    """The pieces of a SHATTER_LINKED ALOC, which io_scene_glacier's file_aloc/linked.py describes. 007 First Light's
+    pieces have 8 bytes more before their effect and their bounds after their shapes. Nothing in the header tells the
+    games apart, but only one of the two layouts ends with the file."""
+    for before_effect, after_shapes in ((12, 0), (20, 24)):
+        pieces = []
+        position = 27
+        try:
+            for _ in range(struct.unpack_from("<I", data, 23)[0]):
+                bone, parent = struct.unpack_from("<II", data, position)
+                position = data.index(b"\0", position + 8) + 1 + before_effect  # the bone's name
+                position = data.index(b"\0", position) + 1  # the effect's path
+                position += 4 + 4 * struct.unpack_from("<I", data, position)[0]  # the pieces it touches
+                primitives, convex = struct.unpack_from("<II", data, position)
+                position += 8
+                shapes = data[position:position + primitives + convex]
+                if (primitives and shapes[:4] != b"ICP\0") or (convex and shapes[primitives:][:4] != b"CVX\0"):
+                    raise ValueError("a piece has no shapes where they should be")
+                pieces.append(ShatterPiece(bone, parent, shapes[:primitives], shapes[primitives:]))
+                position += primitives + convex + after_shapes
+        except (ValueError, struct.error):
+            continue
+        if position == len(data):
+            return pieces
+    raise OSError("its pieces can't be read")
+
+
+def intact_shatter_pieces(pieces):
+    """The pieces whose shapes are the object's while it is intact: those that aren't a part of another, or the parts of
+    one without shapes."""
+    bones = {piece.bone for piece in pieces}
+    left = [piece for piece in pieces if piece.parent not in bones or piece.parent == piece.bone]
+    found = []
+    seen = set()
+    while left:
+        piece = left.pop(0)
+        if piece.bone in seen:
+            continue
+        seen.add(piece.bone)
+        if piece.primitives or piece.convex:
+            found.append(piece)
+        else:
+            left += [part for part in pieces if part.parent == piece.bone]
+    return found
+
+
 class Physics:
     def __init__(self):
         self.data_type = PhysicsDataType.NONE
@@ -2106,6 +2169,26 @@ class Physics:
                     + os.pathsep
                     + os.environ["PATH"]
             )
+
+    def add_shatter_shapes(self, piece, aloc_name):
+        """Adds the shapes of a ShatterPiece to the convex meshes and primitives, placed in the object."""
+        if piece.primitives:
+            br = BinaryReader(io.BytesIO(piece.primitives))
+            br.seek(4)  # ICP
+            self.read_primitive_mesh(br, br.readUInt(), aloc_name)
+            self.primitive_count = (self.primitive_boxes_count + self.primitive_capsules_count +
+                                    self.primitive_spheres_count)
+        if piece.convex:
+            br = BinaryReader(io.BytesIO(piece.convex))
+            br.seek(4)  # CVX
+            for _ in range(br.readUInt()):
+                mesh = read_convex_mesh(br, aloc_name)
+                x, y, z, w = mesh.rotation
+                matrix = mathutils.Matrix.LocRotScale(
+                    mathutils.Vector(mesh.position), mathutils.Quaternion((w, x, y, z)), None)
+                mesh.vertices = [list(matrix @ mathutils.Vector(vertex)) for vertex in mesh.vertices]
+                self.convex_meshes.append(mesh)
+                self.convex_mesh_count += 1
 
     def read_primitive_mesh(self, br, primitive_count, aloc_name):
         for primitive_index in range(primitive_count):  # size of box = 52
@@ -2251,8 +2334,12 @@ class Physics:
             br.close()
             return 0
         elif self.data_type == PhysicsDataType.SHATTER_LINKED:
-            self.shatter_count = br.readUInt()
+            br.seek(0)
+            self.shatters = read_shatter_pieces(br.file.read())
             br.close()
+            self.shatter_count = len(self.shatters)
+            for piece in intact_shatter_pieces(self.shatters):
+                self.add_shatter_shapes(piece, aloc_name)
             return 0
         elif mesh_type == "CVX":
             if self.data_type != PhysicsDataType.CONVEX_MESH:
@@ -2498,10 +2585,10 @@ def load_primitive_mesh_objects(aloc, aloc_name, bm):
 
             mat = mathutils.Matrix.LocRotScale(loc, rot, None)
 
-            cylinder_height = capsule.length - 2 * capsule.radius
-            if cylinder_height < 0:
-                cylinder_height = 0
-            z_offset = cylinder_height / 2
+            # PhysX's capsules lie along their X axis, and have half the length of their cylinder.
+            mat = mat @ mathutils.Matrix.Rotation(math.pi / 2, 4, "Y")
+            z_offset = capsule.length
+            cylinder_height = 2 * capsule.length
 
             bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=capsule.radius,
                                       matrix=mat @ mathutils.Matrix.Translation((0, 0, z_offset)))
@@ -2549,7 +2636,7 @@ def load_aloc(filepath, temp_coll):
     elif aloc.data_type == PhysicsDataType.PRIMITIVE:
         log("TRACE", "Converting Primitive Mesh ALOC " + aloc_name + " to blender mesh", "load_aloc")
         load_primitive_mesh_objects(aloc, aloc_name, bm)
-    elif aloc.data_type == PhysicsDataType.CONVEX_MESH_AND_PRIMITIVE:
+    elif aloc.data_type in (PhysicsDataType.CONVEX_MESH_AND_PRIMITIVE, PhysicsDataType.SHATTER_LINKED):
         log("TRACE", "Converting Convex Mesh and Primitive Mesh ALOC " + aloc_name + " to blender mesh", "load_aloc")
         load_convex_mesh_objects(aloc, aloc_name, bm)
         load_primitive_mesh_objects(aloc, aloc_name, bm)
@@ -4026,6 +4113,46 @@ def absolution_prim(path):
     return prim
 
 
+def without_shards(objects):
+    """The @p objects of a linked PRIM without the pieces the game shows only once it breaks, when it has those: then
+    its first bone has the whole object, and the others its shards, in the same place. Otherwise, as for a chandelier
+    whose bulbs break, all of them."""
+    points = {}
+    for obj in objects:
+        for vertex in obj.sub_mesh.vertexBuffer.vertices:
+            points.setdefault(vertex.joint[0][0], []).append(vertex.position[:3])
+    bounds = {bone: (np.min(positions, axis=0), np.max(positions, axis=0)) for bone, positions in points.items()}
+    if len(bounds) < 2:
+        return objects
+    whole = min(bounds)
+    low = np.min([bone_low for bone_low, _ in bounds.values()], axis=0)
+    high = np.max([bone_high for _, bone_high in bounds.values()], axis=0)
+    missing = max(np.max(bounds[whole][0] - low), np.max(high - bounds[whole][1]))
+    if missing > 0.15 * np.max(high - low):
+        return objects
+    kept = []
+    for obj in objects:
+        vertices = obj.sub_mesh.vertexBuffer.vertices
+        indices = [index for start in range(0, len(obj.sub_mesh.indices) - 2, 3)
+                   for index in obj.sub_mesh.indices[start:start + 3]
+                   if vertices[obj.sub_mesh.indices[start]].joint[0][0] == whole]
+        if indices:
+            used = sorted(set(indices))
+            places = {index: place for place, index in enumerate(used)}
+            kept.append((obj, [vertices[index] for index in used], [places[index] for index in indices]))
+    lods = [0, 0]
+    for obj in objects:
+        lods[0] |= obj.prim_object.lodmask
+    for obj, _, _ in kept:
+        lods[1] |= obj.prim_object.lodmask
+    if lods[0] != lods[1]:
+        return objects
+    for obj, vertices, indices in kept:
+        obj.sub_mesh.vertexBuffer.vertices = vertices
+        obj.sub_mesh.indices = indices
+    return [obj for obj, _, _ in kept]
+
+
 def convert_prim(source_game, target_game, source_path, output_path):
     """Writes the @p source_game PRIM at @p source_path as a @p target_game PRIM at @p output_path, with the same
     objects, LODs and material slots. Returns how many material slots its objects use: the PRIM's first references are
@@ -4044,17 +4171,26 @@ def convert_prim(source_game, target_game, source_path, output_path):
         prim.read(BinaryReader(file))
     if not prim.header.is_knt:
         raise ValueError("it is not a 007 First Light PRIM")
-    # First Light's PRIM reader reads only static meshes.
-    if prim.header.property_flags.isWeightedObject() or prim.header.property_flags.isLinkedObject():
-        raise ValueError("its meshes are weighted or linked, which NavKit can't convert")
+    if prim.header.property_flags.isWeightedObject():
+        raise ValueError("its meshes are weighted, which NavKit can't convert")
     objects = [obj for obj in prim.header.object_table if obj is not None]
     if not objects:
         raise ValueError("it has no meshes")
     # Flags as HITMAN 3's static PRIMs have them: the header has frames, and not First Light's bit 4, which HITMAN 3
     # doesn't define.
     header_flags = prim.header.property_flags
-    header_flags.bitfield = (header_flags.bitfield & 0b1100000001) | 0b10
+    # What breaks into pieces, such as a glass wall, is linked: each piece follows a bone. Its vertices are where the
+    # whole mesh has them, so it converts to a static mesh, without the bones and the shards.
+    linked = header_flags.isLinkedObject()
+    header_flags.bitfield = (header_flags.bitfield & (0b1100000000 if linked else 0b1100000001)) | 0b10
+    if linked:
+        prim.header.bone_rig_resource_index = 0xFFFFFFFF
+        objects = without_shards(objects)
+        prim.header.object_table = objects
     for obj in objects:
+        if obj.prim_object.sub_type == PrimObjectSubtype.Linked:
+            obj.prim_object.sub_type = PrimObjectSubtype.Standard
+            add_bullet_boxes(obj.sub_mesh)
         # Every vertex gets white in a vertex colour stream, as a Blender mesh with a white colour attribute exports:
         # HITMAN 3 draws a mesh that has one colour for all its vertices (useColor1), as 007 First Light's have, black.
         # First Light's colours are for its own materials, which the mod doesn't use. The sub mesh's object header is a
@@ -4230,14 +4366,14 @@ CONVERTED_ALOCS_FILE = "navkit_converted_alocs.txt"
 
 
 def static_collision(path):
-    """The points and triangles of a static ALOC; None for one that isn't, such as a door's or a prop's that can be
-    pushed, or that has no shapes."""
+    """The points and triangles of an ALOC that is static or, such as a glass wall's, breaks into pieces, which it
+    doesn't in a mod; None for another, such as a door's or a prop's that can be pushed, or one without shapes."""
     collection = bpy.data.collections.new("NavKitCollision")
     try:
         aloc, objects = load_aloc(path, collection)
         if aloc == -1:
             raise OSError("it can't be read")
-        if aloc.collision_type != PhysicsCollisionType.STATIC or not objects:
+        if aloc.collision_type not in (PhysicsCollisionType.STATIC, PhysicsCollisionType.SHATTER_LINKED) or not objects:
             return None
         mesh = objects[0].data
         mesh.calc_loop_triangles()
