@@ -783,10 +783,14 @@ namespace {
         fill.transform.t = {100, 0, 0};
         const std::vector<Json::Light> lights{farLight, environment, fill, nearLight, off, sun};
         const SceneLighting::ShaderLights selected = SceneLighting::select(lights, glm::vec3(0.0f), 3);
-        check(selected.size() == 3 && selected.kinds[0] == SceneLighting::DIRECTIONAL &&
+        check(selected.size() == 3 && selected.kinds[0] == SceneLighting::SUN &&
                 selected.kinds[1] == SceneLighting::SPOT && selected.kinds[2] == SceneLighting::DIRECTIONAL,
             "the sun, the light nearest the camera and then the boxed directional light should be selected, not "
             "environment or hidden lights");
+        Json::Light boxedSun = sun;
+        boxedSun.boxSize = {2000, 2000, 500};
+        check(SceneLighting::select({boxedSun}, glm::vec3(0.0f)).kinds[0] == SceneLighting::SUN,
+            "a directional light whose box covers a level should be a sun, which lights the sky");
         checkNear(selected.positions[1].x, 1.0f);
         checkNear(selected.directions[0].y, -1.0f); // the game's -z is down, render -y
         check(selected.halfSizes[0] == glm::vec3(0.0f) && selected.halfSizes[2] == glm::vec3(1.0f),

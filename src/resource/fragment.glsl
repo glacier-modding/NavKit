@@ -35,15 +35,29 @@ uniform vec3 lightColors[MAX_LIGHTS];
 uniform float lightRanges[MAX_LIGHTS];
 uniform float lightCosOuter[MAX_LIGHTS];
 uniform float lightCosInner[MAX_LIGHTS];
-uniform int lightKinds[MAX_LIGHTS]; // 0 directional, 1 point, 2 spot
+uniform int lightKinds[MAX_LIGHTS]; // 0 directional, 1 point, 2 spot, 3 sun
 uniform float lightExposure;
+
+// The game's global illumination, simplified: how much of a light reaches the surfaces it doesn't shine on. A sun lights
+// what faces up through the sky and what faces down off the ground, as measured in the shadows of the game's own levels.
+// The other lights are scattered by the walls around them.
+const vec3 SKY_LIGHT = vec3(0.06, 0.09, 0.13);
+const vec3 GROUND_LIGHT = vec3(0.06);
+const vec3 SCATTERED_LIGHT = vec3(0.08);
+const float LEAST_LIGHT = 0.005; // so that surfaces no light reaches keep their shape
+const float GAMMA = 2.2;
 
 vec3 sceneLighting(vec3 norm) {
     vec3 radiance = vec3(0.0);
     for (int i = 0; i < lightCount; ++i) {
         vec3 toLight;
         float attenuation = 1.0;
-        if (lightKinds[i] == 0) {
+        float cone = 1.0;
+        vec3 indirect = SCATTERED_LIGHT;
+        if (lightKinds[i] == 0 || lightKinds[i] == 3) {
+            if (lightKinds[i] == 3) {
+                indirect = mix(GROUND_LIGHT, SKY_LIGHT, 0.5 + 0.5 * norm.y);
+            }
             toLight = -lightDirections[i];
             vec3 halfSize = lightHalfSizes[i];
             if (halfSize.x > 0.0) {
@@ -62,13 +76,14 @@ vec3 sceneLighting(vec3 norm) {
             attenuation = falloff * falloff;
             if (lightKinds[i] == 2) {
                 float cosAngle = dot(-toLight, lightDirections[i]);
-                attenuation *= smoothstep(lightCosOuter[i], lightCosInner[i], cosAngle);
+                cone = smoothstep(lightCosOuter[i], lightCosInner[i], cosAngle);
             }
         }
-        radiance += lightColors[i] * attenuation * max(dot(norm, toLight), 0.0);
+        radiance += lightColors[i] * attenuation * (cone * max(dot(norm, toLight), 0.0) + indirect);
     }
-    // Exposure tone mapping, with a little ambient light so that unlit surfaces keep their shape.
-    return vec3(0.04) + (vec3(1.0) - exp(-radiance * lightExposure));
+    // Exposure tone mapping, then to the display's gamma, which the textures this multiplies are in.
+    vec3 light = vec3(LEAST_LIGHT) + (vec3(1.0) - exp(-radiance * lightExposure));
+    return pow(light, vec3(1.0 / GAMMA));
 }
 
 void main()

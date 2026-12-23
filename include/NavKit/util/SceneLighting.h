@@ -8,7 +8,8 @@
 // The scene's lights as NavKit's shader draws them in View > Rendered: in render coordinates (y up), with their colour
 // scaled by their power and the scene's exposure.
 namespace SceneLighting {
-    enum Kind { DIRECTIONAL = 0, POINT = 1, SPOT = 2 };
+    // A sun is a directional light that lights the whole level, and the sky with it.
+    enum Kind { DIRECTIONAL = 0, POINT = 1, SPOT = 2, SUN = 3 };
 
     // The most lights the shader takes at once.
     constexpr size_t maxLights = 32;
@@ -32,6 +33,9 @@ namespace SceneLighting {
 
     // A light's range when it has none: Glacier lights without a far attenuation light a room's worth.
     constexpr float defaultRange = 10.0f;
+
+    // A directional light lights only its box. One whose box is at least this wide in metres is a sun.
+    constexpr float sunBoxSize = 1000.0f;
 
     // Whether a light lights surfaces: it is visible and has some power, and is not an environment light, which
     // lights reflections.

@@ -33,6 +33,16 @@ namespace {
         return light.boxSize.x > 0.0f && light.boxSize.y > 0.0f && light.boxSize.z > 0.0f;
     }
 
+    SceneLighting::Kind kindOf(const Json::Light& light) {
+        if (!isDirectional(light)) {
+            return isSpot(light) ? SceneLighting::SPOT : SceneLighting::POINT;
+        }
+        const glm::vec3 half = halfSizeOf(light);
+        return !hasBox(light) || std::max({half.x, half.y, half.z}) * 2.0f >= SceneLighting::sunBoxSize
+            ? SceneLighting::SUN
+            : SceneLighting::DIRECTIONAL;
+    }
+
     // How far the camera is outside a light's reach, so that the lights around it come first.
     float distanceOutside(const Json::Light& light, const glm::vec3& camera) {
         const float distance = glm::length(SceneLighting::toRender(light.transform.t) - camera);
@@ -80,7 +90,7 @@ float SceneLighting::lightAt(const ShaderLights& lights, const glm::vec3& point)
         const float brightness = (color.r + color.g + color.b) / 3.0f;
         const glm::vec3 offset = point - lights.positions[i];
         float attenuation = 1.0f;
-        if (lights.kinds[i] == DIRECTIONAL) {
+        if (lights.kinds[i] == DIRECTIONAL || lights.kinds[i] == SUN) {
             const glm::vec3& half = lights.halfSizes[i];
             if (half.x > 0.0f) {
                 const glm::vec3 local = glm::abs(glm::vec3(glm::dot(offset, lights.axesX[i]),
@@ -131,7 +141,7 @@ SceneLighting::ShaderLights SceneLighting::select(
             light->coneInnerAngle > 0.0f && light->coneInnerAngle < outer ? light->coneInnerAngle : outer * 0.8f;
         selected.cosOuter.push_back(std::cos(outer * 0.5f * radiansPerDegree));
         selected.cosInner.push_back(std::cos(inner * 0.5f * radiansPerDegree));
-        selected.kinds.push_back(isDirectional(*light) ? DIRECTIONAL : isSpot(*light) ? SPOT : POINT);
+        selected.kinds.push_back(kindOf(*light));
     }
     return selected;
 }
