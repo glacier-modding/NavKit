@@ -18,43 +18,56 @@ namespace GfxMapStyle {
             std::string help;
         };
 
-        const std::vector<Tone> toneList = {{"ground", "Ground", "#bec3c6", "Outdoor floor and the land around it."},
-            {"indoor", "Indoor floor", "#a7adb2", "Floor under a roof, tall grass, roads and fields."},
-            {"stairs", "Stairs", "#d5d8da", "Stairs."},
-            {"middle", "Middle", "#9ba2a7", "A tone between indoor floor and solid, which some maps use."},
-            {"solid", "Solid", "#767f86", "Walls, closed-off areas and buildings."},
-            {"rock", "Rock", "#555c61", "Rocks and cliffs."},
-            {"dark", "Dark", "#363a3d", "A dark tone, such as of shores."},
-            {"empty", "Empty", "#1c1e20",
-                "The map's canvas, and water. NavKit shows the scene through it rather than this colour."}};
+        // Function-local, as ProjectSettings.cpp's static defaults use the tones before this file's statics exist.
+        const std::vector<Tone>& toneList() {
+            static const std::vector<Tone> list = {
+                {"ground", "Ground", "#bec3c6", "Outdoor floor and the land around it."},
+                {"indoor", "Indoor floor", "#a7adb2", "Floor under a roof, tall grass, roads and fields."},
+                {"stairs", "Stairs", "#d5d8da", "Stairs."},
+                {"middle", "Middle", "#9ba2a7", "A tone between indoor floor and solid, which some maps use."},
+                {"solid", "Solid", "#767f86", "Walls, closed-off areas and buildings."},
+                {"rock", "Rock", "#555c61", "Rocks and cliffs."},
+                {"dark", "Dark", "#363a3d", "A dark tone, such as of shores."},
+                {"empty", "Empty", "#1c1e20",
+                    "The map's canvas, and water. NavKit shows the scene through it rather than this colour."}};
+            return list;
+        }
 
-        const std::vector<Choice> toneChoices = [] {
-            std::vector<Choice> choices;
-            for (const Tone& tone : toneList) {
-                choices.emplace_back(tone.name, tone.label);
-            }
+        const std::vector<Choice>& toneChoices() {
+            static const std::vector<Choice> choices = [] {
+                std::vector<Choice> result;
+                for (const Tone& tone : toneList()) {
+                    result.emplace_back(tone.name, tone.label);
+                }
+                return result;
+            }();
             return choices;
-        }();
+        }
 
         // The tones, and what comes before and after them.
         std::vector<Choice> tonesWith(std::vector<Choice> before, const std::vector<Choice>& after = {}) {
-            before.insert(before.end(), toneChoices.begin(), toneChoices.end());
+            before.insert(before.end(), toneChoices().begin(), toneChoices().end());
             before.insert(before.end(), after.begin(), after.end());
             return before;
         }
 
-        const Choice automatic = {"auto", "Automatic"};
-        const Choice hidden = {"hidden", "Show what is below"};
+        Choice automatic() {
+            return {"auto", "Automatic"};
+        }
+
+        Choice hidden() {
+            return {"hidden", "Show what is below"};
+        }
 
         Option tone(std::string key, std::string group, std::string label, std::string defaultValue, std::string help) {
             return {std::move(key), std::move(group), std::move(label), std::move(help), Kind::Choice,
-                std::move(defaultValue), tonesWith({}, {hidden})};
+                std::move(defaultValue), tonesWith({}, {hidden()})};
         }
 
         // A tone that is like another option's unless it is chosen.
         Option otherTone(std::string key, std::string group, std::string label, std::string help) {
             return {std::move(key), std::move(group), std::move(label), std::move(help), Kind::Choice, "auto",
-                tonesWith({{"auto", "The same"}}, {hidden})};
+                tonesWith({{"auto", "The same"}}, {hidden()})};
         }
 
         Option choice(std::string key, std::string group, std::string label, std::string defaultValue,
@@ -85,7 +98,7 @@ namespace GfxMapStyle {
 
         std::vector<Option> makeOptions() {
             std::vector<Option> colors;
-            for (const Tone& tone : toneList) {
+            for (const Tone& tone : toneList()) {
                 colors.push_back({colorKey(tone.name), "Colours", tone.label,
                     tone.help + " Changing it recolours the map NavKit built at once.", Kind::Color, tone.color});
             }
@@ -110,7 +123,7 @@ namespace GfxMapStyle {
                 otherTone("lowSolids", level, "Low closed-off areas",
                     "Closed-off areas with nothing high on them, such as flower beds, lawns and open courtyards. The "
                     "same: like other closed-off areas."),
-                choice("naturalSolids", level, "Natural closed-off areas", "auto", tonesWith({automatic}, {hidden}),
+                choice("naturalSolids", level, "Natural closed-off areas", "auto", tonesWith({automatic()}, {hidden()}),
                     "Closed-off areas that are rocks, or natural ground (see Details). Automatic: like rock in scenes "
                     "without a background map space, else like other closed-off areas."),
                 tone("tallGrassTone", level, "Tall grass", "indoor", "Tall grass that one can hide in."),
@@ -136,10 +149,10 @@ namespace GfxMapStyle {
                 choice("naturalKind", details, "Natural closed-off areas are", "rocks",
                     {{"rocks", "Rocks and cliffs"}, {"ground", "Any natural ground"}},
                     "Which closed-off areas count as natural, by their materials' names."),
-                choice("tallGrass", details, "Tall grass", "auto", {automatic, {"on", "Shown"}, {"off", "Not shown"}},
+                choice("tallGrass", details, "Tall grass", "auto", {automatic(), {"on", "Shown"}, {"off", "Not shown"}},
                     "Automatic: shown in scenes without a background map space."),
                 choice("roads", details, "Roads and paths", "auto",
-                    {automatic, {"on", "Stand out"}, {"off", "Like other ground"}},
+                    {automatic(), {"on", "Stand out"}, {"off", "Like other ground"}},
                     "Automatic: they stand out where most of the ground is natural."),
                 {"roadMaterials", details, "Extra materials that stand out",
                     "Names, or parts of names, of materials (MATI) whose floor stands out like fields, separated by "
@@ -183,13 +196,13 @@ namespace GfxMapStyle {
 
                 tone("landGround", land, "Ground", "ground", "Land around the level at about its height."),
                 tone("landRaised", land, "Raised land and buildings", "solid", "Land well above the level."),
-                choice("landNatural", land, "Rocks", "auto", tonesWith({automatic}, {hidden}),
+                choice("landNatural", land, "Rocks", "auto", tonesWith({automatic()}, {hidden()}),
                     "Rocks and cliffs (or natural ground, see Details) around the level. Automatic: like rock in "
                     "scenes "
                     "without a background map space, else like other land."),
                 tone("landDeep", land, "Deep land", "hidden", "Land well below the level."),
                 tone("landWater", land, "Water", "hidden", "Water around the level."),
-                choice("landWithoutGeometry", land, "Without geometry", "auto", tonesWith({automatic}),
+                choice("landWithoutGeometry", land, "Without geometry", "auto", tonesWith({automatic()}),
                     "What is where the scene has no geometry. Automatic: like the edge of the geometry."),
                 number("landRaisedHeight", land, "Raised from (m)", "2.5", 0.0, 1000.0, 0.5,
                     "How far above the nearest floor land is raised."),
@@ -250,7 +263,7 @@ namespace GfxMapStyle {
     const std::vector<std::string>& tones() {
         static const std::vector<std::string> names = [] {
             std::vector<std::string> result;
-            for (const Tone& tone : toneList) {
+            for (const Tone& tone : toneList()) {
                 result.push_back(tone.name);
             }
             return result;
