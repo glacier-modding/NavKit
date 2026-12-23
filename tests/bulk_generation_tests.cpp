@@ -832,6 +832,12 @@ namespace {
         write(content / (file + ".meta.json"), "{}");
         check = checkContent(content);
         ::check(check.missing == std::vector<std::string>{material}, "the PRIM should be found");
+        fs::rename(content, mod / "content" / "base");
+        check = checkContent(mod / "content" / "base");
+        checkEqual(check.missing.size(), size_t{2}, "an SMF v3 mod needs the PRIM's .metadata.json");
+        write(mod / "content" / "base" / (file + ".metadata.json"), "{}");
+        check = checkContent(mod / "content" / "base");
+        ::check(check.missing == std::vector<std::string>{material}, "the PRIM of an SMF v3 mod should be found");
 
         const fs::path scene = mod / "scene" / "output.nav.json";
         fs::create_directories(scene.parent_path());

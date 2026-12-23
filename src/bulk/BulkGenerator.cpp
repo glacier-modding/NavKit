@@ -1711,14 +1711,17 @@ namespace NavKit::Bulk {
 #ifdef _WIN32
             std::filesystem::create_directories(logFile.parent_path());
             constexpr int attempts = 2;
+            // A mod of a big 007 First Light level has thousands of textures, which take SMF over 15 minutes.
+            constexpr std::chrono::minutes timeout(60);
             for (int attempt = 1; attempt <= attempts; ++attempt) {
                 info() << "Deploying mods with Simple Mod Framework (log: " << logFile.string() << ")";
                 unsigned long exitCode = 0;
-                if (runLoggedCommand(executable, arguments, executable.parent_path(), logFile, std::chrono::minutes(15),
-                        exitCode) == CommandResult::Finished) {
+                if (runLoggedCommand(executable, arguments, executable.parent_path(), logFile, timeout, exitCode) ==
+                    CommandResult::Finished) {
                     return exitCode;
                 }
-                log(LogLevel::Warning, name + " did not finish within 15 minutes and was stopped.");
+                log(LogLevel::Warning,
+                    name + " did not finish within " + std::to_string(timeout.count()) + " minutes and was stopped.");
             }
             throw std::runtime_error(
                 "Simple Mod Framework's " + name + " did not finish; see " + logFile.string() + ".");
@@ -1766,6 +1769,11 @@ namespace NavKit::Bulk {
             "SMF v3 is set to an alternative output directory, where the deployed files can't be checked. Turn that "
             "off "
             "in SMF v3's settings.");
+        if (const Json5Value* game = config.member("gamePath"); game && !game->text.empty()) {
+            std::error_code error;
+            require(std::filesystem::equivalent(std::filesystem::u8path(game->text), hitmanDirectory / "Retail", error),
+                "SMF v3 deploys to " + game->text + ", not to the HITMAN in " + hitmanDirectory.string() + ".");
+        }
         const std::filesystem::path deployLog = smfV3Directory / "Deploy.log";
         std::error_code ignored;
         const auto logTimeBefore = std::filesystem::last_write_time(deployLog, ignored);
@@ -1780,9 +1788,11 @@ namespace NavKit::Bulk {
         const std::vector<char> contents = readBinaryFile(deployLog);
         const std::string error = smfV3DeployError({contents.begin(), contents.end()});
         require(error.empty(), "SMF v3 could not deploy: " + error + " See " + deployLog.string() + ".");
+        // What is wrong with a mod is only in its error report.
+        const std::filesystem::path report = smfV3Directory / "debug" / "error.txt";
         require(exitCode == 0,
-            "SMF v3's deployment failed with exit code " + std::to_string(exitCode) + "; see " + logFile.string() +
-                ".");
+            "SMF v3's deployment failed with exit code " + std::to_string(exitCode) + "; see " +
+                (std::filesystem::is_regular_file(report, ignored) ? report : logFile).string() + ".");
         info() << "Deploy finished.";
     }
 

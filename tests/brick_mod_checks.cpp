@@ -55,7 +55,7 @@ namespace BrickModChecks {
                   << " crowds.\n";
         require(exported.primsConverted > 0, "No PRIMs were converted.");
         require(exported.meshCount > 0, "The mod's brick has no meshes.");
-        const std::filesystem::path content = modDirectory / "content" / BrickModExport::contentChunk(Scene::GAME_HM3);
+        const std::filesystem::path content = BrickModExport::contentFolder(modDirectory, Scene::GAME_HM3);
         const size_t prims = static_cast<size_t>(std::ranges::count_if(std::filesystem::directory_iterator(content),
             [](const std::filesystem::directory_entry& entry) { return entry.path().extension() == ".PRIM"; }));
         require(prims == exported.primsConverted + exported.groundTiles,
@@ -75,13 +75,12 @@ namespace BrickModChecks {
 
     void playModInHitman(
         const std::filesystem::path& hitmanDirectory, const std::string& name, const bool keepPlaying) {
-        const std::filesystem::path smfDirectory = hitmanDirectory / "Simple Mod Framework";
-        require(std::filesystem::is_regular_file(smfDirectory / "Deploy.exe"),
-            "Simple Mod Framework is not installed in " + smfDirectory.string() + ".");
         NavKitSettings::getInstance().hitmanFolder = hitmanDirectory.string();
+        const std::filesystem::path smfDirectory = NavKitSettings::getInstance().smfV3Directory();
+        require(!smfDirectory.empty(), "Simple Mod Framework v3 is not in " + hitmanDirectory.string() + ".");
         const std::optional<std::filesystem::path> modDirectory =
             BrickModExport::smfModDirectory(name, Scene::getInstance().game, Scene::GAME_HM3);
-        require(modDirectory.has_value(), "HITMAN's Simple Mod Framework has no Mods folder.");
+        require(modDirectory.has_value(), "There is no folder for the mod.");
         const std::filesystem::path configFile = smfDirectory / "config.json";
         const std::vector<char> originalConfig = NavKit::Bulk::readBinaryFile(configFile);
         const std::filesystem::path deployLog =
@@ -94,16 +93,16 @@ namespace BrickModChecks {
             std::filesystem::remove_all(*modDirectory, ignored);
             if (deployed) {
                 std::cout << "[integration] Deploying the mods as they were...\n";
-                NavKit::Bulk::deployWithSmf(hitmanDirectory, smfDirectory, deployLog);
+                NavKit::Bulk::deployWithSmfV3(hitmanDirectory, smfDirectory, deployLog);
             }
         };
         try {
             const BrickModExport::Exported exported = exportMod(*modDirectory, name);
-            const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::minutes(15);
             deployed = true;
-            std::cout << "[integration] Deploying the mod with Simple Mod Framework and starting its scene...\n";
-            deploySmfModAndStartScene(
-                hitmanDirectory, exported.modId, exported.modName, exported.sceneLoadPath, deployLog, deadline);
+            std::cout << "[integration] Deploying the mod with Simple Mod Framework v3 and starting its scene...\n";
+            deploySmfModAndStartScene(hitmanDirectory, smfDirectory, exported.modId, exported.modName,
+                exported.sceneLoadPath, deployLog, std::chrono::minutes(15));
+            const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
             // The scene fades in, and 47 takes control, a moment after he exists.
             sleepUnlessCancelled(std::chrono::seconds(8));
             const std::array<float, 3> start = playerPosition("HITMAN", deadline);

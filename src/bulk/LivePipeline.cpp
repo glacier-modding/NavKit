@@ -691,16 +691,18 @@ namespace NavKit::LivePipeline {
         return paths;
     }
 
-    void deploySmfModAndStartScene(const std::filesystem::path& hitmanDirectory, const std::string& modId,
-        const std::string& modName, const std::string& sceneLoadPath, const std::filesystem::path& deployLog,
-        const Deadline deadline) {
-        const std::filesystem::path smfDirectory = hitmanDirectory / "Simple Mod Framework";
-        require(std::filesystem::is_regular_file(smfDirectory / "Deploy.exe"),
-            "Simple Mod Framework is not installed in " + smfDirectory.string() + ".");
-        if (Bulk::enableSmfMod(smfDirectory, Bulk::SmfMod{modId, modName})) {
+    void deploySmfModAndStartScene(const std::filesystem::path& hitmanDirectory,
+        const std::filesystem::path& smfDirectory, const std::string& modId, const std::string& modName,
+        const std::string& sceneLoadPath, const std::filesystem::path& deployLog,
+        const std::chrono::minutes startTimeout) {
+        require(!smfDirectory.empty(),
+            "Simple Mod Framework v3 is not in " + hitmanDirectory.string() +
+                ". Set its folder in NavKit Settings, SMF v3 Directory.");
+        if (Bulk::enableSmfV3Mod(smfDirectory, Bulk::SmfMod{modId, modName})) {
             Logger::log(NK_INFO, "Enabled %s in Simple Mod Framework.", modId.c_str());
         }
-        Bulk::deployWithSmf(hitmanDirectory, smfDirectory, deployLog);
+        Bulk::deployWithSmfV3(hitmanDirectory, smfDirectory, deployLog);
+        const Deadline deadline = std::chrono::steady_clock::now() + startTimeout;
         ScopedAutoLoadScene autoLoadScene(hitmanDirectory / "Retail" / "mods.ini", sceneLoadPath);
         (void)GameConnection::getInstance().closeConnection();
         Logger::log(NK_INFO, "Starting HITMAN 3 in %s...", sceneLoadPath.c_str());

@@ -150,11 +150,12 @@ int SDL_main(const int argc, char** argv) {
                 try {
                     const std::filesystem::path hitman =
                         std::filesystem::u8path(NavKitSettings::getInstance().hitmanFolder);
-                    NavKit::LivePipeline::deploySmfModAndStartScene(hitman, exported.modId, exported.modName,
+                    NavKit::LivePipeline::deploySmfModAndStartScene(hitman,
+                        NavKitSettings::getInstance().smfV3Directory(), exported.modId, exported.modName,
                         exported.sceneLoadPath,
                         std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "brick-mods" /
                             "Deploy.log",
-                        std::chrono::steady_clock::now() + std::chrono::minutes(10));
+                        std::chrono::minutes(10));
                 } catch (const std::exception& error) {
                     Logger::log(NK_ERROR, "Could not start the mod's scene in HITMAN 3: %s", error.what());
                 }

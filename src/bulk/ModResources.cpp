@@ -7,6 +7,7 @@
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/HitmanResources.h"
 
 #include <chrono>
 #include <map>
@@ -47,6 +48,7 @@ namespace NavKit::ModResources {
 
     Check checkContent(const std::filesystem::path& content) {
         std::set<std::string> files;
+        const std::string metadata = HitmanResources::isChunkFolder(content) ? ".meta.json" : ".metadata.json";
         if (std::filesystem::is_directory(content)) {
             for (const auto& entry : std::filesystem::directory_iterator(content)) {
                 files.insert(entry.path().filename().string());
@@ -71,7 +73,7 @@ namespace NavKit::ModResources {
                 ++check.references;
                 const std::string path = match->str();
                 const std::string name = GlacierBrick::pathHash(path, Scene::GAME_HM3) + "." + type->second;
-                if (!files.contains(name) || !files.contains(name + ".meta.json")) {
+                if (!files.contains(name) || !files.contains(name + metadata)) {
                     missing.insert(path);
                 }
             }

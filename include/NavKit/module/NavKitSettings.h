@@ -1,5 +1,7 @@
 #pragma once
 #include <SimpleIni.h>
+#include <filesystem>
+#include <string>
 #include <wx/dialog.h>
 
 struct DialogSettings {
@@ -9,6 +11,7 @@ struct DialogSettings {
     std::string blenderPath;
     std::string absolutionFolder;
     std::string firstLightFolder;
+    std::string smfFolder;
     bool showDebugLogs;
     unsigned int maxThreads;
     bool darkMode;
@@ -37,6 +40,8 @@ public:
     /// The 007 First Light install, optional, such as "...\steamapps\common\007 First Light": the folder holding
     /// Retail\007FirstLight.exe. NavKit reads its resource packages while a First Light scene is loaded.
     std::string firstLightFolder;
+    /// Simple Mod Framework v3's folder, optional: without it, smfV3Directory looks in the HITMAN install.
+    std::string smfFolder;
     bool showDebugLogs;
     bool darkMode;
     bool shouldOpenSettingsDialog;
@@ -70,6 +75,12 @@ public:
 
     /// @p scanRpkgFiles: whether a new folder rescans the resource packages when First Light's are the ones in use.
     void setFirstLightFolder(const std::string& folderName, bool scanRpkgFiles = true);
+
+    void setSmfFolder(const std::string& folderName);
+
+    /// The folder with Simple Mod Framework v3's "Simple Mod Framework.exe": the one that is set, or else the one in
+    /// the HITMAN folder, or an empty path when there is none.
+    [[nodiscard]] std::filesystem::path smfV3Directory() const;
 
     /// Opens the dialog over @p parent, or over NavKit's main window when none is given.
     void showNavKitSettingsDialog(wxWindow* parent = nullptr);

@@ -29,10 +29,14 @@ public:
     /// Whether NavKit can convert a scene's resources from @p sourceGame to @p targetGame.
     [[nodiscard]] static bool canConvert(const std::string& sourceGame, const std::string& targetGame);
 
-    /// The partition a mod for @p targetGame adds its scene to, and the chunk its files are in. For HITMAN 3: base,
-    /// chunk1, which has the brick's sky and the geometry template of its meshes.
+    /// The partition a mod for @p targetGame adds its scene to. For HITMAN 3: base, chunk1, which has the brick's sky
+    /// and the geometry template of its meshes.
     [[nodiscard]] static std::string partition(const std::string& targetGame);
-    [[nodiscard]] static std::string contentChunk(const std::string& targetGame);
+
+    /// The folder of the files that the mod in @p modDirectory adds to that partition: content/base for HITMAN 3, or
+    /// content/chunk1 when its manifest.json is of Simple Mod Framework v2.
+    [[nodiscard]] static std::filesystem::path contentFolder(
+        const std::filesystem::path& modDirectory, const std::string& targetGame);
 
     /// The material in @p targetGame of what has none that NavKit could convert. For
     /// HITMAN 3: [assembly:/_pro/environment/materials/generic/wall/plaster_stucco_paint_gray_a.mi].pc_mi, in super
@@ -61,12 +65,13 @@ public:
     /// navmesh are loaded, the scene's game's files can be read, Blender is set, and nothing is being exported.
     [[nodiscard]] bool canExport(const std::string& targetGame) const;
 
-    /// The ID and name of the mod of brick @p name made from a @p sourceGame scene.
+    /// The ID and name of the mod of brick @p name made from a @p sourceGame scene. The ID is one that Simple Mod
+    /// Framework v3 accepts, such as NavKit.KNTMuseumGala.
     [[nodiscard]] static std::string modId(const std::string& name, const std::string& sourceGame);
     [[nodiscard]] static std::string modName(const std::string& name, const std::string& sourceGame);
 
-    /// The folder of the mod of brick @p name, made from a @p sourceGame scene, in the Simple Mod Framework of the
-    /// @p targetGame install NavKit is set to, or nothing when it has none.
+    /// The folder of the mod of brick @p name, made from a @p sourceGame scene, in the Simple Mod Framework v3
+    /// that NavKit deploys to @p targetGame with, or nothing when it has none.
     [[nodiscard]] static std::optional<std::filesystem::path> smfModDirectory(
         const std::string& name, const std::string& sourceGame, const std::string& targetGame);
 

@@ -47,6 +47,8 @@ namespace {
         }
         return outputPath.string();
     }
+
+    constexpr const char* SMF_V3_FILE = "Simple Mod Framework.exe";
 } // namespace
 
 void NavKitSettings::resetDefaults(DialogSettings& settings) {
@@ -56,6 +58,7 @@ void NavKitSettings::resetDefaults(DialogSettings& settings) {
     settings.blenderPath.clear();
     settings.absolutionFolder.clear();
     settings.firstLightFolder.clear();
+    settings.smfFolder.clear();
     settings.showDebugLogs = false;
     settings.darkMode = true;
     settings.maxThreads = Threading::defaultMaxThreads();
@@ -74,6 +77,8 @@ void NavKitSettings::setDialogInputs(wxDialog* dialog, const DialogSettings& tem
         ->ChangeValue(wxString::FromUTF8(tempSettings.absolutionFolder));
     static_cast<wxTextCtrl*>(dialog->FindWindow(IDC_EDIT_FIRST_LIGHT_PATH))
         ->ChangeValue(wxString::FromUTF8(tempSettings.firstLightFolder));
+    static_cast<wxTextCtrl*>(dialog->FindWindow(IDC_EDIT_SMF_PATH))
+        ->ChangeValue(wxString::FromUTF8(tempSettings.smfFolder));
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_SHOW_DEBUG_LOGS))->SetValue(tempSettings.showDebugLogs);
 #ifdef __WXMSW__
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_DARK_MODE))->SetValue(tempSettings.darkMode);
@@ -92,8 +97,9 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
     auto* dialog = new wxDialog(
         parent != nullptr ? parent : getMainFrame(), wxID_ANY, "NavKit Settings", wxDefaultPosition, wxSize(680, 460));
     hSettingsDialog = dialog;
-    auto settings = std::make_shared<DialogSettings>(DialogSettings{backgroundColor, hitmanFolder, outputFolder,
-        blenderPath, absolutionFolder, firstLightFolder, showDebugLogs, Threading::getMaxThreads(), darkMode});
+    auto settings =
+        std::make_shared<DialogSettings>(DialogSettings{backgroundColor, hitmanFolder, outputFolder, blenderPath,
+            absolutionFolder, firstLightFolder, smfFolder, showDebugLogs, Threading::getMaxThreads(), darkMode});
     auto* layout = new wxFlexGridSizer(0, 3, 10, 8);
 #ifdef __WXMSW__
     layout->Add(new wxStaticText(dialog, wxID_ANY, "Appearance:"), 0, wxALIGN_CENTER_VERTICAL);
@@ -105,12 +111,13 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
     layout->Add(new wxStaticText(dialog, wxID_ANY, "Background Color:"), 0, wxALIGN_CENTER_VERTICAL);
     layout->Add(new wxSlider(dialog, IDC_SLIDER_BG_COLOR, 0, 0, 100), 1, wxEXPAND);
     layout->AddSpacer(1);
-    const std::array<std::tuple<int, int, const char*>, 5> paths = {{
+    const std::array<std::tuple<int, int, const char*>, 6> paths = {{
         {IDC_EDIT_HITMAN_PATH, IDC_BUTTON_BROWSE_HITMAN, "Hitman Directory (optional):"},
         {IDC_EDIT_OUTPUT_PATH, IDC_BUTTON_BROWSE_OUTPUT, "Output Directory:"},
         {IDC_EDIT_BLENDER_PATH, IDC_BUTTON_BROWSE_BLENDER, "Blender Executable:"},
         {IDC_EDIT_ABSOLUTION_PATH, IDC_BUTTON_BROWSE_ABSOLUTION, "Absolution Directory (optional):"},
         {IDC_EDIT_FIRST_LIGHT_PATH, IDC_BUTTON_BROWSE_FIRST_LIGHT, "First Light Directory (optional):"},
+        {IDC_EDIT_SMF_PATH, IDC_BUTTON_BROWSE_SMF, "SMF v3 Directory (optional):"},
     }};
     for (const auto& [textId, buttonId, label] : paths) {
         layout->Add(new wxStaticText(dialog, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
@@ -167,6 +174,10 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
             if (auto folder = FileUtil::openNfdFolderDialog(settings->firstLightFolder)) {
                 settings->firstLightFolder = *folder;
             }
+        } else if (event.GetId() == IDC_BUTTON_BROWSE_SMF) {
+            if (auto folder = FileUtil::openNfdFolderDialog(settings->smfFolder)) {
+                settings->smfFolder = *folder;
+            }
         } else if (event.GetId() == IDC_BUTTON_RESET_DEFAULTS) {
             resetDefaults(*settings);
         }
@@ -191,6 +202,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         setBlenderFile(settings->blenderPath);
         setAbsolutionFolder(settings->absolutionFolder);
         setFirstLightFolder(settings->firstLightFolder);
+        setSmfFolder(settings->smfFolder);
         showDebugLogs = settings->showDebugLogs;
         darkMode = settings->darkMode;
         PersistedSettings& persisted = PersistedSettings::getInstance();
@@ -200,6 +212,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
         persisted.setValue("NavKit", "blender", settings->blenderPath);
         persisted.setValue("NavKit", "absolution", settings->absolutionFolder);
         persisted.setValue("NavKit", "firstLight", settings->firstLightFolder);
+        persisted.setValue("NavKit", "smfV3", settings->smfFolder);
         persisted.setValue("NavKit", "showDebugLogs", settings->showDebugLogs ? "true" : "false");
         persisted.setValue("NavKit", "maxThreads", std::to_string(settings->maxThreads));
         persisted.setValue("NavKit", "darkMode", darkMode ? "true" : "false");
@@ -241,6 +254,7 @@ void NavKitSettings::loadSettings(const bool scanRpkgFiles) {
     setBlenderFile(blenderPath);
     setAbsolutionFolder(persistedSettings.getValue("NavKit", "absolution", ""));
     setFirstLightFolder(persistedSettings.getValue("NavKit", "firstLight", ""), scanRpkgFiles);
+    setSmfFolder(persistedSettings.getValue("NavKit", "smfV3", ""));
     showDebugLogs = strcmp(persistedSettings.getValue("NavKit", "showDebugLogs", "false"), "true") == 0;
     darkMode = strcmp(persistedSettings.getValue("NavKit", "darkMode", "true"), "true") == 0;
 }
@@ -265,6 +279,36 @@ void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool s
     } else {
         Logger::log(NK_WARN, ("Could not find Hitman folder: " + folderName).c_str());
     }
+}
+
+void NavKitSettings::setSmfFolder(const std::string& folderName) {
+    smfFolder = folderName;
+    if (!folderName.empty() && !std::filesystem::is_regular_file(std::filesystem::u8path(folderName) / SMF_V3_FILE)) {
+        Logger::log(NK_WARN, "There is no %s in the SMF v3 folder: %s", SMF_V3_FILE, folderName.c_str());
+        smfFolder.clear();
+    }
+}
+
+std::filesystem::path NavKitSettings::smfV3Directory() const {
+    if (!smfFolder.empty()) {
+        return std::filesystem::u8path(smfFolder);
+    }
+    if (hitmanFolder.empty()) {
+        return {};
+    }
+    const std::filesystem::path hitman = std::filesystem::u8path(hitmanFolder);
+    std::error_code error;
+    for (const char* usual : {"SMFv3", "Simple Mod Framework"}) {
+        if (std::filesystem::is_regular_file(hitman / usual / SMF_V3_FILE, error)) {
+            return hitman / usual;
+        }
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(hitman, error)) {
+        if (std::filesystem::is_regular_file(entry.path() / SMF_V3_FILE, error)) {
+            return entry.path();
+        }
+    }
+    return {};
 }
 
 void NavKitSettings::setOutputFolder(const std::string& folderName) {

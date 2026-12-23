@@ -2,13 +2,16 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "GlacierMaterial.h"
 #include "GlacierTexture.h"
 
 /// The HITMAN 3 textures and materials of the mods that NavKit makes of another game's scenes: their files, with the
-/// .meta.json files that Simple Mod Framework needs.
+/// metadata files that Simple Mod Framework needs.
 namespace HitmanResources {
     /// Textures of HITMAN 3's chunk0 for what a material has no texture for.
     constexpr const char* grey = "003D6525BEE360E1";
@@ -23,6 +26,18 @@ namespace HitmanResources {
 
     /// Throws std::runtime_error when it can't be written.
     void writeFile(const std::filesystem::path& path, const void* data, size_t size);
+
+    /// Writes the metadata that Simple Mod Framework needs of @p file, a resource with IOI path @p path, beside it: for
+    /// a file in a chunk's folder, such as content/chunk1, the .meta.json of v2, and else the .metadata.json of v3,
+    /// whose mods have a folder for each partition, such as content/base. @p references are hashes or IOI paths, each
+    /// with its flag. @p videoMemory is only for a resource that takes its place in memory when it is loaded, as PRIMs,
+    /// MATIs, TEXTs and TEXDs do.
+    void writeMetadata(const std::filesystem::path& file, const std::string& path, const std::string& type,
+        const std::vector<std::pair<std::string, std::string>>& references = {},
+        std::optional<uint32_t> videoMemory = std::nullopt);
+
+    /// Whether @p content is a content folder of a Simple Mod Framework v2 mod, which are named after chunks.
+    [[nodiscard]] bool isChunkFolder(const std::filesystem::path& content);
 
     /// Writes @p texture as the TEXT and TEXD of texturePath(@p sourceGame, @p name) to @p content.
     void writeTexture(const std::string& sourceGame, const std::string& name, const GlacierTexture::Texture& texture,

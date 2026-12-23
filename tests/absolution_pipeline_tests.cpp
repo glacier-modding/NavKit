@@ -231,8 +231,7 @@ namespace {
             size_t rooms = 0;
             size_t crowds = 0;
             size_t crowdMaps = 0;
-            for (const auto& file :
-                std::filesystem::directory_iterator(outputDirectory / "mod" / "content" / "chunk1")) {
+            for (const auto& file : std::filesystem::directory_iterator(outputDirectory / "mod" / "content" / "base")) {
                 crowdMaps += file.path().string().ends_with(".CRMD") ? 1 : 0;
                 if (file.path().string().ends_with(".entity.json")) {
                     std::ifstream in(file.path(), std::ios::binary);
