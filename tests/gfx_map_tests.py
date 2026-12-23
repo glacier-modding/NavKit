@@ -396,6 +396,62 @@ class GfxMapTests(unittest.TestCase):
             turns = (np.roll(angles, -1) - angles) % 180
             self.assertTrue((np.abs(turns - 90) < 1.5).all(), (degrees, turns))
 
+    def test_what_stands_askew_does_not_become_a_wedge(self):
+        # Beside a straight wall, a thin bar that is a little off its direction.
+        rows, columns = np.indices((300, 300))
+        x, y = (columns + 0.5) * 0.15, (rows + 0.5) * 0.15
+        angle = math.radians(8)
+        along, across = (x - 20) * math.sin(angle) + (y - 20) * math.cos(angle), \
+            (x - 20) * math.cos(angle) - (y - 20) * math.sin(angle)
+        mask = ((np.abs(along) < 3) & (np.abs(across) < 0.3)) | ((x > 25) & (x < 26) & (y > 5) & (y < 40))
+        outlines = gfx_map.Outlines(mask, np.zeros(2), 0.15, 0.2)
+        directions = gfx_map.find_directions([outlines])
+        bar = next(index for index, ring in enumerate(outlines.rings) if ring[:, 0].max() < 24)
+        points = gfx_map.square_ring(outlines.rings[bar], outlines.kept[bar], outlines.sides[bar], directions)
+        self.assertEqual(len(points), 4)
+        lengths = np.sort(np.hypot(*(np.roll(points, -1, axis=0) - points).T))
+        np.testing.assert_allclose(lengths, (0.6, 0.6, 6, 6), atol=0.25)
+
+    def test_spurs_along_a_side_are_kept(self):
+        ring = np.array(((0, 0), (10, 0), (10, 0.2), (4, 0.2), (4, 5), (3, 5), (3, 0.2), (0, 0.2)), dtype=float)
+        kept = ring[gfx_map.simplify_ring(ring, 0.25)]
+        self.assertGreater(kept[:, 0].max(), 9.9)
+        self.assertGreater(kept[:, 1].max(), 4.9)
+
+    def test_slanted_land_has_straight_edges(self):
+        rows, columns = np.indices((200, 200))
+        for degrees in (20, 35, 45):
+            angle = math.radians(degrees)
+            x, y = (columns - 100) * 0.25, (rows - 100) * 0.25
+            mask = (np.abs(x * math.cos(angle) + y * math.sin(angle)) < 10) & \
+                (np.abs(y * math.cos(angle) - x * math.sin(angle)) < 4)
+            path = gfx_map.mask_path(mask, np.zeros(2), 0.25, gfx_map.GFX_FLOOR_TOLERANCE)
+            self.assertLessEqual(len(path.strip("MZ").split()) // 2, 6, degrees)
+
+    def test_blocked_gaps_without_collision_are_solid(self):
+        # A truck without collision stands on the ground, and beside it is a deep pit.
+        parts = [("ground", box((-10, -10, -0.2), (2, 10, 0)), False), ("ground", box((8, -10, -0.2), (10, 10, 0)), False),
+                 ("pit", box((2, -10, -12.2), (8, 10, -12)), False)]
+        floors = [(-9.7, -9.7, -7, 9.7, 0), (-7, -9.7, -3, -3, 0), (-7, 3, -3, 9.7, 0), (-3, -9.7, 2, 9.7, 0),
+                  (2, -9.7, 8, -3, 0), (2, 3, 8, 9.7, 0), (8, -9.7, 9.7, 9.7, 0)]
+        svg = self.render(parts, floors)["output_00.svg"]
+        self.assertEqual(self.paints(svg, -5, 0), gfx_map.GFX_WALL_COLOR)
+        self.assertEqual(self.paints(svg, 5, 0), gfx_map.GFX_WALL_COLOR)
+
+    def test_edges_of_roofs(self):
+        # A roof above the ground, and one that is only a step higher.
+        volumes = [volume("down", (-20, -20, -1), (20, 20, 0.5)), volume("up", (-20, -20, 0.6), (20, 20, 9))]
+        configs = [{"name": name, "inclusions": {"data": [name]}} for name in ("down", "up")]
+        parts = [("ground", box((-19, -19, -0.2), (19, 19, 0)), False)]
+        floors = [(-19, -19, 19, 19, 0), (-12, -5, -4, 5, 6), (4, -5, 12, 5, 1)]
+        wall, ground = gfx_map.GFX_WALL_COLOR, gfx_map.GFX_EXTERIOR_FLOOR_COLOR
+        for style, expected in ((None, (wall, ground)), ({"lowerDrop": 0}, (ground, ground)),
+                                ({"lowerDrop": 0.5}, (wall, wall))):
+            svg = self.render(parts, floors, volumes, configs, style=style)["output_01.svg"]
+            self.assertEqual(tuple(self.paints(svg, x, 0) for x in (-12.6, 12.6)), expected, style)
+            self.assertEqual(self.paints(svg, -8, 0), ground)
+            self.assertEqual(self.paints(svg, 0, 0), ground)
+
     def test_curves_stay_curved(self):
         y, x = np.mgrid[0:400, 0:400] * 0.15
         rings = self.outline(((x - 30) / 25) ** 2 + ((y - 30) / 20) ** 2 < 1)

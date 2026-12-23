@@ -99,6 +99,13 @@ GFX_MAXIMUM_FURNITURE_AREA = 12.0
 # land below.
 GFX_GAP_COVER_SHARE = 0.4
 GFX_GAP_COVER_DISTANCE = 0.6
+# Larger gaps than furniture are solid too when most of them has something in it that is between these heights above the
+# floor, or, up to these many square metres, ground at about its height (a truck without collision), or none (a ship's
+# hold) and no walkable floor further down.
+GFX_BLOCKED_HEIGHTS = (0.4, 3.0)
+GFX_BLOCKED_GROUND_AREA = 100.0
+GFX_BLOCKED_PIT_AREA = 1000.0
+GFX_BLOCKED_GROUND_DEPTH = 1.0
 # Whether plants count as cover, as rows of crops do.
 GFX_PLANT_COVER = True
 # Floor is indoors where something covers it from at least the first height above it: anything in rooms, and elsewhere
@@ -137,6 +144,9 @@ GFX_UPPER_GROUND_STEP = 4.0
 # above the nearest walkable floor is ground, what is higher (buildings, cliffs) looks like walls, and what lies deeper
 # or under water is left empty.
 GFX_LAND_RESOLUTION = 1.0
+# Its outlines are found on a finer grid, of this many metres, or as many as make it at most so many cells long.
+GFX_LAND_FINE_RESOLUTION = 0.25
+GFX_LAND_MAXIMUM_GRID = 3072
 GFX_LAND_HEIGHT = 2.5
 GFX_LAND_DEPTH = 3.0
 GFX_LAND_BOTTOM = 2.0
@@ -179,9 +189,12 @@ GFX_GRASS_CLOSING = 0.45
 GFX_GRASS_AREA = 4.0
 # How far the grass may be from the height of the floor of the layer that shows it.
 GFX_GRASS_HEIGHT = 1.5
-# Outlines are simplified by this many metres.
+# Outlines are simplified by this many metres, but at least by this many cells: else slanted ones go in steps.
 GFX_FLOOR_TOLERANCE = 0.25
 GFX_WALL_TOLERANCE = 0.2
+GFX_TOLERANCE_CELLS = 1.25
+# What is thin is simplified by at most this share of its width, but at least by one cell, or it would become a wedge.
+GFX_THIN_TOLERANCE = 0.35
 # Their sides are straightened along the directions buildings are laid out in, where that moves them by at most this
 # many metres, and meet in corners at most this far from where they did.
 GFX_SNAP_DISTANCE = 0.3
@@ -203,6 +216,10 @@ GFX_DIRECTION_REACH = 16.0
 GFX_MAXIMUM_DIRECTIONS = 24
 # Outlines that run in none of them are straightened along their longest side, if it is at least this share of them.
 GFX_OWN_DIRECTION = 0.15
+# So are those of what stands askew: at least this share of them runs along or across its longest side that is this many
+# degrees off all directions. Straightened side by side, it would become a wedge.
+GFX_ASKEW_SHARE = 0.5
+GFX_ASKEW = 3.0
 # How many layers are drawn at once.
 GFX_MAXIMUM_WORKERS = 4
 
@@ -243,6 +260,9 @@ GFX_STYLE = {
     # Outdoor floor of the levels below that is different ("auto" for not): under a roof above this level (halls), under
     # a lower roof, on top of rooms, and more than lowerFarFrom metres below this level (0: none).
     "lowerHalls": "auto", "lowerCovered": "auto", "lowerRoofs": "auto", "lowerFar": "auto", "lowerFarFrom": 0.0,
+    # Where the level's floor ends at least this many metres above that of a level below, such as at the edge of a roof,
+    # there is a wall between them (0: nowhere).
+    "lowerDrop": 2.5,
     # The levels above: "next", "all" or "none". Outdoor floor up to this many metres above the level's is as it is.
     "upperLevels": "next", "upperOutdoor": "ground", "upperOther": "solid", "upperRise": GFX_UPPER_GROUND_STEP,
     # Rooms, and outdoor floor higher up than that, on the levels above; "auto" for like the rest there.
@@ -431,6 +451,12 @@ def ring_area(points):
     return 0.5 * float(np.sum(points[:, 0] * np.roll(points[:, 1], -1) - np.roll(points[:, 0], -1) * points[:, 1]))
 
 
+def ring_width(points):
+    """About how wide a long and thin ring is."""
+    length = np.hypot(*(np.roll(points, -1, axis=0) - points).T).sum()
+    return 2 * abs(ring_area(points)) / max(float(length), 1e-9)
+
+
 def trace_mask(mask, minimum_cells=4.0):
     """Trace a boolean grid into closed rings (in cell units, y down) that fill the mask with even-odd, in steps of one
     cell."""
@@ -504,7 +530,10 @@ def simplify_ring(points, tolerance):
         if length < 1e-12:
             offsets = np.linalg.norm(between - a, axis=1)
         else:
+            # To the segment rather than the line, or a spur along the line would be lost.
             offsets = np.abs(segment[0] * (between[:, 1] - a[1]) - segment[1] * (between[:, 0] - a[0])) / length
+            along = (between - a) @ segment / length
+            offsets = np.hypot(offsets, np.maximum(np.maximum(-along, along - length), 0.0))
         index = int(np.argmax(offsets))
         if offsets[index] > tolerance:
             middle = start + 1 + index
@@ -626,10 +655,19 @@ def square_ring(ring, kept, sides, directions):
     for the grid it was drawn on is."""
     middles, angles, lengths = sides
     straight, snapped = directions.snap(middles, angles, lengths)
+    longest = -1
     if lengths[~snapped].sum() > 0.5 * lengths.sum() and lengths.max() >= GFX_OWN_DIRECTION * lengths.sum():
         # Something small that stands askew.
+        longest = int(lengths.argmax())
+    else:
+        off = np.abs(right_angle_difference(angles[None, :] - directions.angles[:, None])).min(axis=0)
+        askew = np.where((off > np.radians(GFX_ASKEW)) & (lengths >= GFX_DIRECTION_LENGTH), lengths, 0.0)
+        along_it = np.abs(right_angle_difference(angles - angles[askew.argmax()])) < np.radians(GFX_ASKEW)
+        if askew.any() and lengths[along_it].sum() >= GFX_ASKEW_SHARE * lengths.sum() and along_it.sum() > 1:
+            longest = int(askew.argmax())
+    if longest >= 0:
         own = Directions(np.zeros((0, 2)), np.zeros(0), np.zeros(0))
-        own.angles = angles[[int(lengths.argmax())]]
+        own.angles = angles[[longest]]
         straight, snapped = own.snap(middles, angles, lengths)
     angles = straight
     # Each side: its middle, direction, length, whether it runs along one of the directions, and where it starts.
@@ -699,8 +737,10 @@ class Outlines:
     """The outlines of a mask, in metres."""
 
     def __init__(self, mask, origin, resolution, tolerance):
+        tolerance = max(tolerance, GFX_TOLERANCE_CELLS * resolution)
         self.rings = [ring * resolution + origin for ring in trace_mask(mask)]
-        self.kept = [simplify_ring(ring, tolerance) for ring in self.rings]
+        self.kept = [simplify_ring(ring, max(min(tolerance, GFX_THIN_TOLERANCE * ring_width(ring)), resolution))
+                     for ring in self.rings]
         self.sides = [fit_sides(ring, kept) for ring, kept in zip(self.rings, self.kept)]
 
     def path(self, directions):
@@ -1154,7 +1194,9 @@ class Map:
         navp_canvas = self.to_canvas(self.navp[:, :, :2])
         lower = navp_canvas.reshape(-1, 2).min(axis=0) if len(self.navp) else np.zeros(2)
         upper = navp_canvas.reshape(-1, 2).max(axis=0) if len(self.navp) else np.ones(2)
-        self.resolution = max(GFX_RESOLUTION, float((upper - lower).max()) / GFX_MAXIMUM_GRID)
+        # What lies past the canvas is not drawn, however far away it is.
+        extent = np.minimum(upper, (self.width, self.height)) - np.maximum(lower, 0.0)
+        self.resolution = max(GFX_RESOLUTION, float(extent.max()) / GFX_MAXIMUM_GRID)
         if len(roads) and (style["roads"] == "on" or (
                 style["roads"] == "auto" and not has_background(scene) and
                 self.natural_share(object_materials, owners) >= GFX_NATURAL_SHARE)):
@@ -1171,7 +1213,7 @@ class Map:
             any(token in name for token in GFX_NATURAL_MATERIALS) and "decal" not in name and
             not any(token in name for token in GFX_ROAD_MATERIALS) for name in found) for found in object_materials],
             dtype=bool)
-        resolution, shape = GFX_LAND_RESOLUTION, self.land_shape()
+        resolution, shape = GFX_LAND_RESOLUTION, self.land_shape(GFX_LAND_RESOLUTION)
         navp = rasterize_triangles(self.to_canvas(self.navp[:, :, :2]), self.navp[:, :, 2].mean(axis=1), np.zeros(2),
                                    resolution, shape)
         heights = self.triangles[:self.kept_count, :, 2].mean(axis=1)
@@ -1181,8 +1223,8 @@ class Map:
         open_floor = floor & (np.abs(heights[top] - self.navp[:, :, 2].mean(axis=1)[navp]) < 1.0)
         return float(is_natural[owners[top[open_floor]]].mean()) if open_floor.any() else 0.0
 
-    def land_shape(self):
-        return (int(np.ceil(self.height / GFX_LAND_RESOLUTION)), int(np.ceil(self.width / GFX_LAND_RESOLUTION)))
+    def land_shape(self, resolution):
+        return int(np.ceil(self.height / resolution)), int(np.ceil(self.width / resolution))
 
     def to_canvas(self, points):
         return np.stack((points[..., 0] - self.canvas_min[0], self.canvas_max[1] - points[..., 1]), axis=-1)
@@ -1254,7 +1296,7 @@ class Map:
 
         radius = cells(GFX_NAVP_RADIUS)
         ground = dilate(walkable, radius)
-        free = ~dilate(walkable, max(radius - 1, 0))  # where a wall may be drawn
+        free = ~walkable  # where a wall may be drawn
         half = cells(self.style["wallThickness"] / 2)
         obstacles = self.style["obstacles"]
         wall = dilate(cut(GFX_WALL_HEIGHT) & ~walkable, half) & free
@@ -1309,10 +1351,27 @@ class Map:
                 (beside_cover + beside_wall >= GFX_GAP_COVER_SHARE * np.maximum(outlines, 1))
             if obstacles == "walls":
                 is_solid &= areas > GFX_MAXIMUM_FURNITURE_AREA
+            blocked = enclosed & ~is_solid & (areas > GFX_MAXIMUM_FURNITURE_AREA) & (areas <= GFX_MAXIMUM_SOLID_AREA)
+            if blocked.any():
+                rise = self.rise(keep_regions(labels, blocked), floor, corner)
+                for lowest_rise, largest in ((GFX_BLOCKED_HEIGHTS[0], GFX_MAXIMUM_SOLID_AREA),
+                                             (-GFX_BLOCKED_GROUND_DEPTH, GFX_BLOCKED_GROUND_AREA)):
+                    covered = np.bincount(labels[(labels >= 0) & (rise >= lowest_rise)], minlength=len(sizes))
+                    is_solid |= blocked & (areas <= largest) & (covered > 0.5 * sizes)
+                deep = np.bincount(labels[(labels >= 0) & (rise < -GFX_BLOCKED_GROUND_DEPTH)], minlength=len(sizes))
+                pits = blocked & (areas <= GFX_BLOCKED_PIT_AREA) & (deep > 0.5 * sizes)
+                if pits.any():
+                    lower = self.navp[self.navp[:, :, 2].min(axis=1) < bounds[0][2]]
+                    found = rasterize_triangles(self.to_canvas(lower[:, :, :2]), lower[:, :, 2].mean(axis=1), corner,
+                                                resolution, shape)
+                    is_solid |= pits & (np.bincount(labels[(labels >= 0) & (found >= 0)], minlength=len(sizes)) <
+                                        0.05 * sizes)
             solid = keep_regions(labels, is_solid)
             furniture = keep_regions(labels, enclosed & ~is_solid & (areas <= GFX_MAXIMUM_FURNITURE_AREA)) & ~ponds
             # Pools, ponds and the sea are no solids.
             solid &= ~ponds & ~(water & ~indoors)
+            # Solids end where the walls around them do, or their outlines go in and out between pieces of wall.
+            solid |= dilate(solid, 2 * (half + radius) + 1) & dilate(walkable, half + 2 * radius) & free & ~wall & ~ponds
 
         kinds = np.zeros(shape, dtype=np.uint8)
         floors = ground | furniture
@@ -1336,6 +1395,41 @@ class Map:
             kinds[wall & natural & dilate(solid & natural, 2 * half + 1)] = ROCK
         kinds[solid & natural & (kinds == SOLID)] = ROCK
         return kinds, int(first[1]), int(first[0]), floor, ceiling
+
+    def rise(self, mask, floor, corner):
+        """How far the highest thing that starts below GFX_BLOCKED_HEIGHTS is above the floor beside each cell of a mask,
+        or -infinity."""
+        rows, columns = np.nonzero(mask)
+        result = np.full(mask.shape, -np.inf, dtype=np.float32)
+        low = np.array((columns.min(), rows.min()))
+        shape = (int(rows.max() - low[1]) + 1, int(columns.max() - low[0]) + 1)
+        part = np.s_[low[1]:low[1] + shape[0], low[0]:low[0] + shape[1]]
+        # The floor's height is only known near it.
+        heights = floor[part]
+        known = np.arange(heights.size, dtype=np.int64).reshape(heights.shape)
+        known[np.isnan(heights)] = -1
+        if (known < 0).all():
+            return result
+        heights = heights.ravel()[nearest_values(known)]
+        triangles = self.triangles[:self.kept_count]
+        near = (self.highest[:self.kept_count] > heights.min() - GFX_BLOCKED_GROUND_DEPTH) & \
+            (self.lowest[:self.kept_count] < heights.max() + GFX_BLOCKED_HEIGHTS[1])
+        triangles = triangles[near].astype(np.float64)
+        normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        triangles = triangles[np.abs(normals[:, 2]) > 0.7 * np.linalg.norm(normals, axis=1)]
+        if len(triangles) == 0:
+            return result
+        middles, canvas = triangles[:, :, 2].mean(axis=1), self.to_canvas(triangles[:, :, :2])
+        # Floors of the level are at different heights: what is above one is below another.
+        steps = np.floor(heights / GFX_FLOOR_LEVEL)
+        for step in np.unique(steps[mask[part]]):
+            cells = mask[part] & (steps == step)
+            below = middles < (step + 1) * GFX_FLOOR_LEVEL + GFX_BLOCKED_HEIGHTS[1]
+            found = rasterize_triangles(canvas[below], middles[below], corner + low * self.resolution, self.resolution,
+                                        shape)
+            cells &= found >= 0
+            result[part][cells] = middles[below][found[cells]] - heights[cells]
+        return result
 
     def enclosed_indoors(self, indoors, floors, walls, floor, corner):
         """The indoor cells without those outside rooms under roofs whose sides are mostly open."""
@@ -1662,6 +1756,11 @@ class Map:
         result = place(drawn[index]) if drawn[index] is not None else np.zeros((rows, columns), dtype=np.uint8)
         shown = {"next": 1, "none": 0}.get(self.style["lowerLevels"], rank)
         bottom = self.layers[index][0][2] if self.layers[index] is not None else np.inf
+        floors = (EXTERIOR, INTERIOR, GRASS, ROAD)
+        beside, heights = None, None
+        if self.style["lowerDrop"] > 0 and drawn[index] is not None:
+            beside = dilate(np.isin(result, floors), 2 * self.cells(self.style["wallThickness"] / 2) + 1)
+            heights = place(drawn[index], 3, np.nan)
         for lower in order[:rank][::-1][:shown]:
             if drawn[lower] is None:
                 continue
@@ -1671,6 +1770,9 @@ class Map:
             opening = (below == INTERIOR) & ~(ceiling <= bottom + 1.0)
             outdoor = np.isin(below, (EXTERIOR, GRASS, ROAD))
             marks = []
+            if beside is not None:
+                drop = heights - place(drawn[lower], 3, np.nan) >= self.style["lowerDrop"]
+                edge = (result == NONE) & beside & np.isin(below, floors) & drop
             if self.style["lowerFar"] != "auto" and self.style["lowerFarFrom"] > 0:
                 marks.append((FAR, outdoor & (place(drawn[lower], 3, np.nan) < bottom - self.style["lowerFarFrom"])))
             if self.style["lowerRoofs"] != "auto":
@@ -1689,6 +1791,8 @@ class Map:
             for kind, mask in marks:
                 below[mask] = kind
             result = np.where(result == NONE, below, result)
+            if beside is not None:
+                result[edge] = WALL
         shown = {"all": len(order), "none": 0}.get(self.style["upperLevels"], 1)
         for upper in order[rank + 1:]:
             if drawn[upper] is None or shown == 0:
@@ -1782,7 +1886,9 @@ class Map:
     def land_paths(self):
         """The coloured paths of the land of the canvas, in painting order."""
         style = self.style
-        resolution, shape = GFX_LAND_RESOLUTION, self.land_shape()
+        resolution = max(GFX_LAND_FINE_RESOLUTION, max(self.width, self.height) / GFX_LAND_MAXIMUM_GRID)
+        shape, metre = self.land_shape(resolution), max(int(round(1.0 / resolution)), 1)
+        large = 400.0 / resolution ** 2
         triangles = self.triangles[:self.kept_count]
         normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
         from_up = np.nonzero(normals[:, 2] > 0.3 * np.linalg.norm(normals, axis=1))[0]
@@ -1808,13 +1914,13 @@ class Map:
         # Distant natural ground is no building, however high it is.
         hills = dry & (winners >= len(from_up)) & (winners < len(from_up) + self.backdrop_ground_count)
         # Lamp posts, signs and the like are no buildings.
-        raised = dilate(erode(dry & (above > style["landRaisedHeight"]) & ~hills, 1), 1)
+        raised = dilate(erode(dry & (above > style["landRaisedHeight"]) & ~hills, metre), metre)
         nothing = winners < 0
         # The edge of the level's own geometry decides what is past it.
         backdrop = (winners >= len(from_up)) & dry
         fill_tone = style["landWithoutGeometry"]
         fill = NONE if fill_tone != "auto" else self.fill_kind((nothing | backdrop) & ~water, dry & ~backdrop,
-                                                                     above, lowest >= 0)
+                                                                     above, lowest >= 0, metre)
         depth = style["landDepth"]
         high = above >= -depth
         if fill == EXTERIOR:
@@ -1824,7 +1930,7 @@ class Map:
         if fill != NONE:
             far = nothing & ~water & ~land
             labels, sizes = label_regions(far)
-            far = keep_regions(labels, sizes >= 400)
+            far = keep_regions(labels, sizes >= large)
             land |= far
             # No seam between the two.
             land = erode(dilate(land, closing), closing) & ~water
@@ -1848,26 +1954,26 @@ class Map:
         masks = [(style["landDeep"], dry & ~land), (style["landWater"], water)]
         if fill_tone in GFX_TONES:
             labels, sizes = label_regions(nothing & ~water & ~land)
-            masks.append((fill_tone, dilate(keep_regions(labels, sizes >= 400), 1)))
+            masks.append((fill_tone, dilate(keep_regions(labels, sizes >= large), metre)))
         width = int(round(style["shoreWidth"] / resolution))
         if width:
             labels, sizes = label_regions(~land)
-            masks.append((style["shoreTone"], keep_regions(labels, sizes >= 400) & dilate(land, width)))
+            masks.append((style["shoreTone"], keep_regions(labels, sizes >= large) & dilate(land, width)))
         # The ground continues under what is raised, so that no seam shows between their outlines.
         masks += [(style["landGround"], land), (style["roadTone"], road & land), (style["landRaised"], raised & land),
                   (self.natural_tones["landNatural"], rock)]
-        return [(tone, mask_path(mask, np.zeros(2), resolution, resolution / 2)) for tone, mask in masks
+        return [(tone, mask_path(mask, np.zeros(2), resolution, GFX_FLOOR_TOLERANCE)) for tone, mask in masks
                 if tone in GFX_TONES]
 
-    def fill_kind(self, nothing, dry, above, walkable):
-        """What the land looks like where there is no geometry: NONE, EXTERIOR or WALL."""
-        rim = dry & dilate(nothing & ~dilate(~nothing, 1), 3)
+    def fill_kind(self, nothing, dry, above, walkable, metre):
+        """What the land looks like where there is no geometry: NONE, EXTERIOR or WALL. A metre has that many cells."""
+        rim = dry & dilate(nothing & ~dilate(~nothing, metre), 3 * metre)
         count = int(rim.sum())
         if count == 0:
             return NONE
         ground = (rim & (np.abs(above) <= GFX_LAND_HEIGHT)).sum() / count
         if ground >= GFX_LAND_RIM_GROUND:
-            island = (rim & dilate(walkable, 2)).sum() > GFX_LAND_RIM_WALKABLE * count
+            island = (rim & dilate(walkable, 2 * metre)).sum() > GFX_LAND_RIM_WALKABLE * count
             return NONE if island or (~nothing).mean() < GFX_LAND_MINIMUM_SHARE else EXTERIOR
         return WALL if (rim & (above > GFX_LAND_HEIGHT)).sum() / count >= GFX_LAND_RIM_RAISED else NONE
 

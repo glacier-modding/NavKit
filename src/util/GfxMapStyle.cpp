@@ -175,6 +175,9 @@ namespace GfxMapStyle {
                 number("lowerFarFrom", lower, "Far below from (m)", "0", 0.0, 1000.0, 1.0,
                     "How far below this level outdoor floor is far below. 0: none is."),
                 otherTone("lowerFar", lower, "Outdoor floor far below", "Outdoor floor that deep below this level."),
+                number("lowerDrop", lower, "Walls at drops from (m)", "2.5", 0.0, 1000.0, 0.5,
+                    "Where this level's floor ends at least this high above the floor of a level below, such as at the "
+                    "edge of a roof, there is a wall between them. 0: nowhere."),
                 tone("lowerStairs", lower, "Stairs", "stairs", "Stairs of the levels below."),
                 tone("lowerSecond", lower, "Tall grass, roads and fields", "indoor",
                     "Tall grass, roads and fields of the levels below."),
