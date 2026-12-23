@@ -124,6 +124,9 @@ wxMenuBar* Menu::createMenuBar() {
                                                                                  : IDM_VIEW_MATERIAL_PREVIEW,
         true);
     view->AppendSeparator();
+    view->AppendCheckItem(IDM_VIEW_CAST_SHADOWS, "&Cast Shadows");
+    view->Check(IDM_VIEW_CAST_SHADOWS, Renderer::getInstance().castShadows);
+    view->AppendSeparator();
     auto* sceneView = new wxMenu();
     sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_BBOX, "Show &Bounding Box")->Check();
     sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_AXES, "Show &Axes")->Check();
@@ -651,6 +654,13 @@ int Menu::handleMenuClicked(const int menuId) {
             frame->GetMenuBar()->Check(IDM_VIEW_ORTHOGRAPHIC_TOP_VIEW, renderer.orthographicTopView);
         }
         Logger::log(NK_INFO, "Orthographic Top View %s", renderer.orthographicTopView ? "ON" : "OFF");
+        break;
+    }
+
+    case IDM_VIEW_CAST_SHADOWS: {
+        Renderer& renderer = Renderer::getInstance();
+        handleCheckboxMenuItem(IDM_VIEW_CAST_SHADOWS, renderer.castShadows, "Cast Shadows");
+        renderer.setCastShadows(renderer.castShadows);
         break;
     }
 

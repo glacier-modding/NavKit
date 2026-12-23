@@ -117,6 +117,14 @@ namespace GlacierMaterial {
         std::array<float, 8> transform{1, 0, 0, 0, 0, 1, 0, 0};
     };
 
+    /// How a HITMAN material is drawn.
+    struct HitmanRenderState {
+        bool isBlended = false; // with what is behind it, as glass and glows are
+        bool isTwoSided = false; // rather than only from the front
+    };
+
+    HitmanRenderState hitmanRenderState(const std::vector<uint8_t>& mati);
+
     /// The layers of a terrain's material; none when it is no layered material.
     std::vector<Layer> layersOf(const Material& material);
 

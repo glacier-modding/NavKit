@@ -202,8 +202,10 @@ Mesh Model::processBatchedMeshes(const std::vector<aiMesh*>& batch, const aiScen
 
     Mesh result(vertices, indices, textures);
     if (!batch.empty() && scene) {
-        if (const aiMaterial* material = scene->mMaterials[batch[0]->mMaterialIndex];
-            material->GetName() == aiString(WATER_MATERIAL_NAME)) {
+        const aiMaterial* material = scene->mMaterials[batch[0]->mMaterialIndex];
+        result.material = material->GetName().C_Str();
+        if (material->GetName() == aiString(WATER_MATERIAL_NAME)) {
+            result.castsShadow = false;
             result.tinted = true;
             result.tint = WATER_COLOR;
         }
@@ -277,9 +279,11 @@ void Model::loadModelData(std::string const& path) {
     }
 
     std::vector<std::future<Mesh>> meshFutures;
-    for (const auto& batch : batches | std::views::values) {
-        meshFutures.push_back(std::async(std::launch::async, [this, batch, scene]() {
-            return processBatchedMeshes(batch, scene, this->directory, this->texturesLoaded);
+    for (const auto& [id, batch] : batches) {
+        meshFutures.push_back(std::async(std::launch::async, [this, primHash = id.first, batch, scene]() {
+            Mesh mesh = processBatchedMeshes(batch, scene, this->directory, this->texturesLoaded);
+            mesh.primHash = primHash;
+            return mesh;
         }));
     }
 
@@ -289,6 +293,7 @@ void Model::loadModelData(std::string const& path) {
 }
 
 void Model::cleanup() {
+    ++revision;
     for (auto& mesh : meshes) {
         mesh.cleanup();
     }
@@ -305,6 +310,7 @@ void Model::cleanup() {
 }
 
 void Model::initGl() {
+    ++revision;
     for (auto& texture : texturesLoaded) {
         if (texture.loaded && texture.id == 0) {
             glGenTextures(1, &texture.id);
@@ -340,7 +346,7 @@ void Model::initGl() {
     }
 }
 
-void Model::draw(const Shader& shader, const glm::mat4& viewProj) const {
+static std::array<glm::vec4, 6> frustumPlanes(const glm::mat4& viewProj) {
     std::array<glm::vec4, 6> planes;
     for (int i = 0; i < 6; ++i) {
         planes[i] = glm::vec4(viewProj[0][3] + (i % 2 == 0 ? 1 : -1) * viewProj[0][i / 2],
@@ -352,6 +358,23 @@ void Model::draw(const Shader& shader, const glm::mat4& viewProj) const {
             planes[i] /= length;
         }
     }
+    return planes;
+}
+
+static bool isInside(const Mesh& mesh, const std::array<glm::vec4, 6>& planes) {
+    const glm::vec3 center = (mesh.aabbMin + mesh.aabbMax) * 0.5f;
+    const glm::vec3 extents = (mesh.aabbMax - mesh.aabbMin) * 0.5f;
+    for (const auto& plane : planes) {
+        const float r = extents.x * std::abs(plane.x) + extents.y * std::abs(plane.y) + extents.z * std::abs(plane.z);
+        if (const float d = glm::dot(glm::vec3(plane), center) + plane.w; d < -r) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Model::draw(const Shader& shader, const glm::mat4& viewProj, const std::set<std::string>& backdrops) const {
+    const std::array<glm::vec4, 6> planes = frustumPlanes(viewProj);
 
     std::vector<unsigned int> opaqueIndices;
     std::vector<unsigned int> transparentIndices;
@@ -383,40 +406,38 @@ void Model::draw(const Shader& shader, const glm::mat4& viewProj) const {
     // Pass 1: Opaque meshes (including cutout transparency)
     for (const unsigned int i : opaqueIndices) {
         const Mesh& mesh = meshes[i];
-
-        const glm::vec3 center = (mesh.aabbMin + mesh.aabbMax) * 0.5f;
-        const glm::vec3 extents = (mesh.aabbMax - mesh.aabbMin) * 0.5f;
-        bool inside = true;
-        for (const auto& plane : planes) {
-            const float r =
-                extents.x * std::abs(plane.x) + extents.y * std::abs(plane.y) + extents.z * std::abs(plane.z);
-            if (const float d = glm::dot(glm::vec3(plane), center) + plane.w; d < -r) {
-                inside = false;
-                break;
-            }
-        }
-        if (inside) {
-            mesh.draw(shader);
+        if (isInside(mesh, planes)) {
+            mesh.draw(shader, false);
         }
     }
 
     // Pass 2: Blended transparent meshes (sorted back-to-front by distances[a] > distances[b])
     for (const unsigned int i : transparentIndices) {
         const Mesh& mesh = meshes[i];
-
-        const glm::vec3 center = (mesh.aabbMin + mesh.aabbMax) * 0.5f;
-        const glm::vec3 extents = (mesh.aabbMax - mesh.aabbMin) * 0.5f;
-        bool inside = true;
-        for (const auto& plane : planes) {
-            const float r =
-                extents.x * std::abs(plane.x) + extents.y * std::abs(plane.y) + extents.z * std::abs(plane.z);
-            if (const float d = glm::dot(glm::vec3(plane), center) + plane.w; d < -r) {
-                inside = false;
-                break;
-            }
-        }
-        if (inside) {
-            mesh.draw(shader);
+        if (isInside(mesh, planes)) {
+            mesh.draw(shader, mesh.isGlass && !backdrops.contains(mesh.primHash));
         }
     }
+}
+
+void Model::drawDepth(const Shader& shader, const glm::mat4& viewProj, const std::set<std::string>& without) const {
+    const std::array<glm::vec4, 6> planes = frustumPlanes(viewProj);
+    for (const Mesh& mesh : meshes) {
+        if (mesh.castsShadow && isInside(mesh, planes) && !without.contains(mesh.primHash)) {
+            mesh.drawDepth(shader);
+        }
+    }
+}
+
+ShadowViews::Bounds Model::bounds(const std::set<std::string>& without) const {
+    ShadowViews::Bounds bounds;
+    bool isFirst = true;
+    for (const Mesh& mesh : meshes) {
+        if (!without.contains(mesh.primHash)) {
+            bounds.min = isFirst ? mesh.aabbMin : glm::min(bounds.min, mesh.aabbMin);
+            bounds.max = isFirst ? mesh.aabbMax : glm::max(bounds.max, mesh.aabbMax);
+            isFirst = false;
+        }
+    }
+    return bounds;
 }

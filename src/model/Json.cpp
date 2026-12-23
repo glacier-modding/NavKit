@@ -1186,9 +1186,9 @@ void Json::Light::readJson(simdjson::ondemand::object json) {
             if (simdjson::ondemand::object object; value.get_object().get(object) == simdjson::SUCCESS) {
                 boxSize.readJson(object);
             }
-        } else if (key == "visible" || key == "special") {
+        } else if (key == "visible" || key == "special" || key == "castsShadows") {
             if (bool flag; value.get_bool().get(flag) == simdjson::SUCCESS) {
-                (key == "visible" ? visible : special) = flag;
+                (key == "visible" ? visible : key == "special" ? special : castsShadows) = flag;
             }
         } else if (key == "properties") {
             simdjson::ondemand::object properties;
@@ -1244,9 +1244,9 @@ void Json::Light::readJson(simdjson::ondemand::object json) {
                     if (data.get_object().get(size) == simdjson::SUCCESS) {
                         boxSize.readJson(size);
                     }
-                } else if (propertyName == "m_bVisible") {
+                } else if (propertyName == "m_bVisible" || propertyName == "m_bCastShadows") {
                     if (bool flag; data.get_bool().get(flag) == simdjson::SUCCESS) {
-                        visible = flag;
+                        (propertyName == "m_bVisible" ? visible : castsShadows) = flag;
                     }
                 } else if (propertyName == "m_fAspectXByY" || propertyName == "m_fCapsuleHeight") {
                     if (const std::optional<double> number = jsonNumber(data)) {
@@ -1273,7 +1273,8 @@ void Json::Light::writeJson(std::ostream& f) const {
       << R"(,"coneInnerAngle":)" << coneInnerAngle << ",";
     boxSize.writeJson(f, "boxSize");
     f << R"(,"visible":)" << (visible ? "true" : "false") << R"(,"aspect":)" << aspect << R"(,"capsuleHeight":)"
-      << capsuleHeight << R"(,"special":)" << (special ? "true" : "false") << "}";
+      << capsuleHeight << R"(,"special":)" << (special ? "true" : "false") << R"(,"castsShadows":)"
+      << (castsShadows ? "true" : "false") << "}";
 }
 
 Json::Lights::Lights(simdjson::ondemand::array lightsJson) {

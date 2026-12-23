@@ -205,7 +205,9 @@ void Renderer::loadSettings() {
     viewMode = strcmp(persistedSettings.getValue("Renderer", "viewMode", "MATERIAL_PREVIEW"), "RENDERED") == 0
         ? ViewMode::RENDERED
         : ViewMode::MATERIAL_PREVIEW;
+    castShadows = strcmp(persistedSettings.getValue("Renderer", "castShadows", "true"), "false") != 0;
     if (wxFrame* frame = getMainFrame(); frame && frame->GetMenuBar()) {
+        frame->GetMenuBar()->Check(IDM_VIEW_CAST_SHADOWS, castShadows);
         frame->GetMenuBar()->Check(
             viewMode == ViewMode::RENDERED ? IDM_VIEW_RENDERED : IDM_VIEW_MATERIAL_PREVIEW, true);
     }
@@ -272,6 +274,7 @@ void Renderer::initShaders() {
     const std::string vertexShaderPath = FileUtil::getApplicationResourcePath("vertex.glsl").string();
     const std::string fragmentShaderPath = FileUtil::getApplicationResourcePath("fragment.glsl").string();
     shader.loadShaders(vertexShaderPath.c_str(), fragmentShaderPath.c_str());
+    ShadowMaps::initShader(shader);
 }
 
 void Renderer::handleResize() {
@@ -294,6 +297,12 @@ void Renderer::setViewMode(const ViewMode mode) {
             "The scene has no lights, so Rendered view lights it like Material Preview. Extract the "
             "scene again to get its lights.");
     }
+}
+
+void Renderer::setCastShadows(const bool cast) {
+    castShadows = cast;
+    PersistedSettings::getInstance().setValue("Renderer", "castShadows", cast ? "true" : "false");
+    PersistedSettings::getInstance().save();
 }
 
 void Renderer::toggleOrthographicTopView() {
@@ -442,6 +451,13 @@ void Renderer::renderFrame() {
     shader.setFloatArray("lightCosOuter", lights.cosOuter);
     shader.setFloatArray("lightCosInner", lights.cosInner);
     shader.setIntArray("lightKinds", lights.kinds);
+    const SceneMesh& sceneMesh = SceneMesh::getInstance();
+    if (castShadows && lights.size() > 0 && sceneMesh.state.loaded && sceneMesh.showGlb) {
+        shadowMaps.update(shader, lights, glm::vec3(cameraPos[0], cameraPos[1], cameraPos[2]), sceneMesh.model,
+            SceneMesh::backdropPrims());
+    } else {
+        ShadowMaps::disable(shader, lights.size());
+    }
     glUseProgram(0);
 
     if (const SceneMesh& obj = SceneMesh::getInstance(); obj.state.loaded && obj.showGlb) {

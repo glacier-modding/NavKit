@@ -1,7 +1,13 @@
 #pragma once
 #include "Mesh.h"
 #include <future>
+#include <map>
+#include <set>
+#include <string>
 #include <assimp/scene.h>
+#include <glm/mat4x4.hpp>
+
+#include "../util/ShadowViews.h"
 
 struct SortContext {
     std::vector<unsigned int> drawOrder;
@@ -25,7 +31,17 @@ public:
 
     void cleanup();
 
-    void draw(const Shader& shader, const glm::mat4& viewProj) const;
+    // Of the meshes that are glass by their material, those of the PRIMs in @p backdrops are the sky, which isn't
+    // clear.
+    void draw(const Shader& shader, const glm::mat4& viewProj, const std::set<std::string>& backdrops) const;
+
+    // Draws the depth of the meshes that cast shadows, but not those of the PRIMs in @p without.
+    void drawDepth(const Shader& shader, const glm::mat4& viewProj, const std::set<std::string>& without) const;
+
+    [[nodiscard]] ShadowViews::Bounds bounds(const std::set<std::string>& without) const;
+
+    // Changes whenever the meshes that are drawn do.
+    unsigned int revision = 0;
 
 private:
     static std::vector<Texture> loadMaterialTexturesStatic(aiMaterial* mat, aiTextureType type, std::string typeName,

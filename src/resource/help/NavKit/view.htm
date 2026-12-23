@@ -19,7 +19,11 @@
 <p>Lights the scene mesh with the scene's own lights, as the game does: the 32 lights that reach nearest the camera. Each light has its colour, power, range and spot cone from the game, and a directional light lights only inside its box, as in the game, so a sun whose box covers the level lights all of it.</p>
 <p>The view adapts to the light where the camera is, as the eye does in the game: in a dark place, the little light there shows the surfaces, and in a bright one the view darkens so that they are not white. It takes about a second to adapt as the camera moves. Hidden lights, and environment lights, which light reflections in the game, are left out.</p>
 <p>Scenes extracted before NavKit read the lights don't have them, and look as they do in Material Preview: extract the scene again to get its lights. A .blend built from a scene with lights has them too, in its Lights collection, so they light Blender's Rendered view.</p>
-<p>NavKit remembers which of the two you chose.</p>
+<p>Glass is see-through in both. NavKit remembers which of the two you chose.</p>
+
+<h3><a name="cast-shadows">Cast Shadows</a></h3>
+<p>Makes the lights of the Rendered view cast shadows, as they do in the game. It is on by default, and NavKit remembers it. It changes nothing in Material Preview.</p>
+<p>A sun's shadows are sharpest near the camera, and reach about 800 metres. Only lights that cast shadows in the game do so here, and only the ones nearest the camera when there are many. Glass and water cast no shadow. Turn this off if the view is slow in a large scene.</p>
 
 <h3><a name="show-bounding-box">Show Bounding Box</a></h3>
 <p>Shows or hides the scene bounding box.</p>

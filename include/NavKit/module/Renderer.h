@@ -3,6 +3,7 @@
 #include "../../NavWeakness/Vec3.h"
 #include "../util/Math.h"
 #include "../render/Shader.h"
+#include "../render/ShadowMaps.h"
 #include <glm/mat4x4.hpp>
 #include <SDL.h>
 
@@ -76,6 +77,8 @@ public:
 
     void setViewMode(ViewMode mode);
 
+    void setCastShadows(bool cast);
+
     void persistWindowSettings();
 
     void handleFullscreen(FullscreenMode mode) const;
@@ -105,6 +108,9 @@ public:
     float cameraPos[3];
     bool orthographicTopView = false;
     ViewMode viewMode = ViewMode::MATERIAL_PREVIEW;
+    // Whether the lights of Rendered view cast shadows.
+    bool castShadows = true;
+    ShadowMaps shadowMaps;
     // Rendered view's exposure, which eases towards the light at the camera.
     float lightExposure = 1.0f;
     float savedCameraEulers[2]{};

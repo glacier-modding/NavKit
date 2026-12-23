@@ -47,11 +47,18 @@ public:
     std::vector<unsigned int> indices;
     std::vector<Texture> textures;
     unsigned int VAO, VBO, EBO;
+    std::string primHash; // the start of its name, which in a GLB of a scene is the hash of its PRIM
+    std::string material; // the name of its material, which there starts with the hash of its MATI
     glm::vec3 aabbMin;
     glm::vec3 aabbMax;
 
     bool isTransparent = false;
     bool isBlended = false;
+    // Whether the material is see-through but has no alpha of its own. The game's glass has data for its shader in
+    // place of a diffuse texture, and is drawn as clear glass without it.
+    bool isGlass = false;
+    bool castsShadow = true; // not water, glass and the like
+    bool isTwoSided = true; // whether its back casts a shadow too
     // Multiplies the lit colour, as for water surfaces.
     bool tinted = false;
     glm::vec4 tint{1.0f};
@@ -59,7 +66,10 @@ public:
     Mesh(const std::vector<Vertex>& vertices, const std::vector<unsigned int>& indices,
         const std::vector<Texture>& textures);
 
-    void draw(const Shader& shader) const;
+    void draw(const Shader& shader, bool asGlass) const;
+
+    // Draws only its depth, with the shader of the shadow maps.
+    void drawDepth(const Shader& shader) const;
 
     void setupMesh();
 

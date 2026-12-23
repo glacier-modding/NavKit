@@ -4,6 +4,7 @@
 #include "../include/NavKit/util/GlacierMaterial.h"
 #include "../include/NavKit/util/GlacierTexture.h"
 #include "../include/NavKit/util/SceneLighting.h"
+#include "../include/NavKit/util/ShadowViews.h"
 #include "../include/NavKit/util/TerrainData.h"
 #include "../include/NavKit/util/Threading.h"
 #include "../include/NavKit/UiIds.h"
@@ -87,6 +88,7 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace {
@@ -151,7 +153,7 @@ namespace {
         check(wx.IsOk(), "wxWidgets didn't start");
         const std::unique_ptr<wxMenuBar> bar(Menu::createMenuBar());
         for (const int command : {IDM_FILE_NEW_SCENE, IDM_FILE_OPEN_SCENE, IDM_FILE_SAVE_SCENE, IDM_FILE_EXPORT_BRICK,
-                 IDM_VIEW_NAVP_SHOW_KD_TREE, IDM_VIEW_AIRG_CELL_COLOR_LAYER}) {
+                 IDM_VIEW_NAVP_SHOW_KD_TREE, IDM_VIEW_AIRG_CELL_COLOR_LAYER, IDM_VIEW_CAST_SHADOWS}) {
             check(bar->FindItem(command) != nullptr, "a menu command is missing");
         }
         const wxMenuItem* openRecent = bar->FindItem(IDM_FILE_OPEN_RECENT);
@@ -812,6 +814,67 @@ namespace {
         checkNear(SceneLighting::exposureFor(0.0f), 100.0f);
     }
 
+    void testShadowViews() {
+        const auto toMap = [](const glm::mat4& view, const glm::vec3& point) {
+            const glm::vec4 clip = view * glm::vec4(point, 1.0f);
+            return glm::vec3(clip) / clip.w;
+        };
+        const auto isInside = [](const glm::vec3& position) {
+            return glm::all(glm::lessThanEqual(glm::abs(position), glm::vec3(1.0f)));
+        };
+        // In game coordinates, where z is up. A light shines along its -z axis, so these shine down.
+        Json::Light sun;
+        sun.lightType = "LT_DIRECTIONAL";
+        Json::Light spot;
+        spot.lightType = "LT_SPOT";
+        spot.range = 20.0f; // reaches furthest past the camera, so it comes before the point lights
+        spot.coneAngle = 60.0f;
+        spot.transform.t = {0, 0, 5};
+        Json::Light omni;
+        omni.range = 8.0f;
+        Json::Light unshadowed = omni;
+        unshadowed.castsShadows = false;
+        const ShadowViews::Bounds scene{glm::vec3(-50.0f, -5.0f, -50.0f), glm::vec3(50.0f, 30.0f, 50.0f)};
+        const SceneLighting::ShaderLights lights =
+            SceneLighting::select({sun, spot, omni, unshadowed, omni, omni}, glm::vec3(0.0f));
+        const ShadowViews::Views views = ShadowViews::build(lights, glm::vec3(3.0f, 1.0f, 2.0f), scene);
+        check(views.firstMaps.size() == lights.size() && views.sun.size() == ShadowViews::sunCascades &&
+                views.local.size() <= ShadowViews::localMaps,
+            "a sun should have a map for each cascade, and the other lights no more than there are");
+        int withoutShadows = 0;
+        for (size_t i = 0; i < lights.size(); ++i) {
+            withoutShadows += views.firstMaps[i] < 0;
+            check(lights.castShadows[i] || views.firstMaps[i] < 0, "a light that casts no shadows should have no map");
+            if (lights.kinds[i] == SceneLighting::SPOT) {
+                const glm::mat4& view = views.local[views.firstMaps[i]];
+                check(isInside(toMap(view, glm::vec3(0.0f))) && !isInside(toMap(view, glm::vec3(0.0f, 9.0f, 0.0f))),
+                    "a spot's map should show what is below it, and not what is above it");
+                check(toMap(view, glm::vec3(0.0f, 3.0f, 0.0f)).z < toMap(view, glm::vec3(0.0f)).z,
+                    "what is nearer the light should be nearer in its map");
+            } else if (lights.kinds[i] == SceneLighting::POINT && views.firstMaps[i] >= 0) {
+                for (int face = 0; face < 6; ++face) {
+                    const glm::vec3 point = lights.positions[i] + ShadowViews::faceDirection(face) * 4.0f;
+                    check(isInside(toMap(views.local[views.firstMaps[i] + face], point)),
+                        "each face of a point light should look the way the shader looks it up");
+                }
+            }
+        }
+        // The light that casts none, and the two point lights that the spot and the first one leave no room for.
+        check(withoutShadows == 3, "the lights nearest the camera should get the maps");
+        // A point high above the camera shadows what is right below it, in every cascade.
+        for (const glm::mat4& view : views.sun) {
+            const glm::vec3 below = toMap(view, glm::vec3(3.0f, 0.0f, 2.0f));
+            const glm::vec3 above = toMap(view, glm::vec3(3.0f, 29.0f, 2.0f));
+            check(isInside(below) && isInside(above) && above.z < below.z, "a cascade should cover the scene's height");
+            checkNear(above.x, below.x, 0.0001f);
+            checkNear(above.y, below.y, 0.0001f);
+        }
+        check(ShadowViews::build(lights, glm::vec3(3.1f, 1.0f, 2.0f), scene).sun == views.sun,
+            "a small move of the camera should not need the sun's maps to be drawn again");
+        check(ShadowViews::build(SceneLighting::ShaderLights{}, glm::vec3(0.0f), scene).sun.empty(),
+            "a scene without lights should have no maps");
+    }
+
     void testGlacierBrickConvertedPrims() {
         check(GlacierBrick::convertedPrimPath(GlacierBrick::GAME_KNT, "01AB34CD56EF7890") ==
                 "[assembly:/_pro/scenes/navkit/knt/prims/01ab34cd56ef7890.prim].pc_prim",
@@ -1255,6 +1318,20 @@ namespace {
         check(surface.minGloss == GlacierMaterial::plainGloss && surface.maxGloss == GlacierMaterial::plainGloss,
             "a surface without a specular texture should be matte, not a mirror");
         check(GlacierMaterial::layersOf(material).empty(), "a plain material has no layers");
+        const auto stateOf = [](const std::string& mati) {
+            return GlacierMaterial::hitmanRenderState({mati.begin(), mati.end()});
+        };
+        const std::string leaf("TwoSided"
+                               "LLUC\0\0\0\0"
+                               "ANEB\0\0\0\0",
+            24);
+        const std::string pane("DontCare"
+                               "LLUC\0\0\0\0"
+                               "ANEB\1\0\0\0",
+            24);
+        check(stateOf(leaf).isTwoSided && !stateOf(leaf).isBlended, "a leaf is drawn from both sides");
+        check(!stateOf(pane).isTwoSided && stateOf(pane).isBlended, "glass is blended with what is behind it");
+        check(!stateOf(pane.substr(0, 20)).isBlended && !stateOf("").isTwoSided, "a cut short MATI is neither");
         for (size_t size = 0; size < mati.size(); ++size) {
             try {
                 GlacierMaterial::parseFirstLight({mati.begin(), mati.begin() + static_cast<std::ptrdiff_t>(size)}, {});
@@ -6340,6 +6417,7 @@ void runDomainTests() {
     run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);
     run("Scene lights", testSceneLights);
+    run("Shadow views", testShadowViews);
     run("Absolution scene meshes without collision or not drawn", testAbsolutionSceneMeshes);
     run("Scene terrains", testSceneTerrains);
     run("JSON material-record round trips", testJsonMaterialRecords);

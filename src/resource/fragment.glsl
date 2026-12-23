@@ -13,6 +13,7 @@ uniform sampler2D texture_diffuse1;
 uniform bool useFlatColor;
 uniform bool useVertexColor;
 uniform bool useTexture;
+uniform bool isGlass;
 uniform bool useUiTexture;
 uniform bool useAlphaTexture;
 uniform bool useFog;
@@ -47,6 +48,66 @@ const vec3 SCATTERED_LIGHT = vec3(0.08);
 const float LEAST_LIGHT = 0.005; // so that surfaces no light reaches keep their shape
 const float GAMMA = 2.2;
 
+const vec4 GLASS = vec4(0.7, 0.85, 0.9, 0.2);
+
+// For each light, the first of its shadow maps, or -1 when it casts no shadows.
+uniform int lightShadowMaps[32];
+uniform sampler2DArrayShadow sunShadowMaps;
+uniform mat4 sunShadowViews[4];
+uniform sampler2DArrayShadow localShadowMaps;
+uniform mat4 localShadowViews[12];
+
+// How much of a light a point sees through a shadow map, over 3 by 3 texels, which softens the shadow's edge.
+float shadowSample(sampler2DArrayShadow maps, int map, vec3 position) {
+    vec2 texel = 1.0 / vec2(textureSize(maps, 0).xy);
+    float lit = 0.0;
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            lit += texture(maps, vec4(position.xy + vec2(x, y) * texel, float(map), position.z));
+        }
+    }
+    return lit / 9.0;
+}
+
+// The part of a light that reaches this point past everything that stands in its way.
+float shadowFactor(int light, vec3 norm, vec3 toLight) {
+    int map = lightShadowMaps[light];
+    if (map < 0) {
+        return 1.0;
+    }
+    // From a little off the surface, more so the more it is turned from the light, so that it doesn't shadow itself.
+    vec3 facing = dot(norm, toLight) < 0.0 ? -norm : norm;
+    float slope = 1.0 - abs(dot(norm, toLight));
+    if (lightKinds[light] == 3) {
+        for (int cascade = 0; cascade < 4; ++cascade) {
+            float texelSize = 2.0 / length(vec3(sunShadowViews[cascade][0][0], sunShadowViews[cascade][1][0],
+                sunShadowViews[cascade][2][0])) / float(textureSize(sunShadowMaps, 0).x);
+            vec3 from = FragPos + facing * texelSize * (0.5 + 2.0 * slope);
+            vec3 position = (sunShadowViews[cascade] * vec4(from, 1.0)).xyz;
+            if (max(abs(position.x), abs(position.y)) < 0.98) {
+                return shadowSample(sunShadowMaps, cascade, position * 0.5 + 0.5);
+            }
+        }
+        return 1.0;
+    }
+    vec3 from = FragPos + facing * (0.01 + 0.03 * slope);
+    if (lightKinds[light] == 1) {
+        vec3 offset = from - lightPositions[light];
+        vec3 size = abs(offset);
+        int axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+        map += axis * 2 + (offset[axis] < 0.0 ? 1 : 0);
+    }
+    vec4 clip = localShadowViews[map] * vec4(from, 1.0);
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    vec3 position = clip.xyz / clip.w;
+    if (max(abs(position.x), abs(position.y)) >= 1.0 || abs(position.z) >= 1.0) {
+        return 1.0;
+    }
+    return shadowSample(localShadowMaps, map, position * 0.5 + 0.5);
+}
+
 vec3 sceneLighting(vec3 norm) {
     vec3 radiance = vec3(0.0);
     for (int i = 0; i < lightCount; ++i) {
@@ -79,7 +140,11 @@ vec3 sceneLighting(vec3 norm) {
                 cone = smoothstep(lightCosOuter[i], lightCosInner[i], cosAngle);
             }
         }
-        radiance += lightColors[i] * attenuation * (cone * max(dot(norm, toLight), 0.0) + indirect);
+        float direct = cone * max(dot(norm, toLight), 0.0);
+        if (direct > 0.0 && attenuation > 0.0) {
+            direct *= shadowFactor(i, norm, toLight);
+        }
+        radiance += lightColors[i] * attenuation * (direct + indirect);
     }
     // Exposure tone mapping, then to the display's gamma, which the textures this multiplies are in.
     vec3 light = vec3(LEAST_LIGHT) + (vec3(1.0) - exp(-radiance * lightExposure));
@@ -113,7 +178,9 @@ void main()
         vec3 lightIntensity = lightCount > 0 ? sceneLighting(norm) : vec3(ambientStrength + diff);
 
         vec4 texColor;
-        if (useTexture) {
+        if (isGlass) {
+            texColor = GLASS;
+        } else if (useTexture) {
             texColor = texture(texture_diffuse1, TexCoords);
         } else {
             vec3 blending = abs(normalize(Normal));

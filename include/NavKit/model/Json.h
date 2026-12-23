@@ -717,6 +717,7 @@ namespace Json {
         bool visible = true; // m_bVisible
         float aspect = 1.0f; // m_fAspectXByY
         float capsuleHeight = 1.0f; // m_fCapsuleHeight
+        bool castsShadows = true; // m_bCastShadows
         // Whether it is only for global illumination, cutscenes, smoke or fog, rather than lighting surfaces.
         bool special = false;
 

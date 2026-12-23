@@ -142,6 +142,7 @@ SceneLighting::ShaderLights SceneLighting::select(
         selected.cosOuter.push_back(std::cos(outer * 0.5f * radiansPerDegree));
         selected.cosInner.push_back(std::cos(inner * 0.5f * radiansPerDegree));
         selected.kinds.push_back(kindOf(*light));
+        selected.castShadows.push_back(light->castsShadows);
     }
     return selected;
 }

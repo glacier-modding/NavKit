@@ -25,6 +25,7 @@ namespace SceneLighting {
         std::vector<float> cosOuter;
         std::vector<float> cosInner;
         std::vector<int> kinds;
+        std::vector<bool> castShadows;
 
         [[nodiscard]] size_t size() const {
             return kinds.size();

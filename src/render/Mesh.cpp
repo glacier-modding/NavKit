@@ -41,7 +41,7 @@ Mesh::Mesh(const std::vector<Vertex>& vertices, const std::vector<unsigned int>&
     }
 }
 
-void Mesh::draw(const Shader& shader) const {
+void Mesh::draw(const Shader& shader, const bool asGlass) const {
     shader.use();
 
     unsigned int diffuseNr = 1;
@@ -73,14 +73,35 @@ void Mesh::draw(const Shader& shader) const {
     if (tinted) {
         shader.setVec4("flatColor", tint);
     }
+    if (asGlass) {
+        shader.setBool("isGlass", true);
+        glDepthMask(GL_FALSE); // so that a pane doesn't hide those behind it that are drawn after it
+    }
     glBindVertexArray(VAO);
     glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
     glBindVertexArray(0);
     if (tinted) {
         shader.setVec4("flatColor", glm::vec4(1.0f));
     }
+    if (asGlass) {
+        shader.setBool("isGlass", false);
+        glDepthMask(GL_TRUE);
+    }
 
     glActiveTexture(GL_TEXTURE0);
+}
+
+void Mesh::drawDepth(const Shader& shader) const {
+    (isTwoSided ? glDisable : glEnable)(GL_CULL_FACE);
+    const bool isCutout = isTransparent && !textures.empty();
+    shader.setBool("isCutout", isCutout);
+    if (isCutout) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, textures[0].id);
+    }
+    glBindVertexArray(VAO);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
+    glBindVertexArray(0);
 }
 
 void Mesh::setupMesh() {

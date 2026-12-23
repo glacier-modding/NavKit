@@ -75,6 +75,12 @@ public:
 
     void loadGlbMesh();
 
+    /// Finds which meshes are glass and which cast shadows, by their MATIs in the scanned HITMAN packages.
+    void applyRenderStates();
+
+    /// The PRIMs of the scene's backdrops, such as its sky.
+    static std::set<std::string> backdropPrims();
+
     void handleBuildBlendAndGlbFromSceneClicked();
 
     static bool copyFile(const std::string& from, const std::string& to, const std::string& filetype);

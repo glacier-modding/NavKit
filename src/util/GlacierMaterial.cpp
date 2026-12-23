@@ -5,6 +5,7 @@
 #include <cstring>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
     using GlacierMaterial::Blend;
@@ -482,5 +483,22 @@ namespace GlacierMaterial {
         material.references.emplace_back(shader, "1F");
         material.references.emplace_back(surfaceEffects, "5F");
         return material;
+    }
+
+    HitmanRenderState hitmanRenderState(const std::vector<uint8_t>& mati) {
+        // The value of a property of the render state comes after its name, which is backwards.
+        const auto valueOf = [&mati](const std::string_view name) {
+            const auto property = std::ranges::search(mati, name).begin();
+            uint32_t value = 0;
+            if (mati.end() - property >= 8) {
+                std::memcpy(&value, &property[4], sizeof(value));
+            }
+            return value;
+        };
+        // Whether it blends is a number, and which sides it has is where a text is.
+        constexpr std::string_view twoSided = "TwoSided";
+        const size_t sides = valueOf("LLUC");
+        return {valueOf("ANEB") != 0,
+            sides + twoSided.size() <= mati.size() && std::equal(twoSided.begin(), twoSided.end(), &mati[sides])};
     }
 } // namespace GlacierMaterial

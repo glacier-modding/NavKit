@@ -48,6 +48,7 @@ set(RENDER_SOURCES
         render/Mesh.cpp
         render/Model.cpp
         render/Shader.cpp
+        render/ShadowMaps.cpp
         render/TextRenderer.cpp
         render/stb_image_impl.cpp
 )
@@ -80,6 +81,7 @@ set(UTIL_SOURCES
         util/Pathfinding.cpp
         util/ScatterData.cpp
         util/SceneLighting.cpp
+        util/ShadowViews.cpp
         util/TerrainData.cpp
         util/UpdateChecker.cpp
 )
@@ -199,6 +201,8 @@ elseif (APPLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/map_template.gfx"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/vertex.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/fragment.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resource/shadow_vertex.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resource/shadow_fragment.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/tile.bmp"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/NavKitLogo.png"
             ${NAVKIT_HELP_FILES}
@@ -238,6 +242,8 @@ set(RUNTIME_FILE_DEPENDENCIES
         "${NavKit_SOURCE_DIR}/src/resource/map_template.gfx"
         "${NavKit_SOURCE_DIR}/src/resource/vertex.glsl"
         "${NavKit_SOURCE_DIR}/src/resource/fragment.glsl"
+        "${NavKit_SOURCE_DIR}/src/resource/shadow_vertex.glsl"
+        "${NavKit_SOURCE_DIR}/src/resource/shadow_fragment.glsl"
         "${NavKit_SOURCE_DIR}/src/resource/tile.bmp"
         "${NavKit_SOURCE_DIR}/src/resource/NavKitLogo.png"
         ${NAVKIT_HELP_FILES}

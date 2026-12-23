@@ -19,7 +19,9 @@
 #include <assimp/Exporter.hpp>
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
+#include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 
 #include "../../include/NavKit/UiIds.h"
@@ -46,6 +48,7 @@
 #include "../../include/NavKit/util/CommandRunner.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FirstLightMaterials.h"
+#include "../../include/NavKit/util/GlacierMaterial.h"
 #include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavWeakness/NavPower.h"
 
@@ -768,6 +771,51 @@ void SceneMesh::saveBlendMesh(std::string blendToCopy, std::string newFileName) 
     backgroundWorker.emplace(&SceneMesh::copyFile, blendToCopy, newFileName, "Blend");
 }
 
+void SceneMesh::applyRenderStates() {
+    const std::filesystem::path folder = std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "mati";
+    const auto pathOf = [&folder](const std::string& hash) { return folder / (hash + ".MATI"); };
+    std::map<std::string, std::vector<Mesh*>> meshesOf;
+    for (Mesh& mesh : model.meshes) {
+        if (const size_t end = mesh.material.find("_Material"); end == 16) {
+            meshesOf[mesh.material.substr(0, end)].push_back(&mesh);
+        }
+    }
+    const auto hasAlpha = [](const Mesh& mesh) {
+        return std::ranges::any_of(mesh.textures,
+            [](const Texture& texture) { return texture.type == "texture_diffuse" && texture.hasBlendedAlpha; });
+    };
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    std::vector<std::string> missing;
+    for (const auto& hash : meshesOf | std::views::keys) {
+        if (!std::filesystem::exists(pathOf(hash), error)) {
+            missing.push_back(hash);
+        }
+    }
+    if (!missing.empty()) {
+        while (Rpkg::extractionDataInitInProgress) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (Rpkg::canExtract() && Rpkg::gameVersion == Rpkg::GAME_HM3) {
+            Rpkg::extractResourcesFromRpkgs(missing, "MATI", folder);
+        }
+    }
+    for (const auto& [hash, meshes] : meshesOf) {
+        std::ifstream file(pathOf(hash), std::ios::binary);
+        const std::vector<uint8_t> mati{std::istreambuf_iterator<char>(file), {}};
+        if (!mati.empty()) {
+            const GlacierMaterial::HitmanRenderState state = GlacierMaterial::hitmanRenderState(mati);
+            for (Mesh* mesh : meshes) {
+                mesh->castsShadow = !state.isBlended;
+                // The others, such as stickers, have in their textures how much they hide.
+                mesh->isGlass = state.isBlended && !hasAlpha(*mesh);
+                mesh->isBlended |= mesh->isGlass;
+                mesh->isTwoSided = state.isTwoSided;
+            }
+        }
+    }
+}
+
 void SceneMesh::loadGlbMesh() {
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::string msg = "Loading GLB from file at ";
@@ -787,6 +835,7 @@ void SceneMesh::loadGlbMesh() {
     auto modelFuture = std::async(std::launch::deferred, [this]() {
         Logger::log(NK_INFO, "Loading GLB model data to rendering system...");
         model.loadModelData(glbToLoad);
+        applyRenderStates();
         Logger::log(NK_INFO, "Done loading GLB model data to rendering system.");
     });
 
@@ -808,6 +857,14 @@ void SceneMesh::loadGlbMesh() {
         SceneExtract::getInstance().alsoBuildAll = false;
         Menu::updateMenuState();
     }
+}
+
+std::set<std::string> SceneMesh::backdropPrims() {
+    std::set<std::string> prims;
+    for (const Json::Mesh& backdrop : Scene::getInstance().backdrops) {
+        prims.insert(backdrop.primHash);
+    }
+    return prims;
 }
 
 void SceneMesh::renderGlb() const {
@@ -833,7 +890,7 @@ void SceneMesh::renderGlb() const {
     renderer.shader.setMat3("normalMatrix", glm::transpose(glm::inverse(glm::mat3(modelTransform))));
     renderer.shader.setVec4("flatColor", glm::vec4(1.0f, 1.0f, 1.0f, 1.0f));
 
-    model.draw(renderer.shader, renderer.projection * renderer.view);
+    model.draw(renderer.shader, renderer.projection * renderer.view, backdropPrims());
 }
 
 char* SceneMesh::openLoadGlbFileDialog() {
