@@ -301,7 +301,7 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     PrimResources result;
     std::set<std::string> primHashes;
     for (const Json::Mesh& mesh : meshes) {
-        if (!mesh.primHash.empty()) {
+        if (SceneMesh::hasPrim(mesh)) {
             primHashes.insert(upper(mesh.primHash));
         }
     }

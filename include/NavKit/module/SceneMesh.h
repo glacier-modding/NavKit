@@ -173,4 +173,15 @@ public:
     /// Writes to @p file a scene with the meshes of @p meshes that have an ALOC, for navkit-rpkg-lib to extract their
     /// ALOCs from: it can't read a "null" ALOC hash. Returns false, having logged why, when it can't be written.
     static bool writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file);
+
+    /// Whether @p mesh has a PRIM. The meshes of ZPrimitiveProxyEntity entities are collision only. NavKitSDKMod before
+    /// v1.11.1 gave them the TBLU of their entity, as "<TBLU>", in place of a PRIM hash.
+    static bool hasPrim(const Json::Mesh& mesh);
+
+    /// Writes the meshes of @p meshes that have a PRIM to @p file, a scene to extract PRIMs from.
+    static bool writePrimExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file);
+
+private:
+    static bool writeExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file,
+        const char* type, bool (*hasResource)(const Json::Mesh&));
 };

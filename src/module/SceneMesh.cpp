@@ -451,14 +451,15 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
     const std::filesystem::path gamePath = Rpkg::gameFolder();
     const std::string runtimeFolder = (gamePath / "Runtime").string();
     std::string navJsonFilePath = fileNameString;
-    if (meshTypeForBuild == ALOC && !skipExtractingAlocsOrPrims) {
-        const std::filesystem::path alocScene =
-            std::filesystem::u8path(navKitSettings.outputFolder) / "aloc-extraction.nav.json";
-        if (!writeAlocExtractionScene(scene.meshes, alocScene)) {
+    if (!skipExtractingAlocsOrPrims) {
+        const std::filesystem::path extractionScene =
+            std::filesystem::u8path(navKitSettings.outputFolder) / (meshFileTypeLower + "-extraction.nav.json");
+        if (meshTypeForBuild == ALOC ? !writeAlocExtractionScene(scene.meshes, extractionScene)
+                                     : !writePrimExtractionScene(scene.meshes, extractionScene)) {
             errorExtracting = true;
             return;
         }
-        navJsonFilePath = alocScene.string();
+        navJsonFilePath = extractionScene.string();
     }
     if (skipExtractingAlocsOrPrims) {
         Logger::log(NK_INFO, "Skipping extraction of %ss from Rpkg files.", meshFileType.c_str());
@@ -475,8 +476,7 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
             // Water surfaces seldom have collision, so an ALOC build takes their shape from their PRIMs.
             std::set<std::string> waterPrimHashes;
             for (const auto& mesh : scene.meshes) {
-                // ZPrimitiveProxyEntity meshes carry a <TBLU> reference rather than a PRIM hash.
-                if (mesh.isWater && !mesh.primHash.empty() && mesh.primHash.front() != '<') {
+                if (mesh.isWater && hasPrim(mesh)) {
                     waterPrimHashes.insert(mesh.primHash);
                 }
             }
@@ -542,7 +542,9 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
         }
         std::vector<std::string> texturedPrimHashes;
         for (const auto& mesh : scene.meshes) {
-            texturedPrimHashes.push_back(mesh.primHash);
+            if (hasPrim(mesh)) {
+                texturedPrimHashes.push_back(mesh.primHash);
+            }
         }
         texturedPrimHashes.insert(texturedPrimHashes.end(), actorPrimHashes.begin(), actorPrimHashes.end());
         for (const auto& primHash : texturedPrimHashes) {
@@ -1118,10 +1120,14 @@ bool SceneMesh::hasAloc(const Json::Mesh& mesh) {
     return lower != "null";
 }
 
+bool SceneMesh::hasPrim(const Json::Mesh& mesh) {
+    return !mesh.primHash.empty() && mesh.primHash.front() != '<';
+}
+
 std::set<std::string> SceneMesh::collidablePrims(const std::vector<Json::Mesh>& meshes) {
     std::set<std::string> primHashes;
     for (const Json::Mesh& mesh : meshes) {
-        if (mesh.hasCollision && !mesh.primHash.empty()) {
+        if (mesh.hasCollision && hasPrim(mesh)) {
             primHashes.insert(mesh.primHash);
         }
     }
@@ -1139,11 +1145,20 @@ std::set<std::string> SceneMesh::collidableAlocs(const std::vector<Json::Mesh>& 
 }
 
 bool SceneMesh::writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file) {
+    return writeExtractionScene(meshes, file, "ALOC", hasAloc);
+}
+
+bool SceneMesh::writePrimExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file) {
+    return writeExtractionScene(meshes, file, "PRIM", hasPrim);
+}
+
+bool SceneMesh::writeExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file,
+    const char* type, bool (*hasResource)(const Json::Mesh&)) {
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     f << R"({"meshes":[)";
     bool first = true;
     for (const Json::Mesh& mesh : meshes) {
-        if (!hasAloc(mesh)) {
+        if (!hasResource(mesh)) {
             continue;
         }
         if (!first) {
@@ -1155,7 +1170,7 @@ bool SceneMesh::writeAlocExtractionScene(const std::vector<Json::Mesh>& meshes, 
     f << R"(],"pfBoxes":[],"pfSeedPoints":[]})";
     f.close();
     if (!f) {
-        Logger::log(NK_ERROR, "Could not write the scene to extract ALOCs from to %s.", file.string().c_str());
+        Logger::log(NK_ERROR, "Could not write the scene to extract %ss from to %s.", type, file.string().c_str());
         return false;
     }
     return true;

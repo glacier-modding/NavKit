@@ -3612,28 +3612,35 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
 
 
     # Water surfaces, by mesh hash. In an ALOC build they still come from their PRIMs (NavKit extracts those), as
-    # water seldom has collision; ZPrimitiveProxyEntity meshes have a <TBLU> reference instead of a PRIM hash.
+    # water seldom has collision. ZPrimitiveProxyEntity meshes have no PRIM; scenes of NavKitSDKMod before v1.11.1 have a
+    # <TBLU> reference in its place.
     water_hashes = set()
     water_prim_hashes = set()
     meshes_without_aloc = 0
+    meshes_without_prim = 0
     for hash_and_entity in data['meshes']:
         is_water = bool(hash_and_entity.get('isWater'))
         prim_hash = hash_and_entity.get('primHash') or ""
+        if prim_hash.startswith("<"):
+            prim_hash = ""
         # The scene has the meshes without collision too, for the brick export and PRIM scene meshes. An ALOC scene
         # mesh is the scene's collision, so it leaves them out, but for water.
         if mesh_type == "ALOC" and not is_water and not has_aloc(hash_and_entity):
             meshes_without_aloc += 1
             continue
+        if mesh_type == "PRIM" and not prim_hash:
+            meshes_without_prim += 1
+            continue
         # A Hitman: Absolution scene has every mesh, and says which have collision.
         if not hash_and_entity.get('hasCollision', True):
             continue
-        if is_water and mesh_type == "ALOC" and prim_hash and not prim_hash.startswith("<"):
+        if is_water and mesh_type == "ALOC" and prim_hash:
             mesh_hash = prim_hash
             water_prim_hashes.add(mesh_hash)
         elif mesh_type == "ALOC":
             mesh_hash = hash_and_entity['alocHash']
         else:
-            mesh_hash = hash_and_entity['primHash']
+            mesh_hash = prim_hash
         if is_water:
             water_hashes.add(mesh_hash)
 
@@ -3669,6 +3676,9 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
         mesh_room_collections[mesh_hash].append(room_collections[room_collection_key])
     if meshes_without_aloc:
         log("INFO", str(meshes_without_aloc) + " meshes have no ALOC, so they are not in the ALOC scene mesh.",
+            "glacier2glb")
+    if meshes_without_prim:
+        log("INFO", str(meshes_without_prim) + " meshes are only collision, so they are not in the PRIM scene mesh.",
             "glacier2glb")
     path_to_aloc_or_prim_dir = os.path.join(output_dir, mesh_type.lower())
     log("INFO", "Path to " + mesh_type.lower() + " dir:" + path_to_aloc_or_prim_dir, "glacier2glb")

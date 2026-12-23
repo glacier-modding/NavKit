@@ -1404,8 +1404,7 @@ namespace NavKit::LivePipeline {
         // Glacier2Glb.py reads from the "prim" folder beside the ALOCs. Without them the map has no water.
         std::set<std::string> waterPrimHashes;
         for (const auto& mesh : Scene::getInstance().meshes) {
-            // ZPrimitiveProxyEntity meshes carry a <TBLU> reference rather than a PRIM hash.
-            if (mesh.isWater && !mesh.primHash.empty() && mesh.primHash.front() != '<') {
+            if (mesh.isWater && SceneMesh::hasPrim(mesh)) {
                 waterPrimHashes.insert(mesh.primHash);
             }
         }

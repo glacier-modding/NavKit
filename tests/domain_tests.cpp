@@ -654,6 +654,32 @@ namespace {
             "the ALOC extraction scene should have only the mesh with an ALOC: " + written.substr(0, 400));
     }
 
+    void testMeshesWithoutPrim() {
+        Json::Mesh wall;
+        wall.alocHash = "00A1B2C3D4E5F607";
+        wall.primHash = "00A1B2C3D4E5F608";
+        wall.entity.id = "00000000000000c1";
+        Json::Mesh proxy = wall;
+        proxy.primHash = "<00D65CA1CB5BA43A>";
+        proxy.entity.id = "00000000000000c2";
+        Json::Mesh noPrim = wall;
+        noPrim.primHash = "";
+        noPrim.entity.id = "00000000000000c3";
+        check(SceneMesh::hasPrim(wall) && !SceneMesh::hasPrim(proxy) && !SceneMesh::hasPrim(noPrim),
+            "a mesh should have a PRIM only when its PRIM hash is neither empty nor a TBLU");
+
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "navkit-prim-extraction-test.json";
+        check(SceneMesh::writePrimExtractionScene({proxy, wall, noPrim}, file),
+            "the PRIM extraction scene should be written");
+        std::ifstream in(file, std::ios::binary);
+        const std::string written((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::filesystem::remove(file);
+        check(written.find("00A1B2C3D4E5F608") != std::string::npos && written.find('<') == std::string::npos &&
+                written.find("00000000000000c3") == std::string::npos,
+            "the PRIM extraction scene should have only the mesh with a PRIM: " + written.substr(0, 400));
+    }
+
     void testAbsolutionSceneMeshes() {
         const std::string sent =
             R"({"alocHash":"","primHash":"80000292BA2C5E17","roomName":"","roomFolderName":"","isWater":false,)"
@@ -6647,6 +6673,7 @@ void runDomainTests() {
     run("Glacier textures", testGlacierTextures);
     run("Glacier materials", testGlacierMaterials);
     run("Meshes without collision", testMeshesWithoutCollision);
+    run("Meshes without a PRIM", testMeshesWithoutPrim);
     run("Scene lights", testSceneLights);
     run("Shadow views", testShadowViews);
     run("Absolution scene meshes without collision or not drawn", testAbsolutionSceneMeshes);
