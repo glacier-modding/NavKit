@@ -589,6 +589,12 @@ class PrimMesh:
         old_offset = br.tell()
         self.sub_mesh.read_knt(br, self, flags, num_vertices, vertices_offset, num_indices, num_additional_indices,
                                indices_offset, collision_offset, num_uvchannels)
+        if flags.isWeightedObject():
+            # A weighted mesh's record goes on with the offsets of its bone tables, of a block of unknown meaning, and
+            # of the bones and weights of its vertices.
+            br.seek(old_offset + 16)
+            br.seek(br.readUInt())
+            self.sub_mesh.vertexBuffer.read_knt_skin(br)
         br.seek(old_offset)
 
     def read(self, br, flags):
@@ -677,12 +683,30 @@ class PrimMesh:
         self.tex_scale_bias[3] = (bb_uv_max[1] + bb_uv_min[1]) * 0.5
 
 
+# The bones that a weighted mesh of HITMAN 3 can have, whose indices are bytes with 255 for none.
+HM3_MAX_BONES = 255
+
+
+def write_shared(br, kind, write):
+    """Writes a block of data with @p write once a file, as the game's files have it: meshes with the same block, such as
+    the LODs of one, share it. Returns its offset. The writing of weighted meshes and bone rigs is from io_scene_glacier's
+    file_prim/format.py and file_borg/format.py."""
+    data = io.BytesIO()
+    write(BinaryReader(data))
+    if not hasattr(br, "shared_blocks"):
+        br.shared_blocks = {}
+    key = kind, data.getvalue()
+    if key not in br.shared_blocks:
+        br.shared_blocks[key] = br.tell()
+        br.writeHex(data.getvalue())
+    return br.shared_blocks[key]
+
+
 class PrimMeshWeighted(PrimMesh):
     """A different variant of PrimMesh. In addition to PrimMesh it also stores bone data"""
 
     def __init__(self):
         super().__init__()
-        self.prim_mesh = PrimMesh()
         self.num_copy_bones = 0
         self.copy_bones = 0
         self.bone_indices = BoneIndices()
@@ -706,23 +730,12 @@ class PrimMeshWeighted(PrimMesh):
         self.bone_info.read(br)
 
     def write(self, br, flags):
-        sub_mesh_offset = self.sub_mesh.write(br, self.prim_mesh, flags)
-
-        bone_info_offset = br.tell()
-        self.bone_info.write(br)
-
-        bone_indices_offset = br.tell()
-        self.bone_indices.write(br)
+        self.update()
+        sub_mesh_offset = self.sub_mesh.write(br, self, flags)
+        bone_info_offset = write_shared(br, "bone info", self.bone_info.write)
+        bone_indices_offset = write_shared(br, "bone indices", self.bone_indices.write)
 
         header_offset = br.tell()
-
-        bb = self.sub_mesh.calc_bb()
-
-        # set bounding box
-        self.prim_object.min = bb[0]
-        self.prim_object.max = bb[1]
-
-        self.update()
         self.prim_object.write(br)
 
         br.writeUInt(sub_mesh_offset)
@@ -741,6 +754,55 @@ class PrimMeshWeighted(PrimMesh):
 
         br.align(16)
         return header_offset
+
+    def pack_weights(self):
+        """Orders the bones of each vertex as the game does, heaviest first, with weights that are bytes adding up to
+        255 and bone 0 where there is no weight."""
+        for vertex in self.sub_mesh.vertexBuffer.vertices:
+            pairs = zip(vertex.joint[0] + vertex.joint[1][:2], vertex.weight[0] + vertex.weight[1][:2])
+            influences = sorted(((bone, weight) for bone, weight in pairs if weight > 0), key=lambda pair: -pair[1])
+            influences = influences or [(0, 1.0)]
+            total = sum(weight for _, weight in influences)
+            exact = [weight * 255 / total for _, weight in influences]
+            weights = [round(weight) for weight in exact]
+            while sum(weights) != 255:
+                # The one that rounding moved the most.
+                step = 1 if sum(weights) < 255 else -1
+                weights[max(range(len(exact)), key=lambda i: (exact[i] - weights[i]) * step)] += step
+            slots = sorted(((bone, weight) for (bone, _), weight in zip(influences, weights) if weight > 0),
+                           key=lambda slot: -slot[1])
+            slots += [(0, 0)] * (6 - len(slots))
+            vertex.joint = [[bone for bone, _ in slots[:4]], [bone for bone, _ in slots[4:]] + [0, 0]]
+            vertex.weight = [[weight / 255 for _, weight in slots[:4]],
+                             [weight / 255 for _, weight in slots[4:]] + [0, 0]]
+
+    def build_bone_tables(self):
+        """Builds the bone info and bone indices from the bones of the vertices, as the game's have them: every triangle
+        is listed under the main bone of each of its vertices."""
+        main_bones = [vertex.joint[0][0] for vertex in self.sub_mesh.vertexBuffer.vertices]
+        highest = max(bone for vertex in self.sub_mesh.vertexBuffer.vertices for bone in vertex.joint[0] + vertex.joint[1])
+        if highest >= HM3_MAX_BONES:
+            raise ValueError("it uses bone %d, and a mesh of HITMAN 3 can have %d" % (highest, HM3_MAX_BONES))
+        indices = self.sub_mesh.indices
+        triangles_of = {}
+        for start in range(0, len(indices) - 2, 3):
+            triangle = indices[start:start + 3]
+            for bone in {main_bones[vertex] for vertex in triangle}:
+                triangles_of.setdefault(bone, []).extend(triangle)
+        self.bone_info = BoneInfo()
+        data = [0, 0]  # the count of all, in 32 bits
+        for place, bone in enumerate(sorted(triangles_of)):
+            self.bone_info.bone_remap[bone] = place
+            # The accel entry has the whole count, of which these are the low 16 bits.
+            data.append((len(triangles_of[bone]) + 1) & 0xFFFF)
+            entry = BoneAccel()
+            entry.offset = len(data)
+            entry.num_indices = len(triangles_of[bone])
+            self.bone_info.accel_entries.append(entry)
+            data.extend(triangles_of[bone])
+        data[0], data[1] = len(data) & 0xFFFF, len(data) >> 16
+        self.bone_info.total_size = 260 + 8 * len(triangles_of)
+        self.bone_indices.bone_indices = data
 
 
 class VertexBuffer:
@@ -780,11 +842,13 @@ class VertexBuffer:
                 )
 
         if is_knt and flags.isWeightedObject():
-            # 007 First Light keeps the bones and weights in a block of their own, which NavKit doesn't need, and has 8
-            # bytes a vertex of unknown meaning here. The w of a position is a bone.
-            br.seek(br.tell() + 8 * num_vertices)
+            # 007 First Light keeps the bones and weights in a block of their own, which read_knt_skin reads, and has 8
+            # bytes a vertex of unknown meaning here. The w of a position is the vertex's fourth bone.
             for vertex in self.vertices:
+                if not mesh.prim_object.properties.isHighResolution() and mesh.pos_scale[3] != 0:
+                    vertex.joint[0][3] = round((vertex.position[3] - mesh.pos_bias[3]) / mesh.pos_scale[3] * 0x7FFF)
                 vertex.position[3] = 1
+            br.seek(br.tell() + 8 * num_vertices)
         elif flags.isWeightedObject():
             for vertex in self.vertices:
                 vertex.weight[0][0] = br.readUByte() / 255
@@ -833,6 +897,14 @@ class VertexBuffer:
                     vertex.color[1] = sub_mesh_color1[1]
                     vertex.color[2] = sub_mesh_color1[2]
                     vertex.color[3] = sub_mesh_color1[3]
+
+    def read_knt_skin(self, br):
+        """The bones of 007 First Light's weighted vertices: four weight bytes, and three 10 bit bones, the fourth being
+        in the position."""
+        for vertex in self.vertices:
+            vertex.weight = [[weight / 255 for weight in br.readUByteVec(4)], [0] * 4]
+            bones = br.readUInt()
+            vertex.joint = [[bones & 0x3FF, bones >> 10 & 0x3FF, bones >> 20 & 0x3FF, vertex.joint[0][3]], [0] * 4]
 
     def write(
             self,
@@ -1291,7 +1363,7 @@ class PrimObjectHeader:
         for obj in range(num_objects):
             br.seek(object_table_offsets[obj])
             if self.is_knt:
-                self.object_table[obj] = PrimMesh()
+                self.object_table[obj] = PrimMeshWeighted() if self.property_flags.isWeightedObject() else PrimMesh()
                 self.object_table[obj].read_knt(br, self.property_flags)
             elif self.property_flags.isWeightedObject():
                 self.object_table[obj] = PrimMeshWeighted()
@@ -1306,12 +1378,7 @@ class PrimObjectHeader:
             if obj is not None:
                 obj_offsets.append(obj.write(br, self.property_flags))
 
-                if self.property_flags.isWeightedObject():
-                    self.append_bb(
-                        obj.prim_mesh.prim_object.min, obj.prim_mesh.prim_object.max
-                    )
-                else:
-                    self.append_bb(obj.prim_object.min, obj.prim_object.max)
+                self.append_bb(obj.prim_object.min, obj.prim_object.max)
 
         obj_table_offset = br.tell()
         for offset in obj_offsets:
@@ -4068,7 +4135,10 @@ class AbsolutionMesh:
         if self.sub_type in (ABSOLUTION_LINKED, ABSOLUTION_WEIGHTED):
             # The positions, then the bone weights of a weighted mesh, then the rest.
             positions = np.frombuffer(data, np.dtype([position_type]), vertex_count, vertices)
-            vertices += positions.nbytes + (8 * vertex_count if self.sub_type == ABSOLUTION_WEIGHTED else 0)
+            vertices += positions.nbytes
+            if self.sub_type == ABSOLUTION_WEIGHTED:
+                self.read_bones(data, offset, vertex_count, vertices)
+                vertices += 8 * vertex_count
             rest = np.frombuffer(data, np.dtype([("normal", "u1", 4), ("tangent", "u1", 4), ("bitangent", "u1", 4),
                                                  uv_type, ("color", "u1", 4)]), vertex_count, vertices)
         else:
@@ -4087,15 +4157,30 @@ class AbsolutionMesh:
             raise ValueError("a mesh has an index past its vertices")
 
 
+    def read_bones(self, data, offset, vertex_count, vertices):
+        """The four bones, of the rig, and weights of each vertex. The vertices have bones of the mesh's own, times 3,
+        which its bone info, after the mesh, maps to from those of the rig."""
+        skin = np.frombuffer(data, np.dtype([("weights", "u1", 4), ("bones", "u1", 4)]), vertex_count, vertices)
+        bone_info, = struct.unpack_from("<I", data, offset + 116)
+        remap = np.frombuffer(data, np.uint8, 255, bone_info + 4)
+        rig_bones = np.zeros(256, dtype=np.int64)
+        used = np.flatnonzero(remap != 255)
+        rig_bones[remap[used]] = used
+        self.weights = skin["weights"] / 255
+        self.bones = rig_bones[skin["bones"] // 3]
+        if np.any(self.weights[~np.isin(skin["bones"] // 3, remap[used])] > 0):
+            raise ValueError("a vertex follows a bone that its mesh doesn't have")
+
+
 def read_absolution_prim(path):
-    """The meshes of the Hitman: Absolution PRIM at @p path."""
+    """The meshes of the Hitman: Absolution PRIM at @p path, and the index of its bone rig in its references."""
     with open(os.fsencode(path), "rb") as file:
         data = file.read()
     header, = struct.unpack_from("<I", data, 0)
     if struct.unpack_from("<H", data, header + 2)[0] != 1:
         raise ValueError("it is not a Hitman: Absolution PRIM")
     flags, = struct.unpack_from("<I", data, header + 4)
-    object_count, object_table = struct.unpack_from("<2I", data, header + 12)
+    rig, object_count, object_table = struct.unpack_from("<3I", data, header + 8)
     meshes = []
     for offset in struct.unpack_from("<%dI" % object_count, data, object_table):
         # The others are no meshes, such as speed trees.
@@ -4103,19 +4188,28 @@ def read_absolution_prim(path):
             mesh = AbsolutionMesh(data, offset, bool(flags & ABSOLUTION_HIGH_RESOLUTION))
             if len(mesh.triangles) > 0:
                 meshes.append(mesh)
-    return meshes
+    return meshes, rig
+
+
+# The flags of the header of HITMAN 3's weighted PRIMs: it has bones and frames, is weighted, and uses its bounds.
+HM3_WEIGHTED_FLAGS = 0b100001011
 
 
 def absolution_prim(path):
     """The RenderPrimitive, for HITMAN 3, of the Hitman: Absolution PRIM at @p path."""
-    meshes = read_absolution_prim(path)
-    if any(mesh.sub_type == ABSOLUTION_WEIGHTED for mesh in meshes):
-        raise ValueError("its meshes are weighted, which NavKit can't convert")
+    meshes, rig = read_absolution_prim(path)
+    weighted = any(mesh.sub_type == ABSOLUTION_WEIGHTED for mesh in meshes)
+    if weighted and any(mesh.sub_type != ABSOLUTION_WEIGHTED for mesh in meshes):
+        raise ValueError("only some of its meshes are weighted")
     prim = RenderPrimitive()
     prim.header = PrimObjectHeader()
-    prim.header.property_flags = PrimObjectHeaderPropertyFlags(0b10)
+    prim.header.property_flags = PrimObjectHeaderPropertyFlags(HM3_WEIGHTED_FLAGS if weighted else 0b10)
+    if weighted:
+        prim.header.bone_rig_resource_index = rig
     for source in meshes:
-        mesh = PrimMesh()
+        mesh = PrimMeshWeighted() if weighted else PrimMesh()
+        if weighted:
+            mesh.prim_object.sub_type = PrimObjectSubtype.Weighted
         mesh.prim_object.lodmask = source.lod_mask
         mesh.prim_object.material_id = source.material_id
         mesh.prim_object.color1 = [0, 0, 0, 0]
@@ -4127,6 +4221,7 @@ def absolution_prim(path):
         sub_mesh = mesh.sub_mesh
         sub_mesh.prim_object = copy.deepcopy(mesh.prim_object)
         sub_mesh.prim_object.prims = Prims(0)
+        sub_mesh.prim_object.sub_type = PrimObjectSubtype.Standard
         sub_mesh.indices = source.triangles.ravel().tolist()
         for position, normal, tangent, bitangent, uvs in zip(
                 source.positions.tolist(), source.normals.tolist(), source.tangents.tolist(),
@@ -4140,6 +4235,13 @@ def absolution_prim(path):
             # White, as convert_prim says.
             vertex.color = [255, 255, 255, 255]
             sub_mesh.vertexBuffer.vertices.append(vertex)
+        if weighted:
+            for vertex, bones, weights in zip(sub_mesh.vertexBuffer.vertices, source.bones.tolist(),
+                                              source.weights.tolist()):
+                vertex.joint = [bones, [0] * 4]
+                vertex.weight = [weights, [0] * 4]
+            mesh.pack_weights()
+            mesh.build_bone_tables()
         add_bullet_boxes(sub_mesh)
         prim.header.object_table.append(mesh)
     return prim
@@ -4187,8 +4289,8 @@ def without_shards(objects):
 
 def convert_prim(source_game, target_game, source_path, output_path):
     """Writes the @p source_game PRIM at @p source_path as a @p target_game PRIM at @p output_path, with the same
-    objects, LODs and material slots. Returns how many material slots its objects use: the PRIM's first references are
-    its materials, one for each slot."""
+    objects, LODs and material slots. Returns how many material slots its objects use, the PRIM's first references being
+    its materials, one for each slot, and the slot that has its bone rig instead, or None when it isn't weighted."""
     if (source_game, target_game) not in PRIM_CONVERSIONS:
         raise ValueError("NavKit can't convert %s PRIMs to %s's" % (source_game, target_game))
     if source_game == "HMA":
@@ -4197,14 +4299,12 @@ def convert_prim(source_game, target_game, source_path, output_path):
             raise ValueError("it has no meshes")
         with open(os.fsencode(output_path), "wb") as file:
             prim.write(BinaryReader(file))
-        return max(obj.prim_object.material_id for obj in prim.header.object_table) + 1
+        return prim_slots(prim)
     with open(os.fsencode(source_path), "rb") as file:
         prim = RenderPrimitive()
         prim.read(BinaryReader(file))
     if not prim.header.is_knt:
         raise ValueError("it is not a 007 First Light PRIM")
-    if prim.header.property_flags.isWeightedObject():
-        raise ValueError("its meshes are weighted, which NavKit can't convert")
     objects = [obj for obj in prim.header.object_table if obj is not None]
     if not objects:
         raise ValueError("it has no meshes")
@@ -4214,7 +4314,9 @@ def convert_prim(source_game, target_game, source_path, output_path):
     # What breaks into pieces, such as a glass wall, is linked: each piece follows a bone. Its vertices are where the
     # whole mesh has them, so it converts to a static mesh, without the bones and the shards.
     linked = header_flags.isLinkedObject()
-    header_flags.bitfield = (header_flags.bitfield & (0b1100000000 if linked else 0b1100000001)) | 0b10
+    weighted = header_flags.isWeightedObject()
+    header_flags.bitfield = HM3_WEIGHTED_FLAGS if weighted else \
+        (header_flags.bitfield & (0b1100000000 if linked else 0b1100000001)) | 0b10
     if linked:
         prim.header.bone_rig_resource_index = 0xFFFFFFFF
         objects = without_shards(objects)
@@ -4223,6 +4325,10 @@ def convert_prim(source_game, target_game, source_path, output_path):
         if obj.prim_object.sub_type == PrimObjectSubtype.Linked:
             obj.prim_object.sub_type = PrimObjectSubtype.Standard
             add_bullet_boxes(obj.sub_mesh)
+        if weighted:
+            obj.prim_object.sub_type = PrimObjectSubtype.Weighted
+            obj.pack_weights()
+            obj.build_bone_tables()
         # Every vertex gets white in a vertex colour stream, as a Blender mesh with a white colour attribute exports:
         # HITMAN 3 draws a mesh that has one colour for all its vertices (useColor1), as 007 First Light's have, black.
         # First Light's colours are for its own materials, which the mod doesn't use. The sub mesh's object header is a
@@ -4234,23 +4340,96 @@ def convert_prim(source_game, target_game, source_path, output_path):
         mesh_object.color1 = [0, 0, 0, 0]
         obj.sub_mesh.prim_object = copy.copy(mesh_object)
         obj.sub_mesh.prim_object.color1 = [0, 0, 0, 0]
+        if weighted:
+            obj.sub_mesh.prim_object.prims = Prims(0)
+            obj.sub_mesh.prim_object.sub_type = PrimObjectSubtype.Standard
     # A HITMAN 3 PRIM's bounding box is the one of its objects, which writing it works out again.
     prim.header.min = [sys.float_info.max] * 3
     prim.header.max = [-sys.float_info.max] * 3
     with open(os.fsencode(output_path), "wb") as file:
         prim.write(BinaryReader(file))
-    return max(obj.prim_object.material_id for obj in objects) + 1
+    return prim_slots(prim)
+
+
+def prim_slots(prim):
+    """How many references the objects of a HITMAN 3 @p prim use, and which of those is its bone rig, or None."""
+    slots = max(obj.prim_object.material_id for obj in prim.header.object_table) + 1
+    if not prim.header.property_flags.isWeightedObject():
+        return slots, None
+    return max(slots, prim.header.bone_rig_resource_index + 1), prim.header.bone_rig_resource_index
+
+
+class BoneRig:
+    """A bone rig (BORG): the bones of a weighted PRIM and how they are when nothing moves them. The layout of 007 First
+    Light's and HITMAN 3's is from io_scene_glacier's file_borg/format.py, and of Hitman: Absolution's, which is almost
+    HITMAN 3's, from HitmanAbsolutionEditor's src/Resources/BoneRig.cpp. The poses of faces are not read, as 007 First
+    Light has none and Absolution's have no scale, nor the bones of 007 First Light that twist with others."""
+    LOOK_AT = 1
+    LOOK_AT_SIZE = 56
+    BONE_SIZE = 64  # center, previous bone, size, name and body part
+
+    def __init__(self, data, game):
+        header, = struct.unpack_from("<I", data, 0)
+        count, _, bones, poses, matrices, constraints = struct.unpack_from("<6I", data, header)
+        if not 0 < count <= 1024:
+            raise ValueError("it is not a bone rig")
+        self.count = count
+        self.bones, self.poses, self.matrices = (self.block(data, offset, count * size) for offset, size in (
+            (bones, self.BONE_SIZE), (poses, 32), (matrices, 48)))
+        self.look_ats = b""
+        constraint_count, = struct.unpack_from("<I", data, constraints)
+        if game != "KNT" and constraint_count > 0 and data[constraints + 4] == self.LOOK_AT:
+            self.look_ats = self.block(data, constraints + 4, constraint_count * self.LOOK_AT_SIZE)
+
+    @staticmethod
+    def block(data, offset, size):
+        if offset + size > len(data):
+            raise ValueError("its data ends early")
+        return data[offset:offset + size]
+
+    def write(self, br):
+        """Writes it as HITMAN 3's."""
+        def write_block(data):
+            offset = br.tell()
+            br.writeHex(data)
+            br.align(16)
+            return offset
+
+        look_at_count = len(self.look_ats) // self.LOOK_AT_SIZE
+        br.writeUInt64(0)  # the header's offset, once it is known
+        br.writeUInt64(0)
+        pose_header = write_block(bytes(40))
+        offsets = [write_block(block) for block in (
+            self.bones, self.poses, self.matrices, struct.pack("<I", look_at_count) + self.look_ats)]
+        header = write_block(struct.pack("<8IQ", self.count, self.count - look_at_count, *offsets, pose_header, 0, 0))
+        br.seek(0)
+        br.writeUInt64(header)
+
+
+def convert_rig(source_game, source_path, output_path):
+    """Writes the @p source_game BORG at @p source_path as HITMAN 3's at @p output_path."""
+    with open(os.fsencode(source_path), "rb") as file:
+        rig = BoneRig(file.read(), source_game)
+    if rig.count > HM3_MAX_BONES:
+        raise ValueError("it has %d bones, and one of HITMAN 3 can have %d" % (rig.count, HM3_MAX_BONES))
+    with open(os.fsencode(output_path), "wb") as file:
+        rig.write(BinaryReader(file))
 
 
 def convert_prim_list(source_game, target_game, paths, output_dir):
-    """Converts the @p source_game PRIMs at @p paths to @p target_game PRIMs of the same file names in @p output_dir,
-    printing a line for each: "NAVKIT_PRIM_CONVERTED <file name> <material slots>", or
-    "NAVKIT_PRIM_FAILED <file name> <reason>"."""
+    """Converts the @p source_game PRIMs at @p paths, and the BORGs, to @p target_game's of the same file names in
+    @p output_dir, printing a line for each: "NAVKIT_PRIM_CONVERTED <file name> <material slots>", with the slot of the
+    bone rig after it for a weighted PRIM, "NAVKIT_PRIM_RIG_CONVERTED <file name>", or "NAVKIT_PRIM_FAILED <file name>
+    <reason>"."""
     for path in paths:
         name = os.path.basename(path)
         try:
-            slots = convert_prim(source_game, target_game, path, os.path.join(output_dir, name))
-            print("NAVKIT_PRIM_CONVERTED %s %d" % (name, slots), flush=True)
+            if name.upper().endswith(".BORG"):
+                convert_rig(source_game, path, os.path.join(output_dir, name))
+                print("NAVKIT_PRIM_RIG_CONVERTED %s" % name, flush=True)
+                continue
+            slots, rig = convert_prim(source_game, target_game, path, os.path.join(output_dir, name))
+            print("NAVKIT_PRIM_CONVERTED %s %d%s" % (name, slots, "" if rig is None else " %d" % rig), flush=True)
         except Exception as error:
             print("NAVKIT_PRIM_FAILED %s %s" % (name, str(error).replace("\n", " ")), flush=True)
 
@@ -4423,7 +4602,7 @@ def static_collision(path):
 def prim_collision(path):
     """The points and triangles of a Hitman: Absolution PRIM's most detailed LOD, which the collision of a HITMAN 3
     mod of it is made from; None for one that has none."""
-    meshes = read_absolution_prim(path)
+    meshes, _ = read_absolution_prim(path)
     # A PRIM can have no mesh for the first LOD.
     detailed = next(([mesh for mesh in meshes if mesh.lod_mask & 1 << lod] for lod in range(8)
                      if any(mesh.lod_mask & 1 << lod for mesh in meshes)), [])
