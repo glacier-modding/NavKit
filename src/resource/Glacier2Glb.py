@@ -4195,9 +4195,12 @@ def read_absolution_prim(path):
 HM3_WEIGHTED_FLAGS = 0b100001011
 
 
-def absolution_prim(path):
-    """The RenderPrimitive, for HITMAN 3, of the Hitman: Absolution PRIM at @p path."""
+def absolution_prim(path, fit=None):
+    """The RenderPrimitive, for HITMAN 3, of the Hitman: Absolution PRIM at @p path, once @p fit, when there is one, has
+    changed its meshes."""
     meshes, rig = read_absolution_prim(path)
+    if fit is not None:
+        fit(meshes)
     weighted = any(mesh.sub_type == ABSOLUTION_WEIGHTED for mesh in meshes)
     if weighted and any(mesh.sub_type != ABSOLUTION_WEIGHTED for mesh in meshes):
         raise ValueError("only some of its meshes are weighted")
@@ -4387,6 +4390,22 @@ class BoneRig:
             raise ValueError("its data ends early")
         return data[offset:offset + size]
 
+    def names(self):
+        """The bones' names, in lower case."""
+        return [self.bones[start + 28:start + 62].split(b"\0")[0].decode("latin-1").lower()
+                for start in range(0, len(self.bones), self.BONE_SIZE)]
+
+    def parents(self):
+        """The index of each bone's parent, which is none of the bones' for the first."""
+        return [struct.unpack_from("<i", self.bones, start + 12)[0] for start in range(0, len(self.bones), self.BONE_SIZE)]
+
+    def to_bones(self):
+        """The matrices (bones, 4, 4) that take a row vector from the space of the rig to that of each bone."""
+        matrices = np.zeros((self.count, 4, 4))
+        matrices[:, :, :3] = np.frombuffer(self.matrices, "<f4").reshape(-1, 4, 3)
+        matrices[:, 3, 3] = 1
+        return matrices
+
     def write(self, br):
         """Writes it as HITMAN 3's."""
         def write_block(data):
@@ -4416,14 +4435,109 @@ def convert_rig(source_game, source_path, output_path):
         rig.write(BinaryReader(file))
 
 
+def is_body_bone(name):
+    """Whether the bone @p name moves a part of a person, and not what they carry, whose place each game has its own."""
+    return "attacher" not in name
+
+
+def matching_bones(source, target):
+    """For each bone of the rig @p source, the one of @p target that does its work: the one of the same name, or else
+    its nearest parent's, as for most of a face."""
+    targets = {}
+    for index, name in enumerate(target.names()):
+        targets.setdefault(name, index)
+    names, parents = source.names(), source.parents()
+    matches = []
+    for bone in range(source.count):
+        for _ in range(source.count):
+            if (names[bone] in targets and is_body_bone(names[bone])) or not 0 <= parents[bone] < source.count:
+                break
+            bone = parents[bone]
+        matches.append(targets.get(names[bone], 0))
+    return np.array(matches)
+
+
+# What a rig has when it is a person's.
+PERSON_BONES = ("pelvis", "spine2", "neck", "head", "l_upperarm", "r_upperarm", "l_hand", "r_hand", "l_foot", "r_foot")
+
+
+def rig_difference(source, target):
+    """How far, on average, the bones of the rig @p source are from those of the same names of @p target, in metres.
+    Raises ValueError when one is not a person's."""
+    places = []
+    for rig in (source, target):
+        to_rig = np.linalg.pinv(rig.to_bones())
+        names = rig.names()
+        if any(name not in names for name in PERSON_BONES):
+            raise ValueError("it is not a person's")
+        places.append({name: to_rig[index][3, :3] for index, name in enumerate(names) if is_body_bone(name)})
+    return float(np.mean([np.linalg.norm(place - places[1][name]) for name, place in places[0].items()
+                          if name in places[1]]))
+
+
+def fit_to_rig(meshes, source, target):
+    """Puts the weighted AbsolutionMesh @p meshes of the rig @p source on @p target: each vertex goes where its bones
+    are in @p target, and follows those."""
+    matches = matching_bones(source, target)
+    # The bone of the source that has the match's own place, as a bone of the face without one moves with the head.
+    names, target_names = source.names(), target.names()
+    own = np.array([names.index(target_names[match]) if target_names[match] in names else 0 for match in matches])
+    moves = source.to_bones()[own] @ np.linalg.pinv(target.to_bones())[matches]
+    for mesh in meshes:
+        if mesh.sub_type != ABSOLUTION_WEIGHTED:
+            raise ValueError("only some of its meshes are weighted")
+        weights = mesh.weights / np.maximum(mesh.weights.sum(1, keepdims=True), 1e-6)
+        moved = np.einsum("vb,vbij->vij", weights, moves[mesh.bones])
+        mesh.positions = np.einsum("vi,vij->vj", mesh.positions, moved[:, :3, :3]) + moved[:, 3, :3]
+        for name in ("normals", "tangents", "bitangents"):
+            directions = getattr(mesh, name).copy()
+            turned = np.einsum("vi,vij->vj", directions[:, :3], moved[:, :3, :3])
+            directions[:, :3] = turned / np.maximum(np.linalg.norm(turned, axis=1, keepdims=True), 1e-6)
+            setattr(mesh, name, directions)
+        # Two bones can have the same match.
+        mesh.bones = matches[mesh.bones]
+        mesh.weights = weights.copy()
+        for first in range(4):
+            for second in range(first + 1, 4):
+                same = mesh.bones[:, first] == mesh.bones[:, second]
+                mesh.weights[same, first] += mesh.weights[same, second]
+                mesh.weights[same, second] = 0
+
+
+def convert_person(prim_path, rig_path, target_rig_paths, output_path):
+    """Writes the Hitman: Absolution character PRIM at @p prim_path, whose rig is the BORG at @p rig_path, at
+    @p output_path as a body part for the one of HITMAN 3's rigs @p target_rig_paths that is most like its own. Returns
+    what convert_prim does, and the index of that rig."""
+    def read_rig(path, game):
+        with open(os.fsencode(path), "rb") as file:
+            return BoneRig(file.read(), game)
+
+    source = read_rig(rig_path, "HMA")
+    targets = [read_rig(path, "HM3") for path in target_rig_paths]
+    differences = [rig_difference(source, target) for target in targets]
+    chosen = differences.index(min(differences))
+    prim = absolution_prim(prim_path, lambda meshes: fit_to_rig(meshes, source, targets[chosen]))
+    if not prim.header.object_table:
+        raise ValueError("it has no meshes")
+    with open(os.fsencode(output_path), "wb") as file:
+        prim.write(BinaryReader(file))
+    return *prim_slots(prim), chosen
+
+
 def convert_prim_list(source_game, target_game, paths, output_dir):
     """Converts the @p source_game PRIMs at @p paths, and the BORGs, to @p target_game's of the same file names in
     @p output_dir, printing a line for each: "NAVKIT_PRIM_CONVERTED <file name> <material slots>", with the slot of the
     bone rig after it for a weighted PRIM, "NAVKIT_PRIM_RIG_CONVERTED <file name>", or "NAVKIT_PRIM_FAILED <file name>
-    <reason>"."""
+    <reason>". A path that has others after it, each after a |, is of a character: its PRIM, its BORG and the BORGs of
+    HITMAN 3 to choose from, for convert_person. Its line has the index of the chosen one last."""
     for path in paths:
+        path, *rigs = path.split("|")
         name = os.path.basename(path)
         try:
+            if rigs:
+                slots, rig, chosen = convert_person(path, rigs[0], rigs[1:], os.path.join(output_dir, name))
+                print("NAVKIT_PRIM_CONVERTED %s %d %d %d" % (name, slots, rig, chosen), flush=True)
+                continue
             if name.upper().endswith(".BORG"):
                 convert_rig(source_game, path, os.path.join(output_dir, name))
                 print("NAVKIT_PRIM_RIG_CONVERTED %s" % name, flush=True)

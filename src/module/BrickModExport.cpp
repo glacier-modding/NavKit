@@ -59,6 +59,7 @@ namespace {
     struct Converted {
         std::map<std::string, size_t> slots; // how many resources a PRIM uses, by its hash in the source game
         std::map<std::string, size_t> rigSlots; // which of them is its bone rig, for the weighted ones
+        std::map<std::string, size_t> chosenRigs; // which of its rigs a character was fitted to
         std::set<std::string> rigs;
         std::vector<std::string> failures;
     };
@@ -82,6 +83,9 @@ namespace {
                 converted.slots[hash] = std::max<size_t>(slots, 1);
                 if (size_t rigSlot = 0; fields >> rigSlot) {
                     converted.rigSlots[hash] = rigSlot;
+                    if (size_t chosen = 0; fields >> chosen) {
+                        converted.chosenRigs[hash] = chosen;
+                    }
                 }
             } else if (tag == "NAVKIT_PRIM_RIG_CONVERTED") {
                 converted.rigs.insert(hash);
@@ -116,15 +120,23 @@ namespace {
     }
 
     // Converts the @p sourceGame PRIMs and bone rigs @p prims to @p targetGame's of the same names in
-    // @p outputDirectory, with Glacier2Glb.py in Blender.
+    // @p outputDirectory, with Glacier2Glb.py in Blender. After a character's PRIM can be the @p rigs it is fitted
+    // with, each after a |, as Glacier2Glb.py's convert_prim_list has them.
     Converted convertPrims(const std::string& sourceGame, const std::string& targetGame,
         const std::vector<std::filesystem::path>& prims, const std::filesystem::path& workDirectory,
         const std::filesystem::path& outputDirectory,
-        const std::function<bool(const std::vector<std::string>&, const std::filesystem::path&)>& runBlender) {
+        const std::function<bool(const std::vector<std::string>&, const std::filesystem::path&)>& runBlender,
+        const std::map<std::filesystem::path, std::vector<std::filesystem::path>>& rigs = {}) {
         const std::filesystem::path listFile = workDirectory / "prims.txt";
         std::ostringstream list;
         for (const std::filesystem::path& prim : prims) {
-            list << prim.string() << '\n';
+            list << prim.string();
+            if (const auto found = rigs.find(prim); found != rigs.end()) {
+                for (const std::filesystem::path& rig : found->second) {
+                    list << '|' << rig.string();
+                }
+            }
+            list << '\n';
         }
         writeText(listFile, list.str());
         const std::vector<std::string> arguments{"-b", "--factory-startup", "-P",
@@ -257,19 +269,6 @@ namespace {
             result.lightEffects.insert(AbsolutionPrim::resourceIdName(id));
         }
         return result;
-    }
-
-    // The meshes of @p sourceGame's scene that go into a mod. HITMAN 3 does not read Absolution's ALOCs, so the
-    // collision of a mesh is made from its PRIM, which is named as its ALOC here.
-    std::vector<Json::Mesh> meshesToExport(std::vector<Json::Mesh> meshes, const std::string& sourceGame) {
-        if (sourceGame != Scene::GAME_HMA) {
-            return meshes;
-        }
-        std::erase_if(meshes, [](const Json::Mesh& mesh) { return !mesh.isVisible && !mesh.hasCollision; });
-        for (Json::Mesh& mesh : meshes) {
-            mesh.alocHash = mesh.hasCollision ? mesh.primHash : "";
-        }
-        return meshes;
     }
 } // namespace
 
@@ -511,6 +510,8 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
             slotMaterials.insert(slotMaterials.begin() + static_cast<std::ptrdiff_t>(converted.rigSlots.at(hash)),
                 {GlacierBrick::convertedPath(sourceGame, "rigs", rigOf[hash], "borg", "pc_borg"), "1F"});
             result.rigged.insert(hash);
+            result.riggedReferences[hash] = slotMaterials;
+            result.rigOf[hash] = rigOf[hash];
         }
         HitmanResources::writeMetadata(file, path, "PRIM", slotMaterials, 0xFFFFFFFF);
         result.paths[hash] = path;
@@ -722,12 +723,18 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
     exported.directory = std::filesystem::is_regular_file(directory / "manifest.json")
         ? contentFolder(directory, targetGame)
         : directory;
-    const std::vector<Json::Mesh> meshes = meshesToExport(Scene::getInstance().meshes, *sourceGame);
+    const std::vector<Json::Mesh> meshes =
+        meshesToExport(Scene::getInstance().meshes, Scene::getInstance().actors, *sourceGame);
     const PrimResources prims = writePrimResources(meshes, *sourceGame, targetGame, exported.directory, "resources");
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
     exported.textures = prims.textures;
     exported.warnings = prims.warnings;
+    if (*sourceGame == Scene::GAME_HMA) {
+        const Outfits outfits = writeOutfits(meshes, prims, targetGame, exported.directory, "resources");
+        exported.outfits = outfits.dressed.size();
+        exported.warnings.insert(exported.warnings.end(), outfits.warnings.begin(), outfits.warnings.end());
+    }
     const Collision collision = writeCollision(meshes, *sourceGame, targetGame, exported.directory, "resources");
     exported.alocsConverted = collision.converted;
     exported.warnings.insert(exported.warnings.end(), collision.warnings.begin(), collision.warnings.end());
@@ -765,6 +772,97 @@ void BrickModExport::writeCrowdMaps(std::vector<Json::Crowd>& crowds, const std:
     }
     crowds = std::move(written);
     exported.crowds = crowds.size();
+}
+
+std::vector<Json::Mesh> BrickModExport::meshesToExport(
+    std::vector<Json::Mesh> meshes, const std::vector<Json::Actor>& actors, const std::string& sourceGame) {
+    if (sourceGame != Scene::GAME_HMA) {
+        return meshes;
+    }
+    std::set<std::string> people;
+    for (const Json::Actor& actor : actors) {
+        people.insert(upper(actor.id));
+    }
+    std::erase_if(meshes, [&](const Json::Mesh& mesh) {
+        return !mesh.isVisible && !mesh.hasCollision && !people.contains(upper(mesh.entity.id));
+    });
+    for (Json::Mesh& mesh : meshes) {
+        mesh.alocHash = mesh.hasCollision ? mesh.primHash : "";
+    }
+    return meshes;
+}
+
+BrickModExport::Outfits BrickModExport::writeOutfits(const std::vector<Json::Mesh>& meshes, const PrimResources& prims,
+    const std::string& targetGame, const std::filesystem::path& content, const std::string& workName) const {
+    Outfits outfits;
+    std::set<std::string> hashes;
+    for (const Json::Mesh& mesh : meshes) {
+        // 47 is no NPC.
+        if (const std::string hash = upper(mesh.primHash);
+            prims.riggedReferences.contains(hash) && !upper(mesh.entity.name).starts_with("HITMAN")) {
+            hashes.insert(hash);
+        }
+    }
+    if (hashes.empty()) {
+        return outfits;
+    }
+    const std::string standIns = " So the NPCs wear clothes of HITMAN 3's Miami.";
+    if (!Rpkg::canExtract() || Rpkg::gameVersion != Rpkg::GAME_HM3) {
+        outfits.warnings.push_back("HITMAN 3's files are not read, so NavKit can't fit Hitman: Absolution's people to "
+                                   "its bones. Set the Hitman directory in NavKit Settings." +
+            standIns);
+        return outfits;
+    }
+    const std::filesystem::path work = workFolder(Scene::GAME_HMA, targetGame, workName);
+    const std::filesystem::path outfitWork = work / "outfits";
+    const std::filesystem::path target = outfitWork / "target";
+    std::filesystem::create_directories(target);
+    const std::array<std::string, 2> bones{OutfitBricks::MANS_BONES, OutfitBricks::WOMANS_BONES};
+    Rpkg::extractResourcesFromRpkgs({bones.begin(), bones.end()}, "BORG", outfitWork);
+    std::vector<std::filesystem::path> targetRigs;
+    for (const std::string& bone : bones) {
+        targetRigs.push_back(outfitWork / (bone + ".BORG"));
+        if (!std::filesystem::exists(targetRigs.back())) {
+            outfits.warnings.push_back("The bones of HITMAN 3's people could not be extracted." + standIns);
+            return outfits;
+        }
+    }
+
+    std::vector<std::filesystem::path> files;
+    std::map<std::filesystem::path, std::vector<std::filesystem::path>> rigs;
+    for (const std::string& hash : hashes) {
+        const std::filesystem::path file = work / "source-prims" / (hash + ".PRIM");
+        const std::filesystem::path rig = work / "rigs" / "source" / (prims.rigOf.at(hash) + ".BORG");
+        if (std::filesystem::exists(file) && std::filesystem::exists(rig)) {
+            files.push_back(file);
+            rigs[file] = {rig, targetRigs[0], targetRigs[1]};
+        }
+    }
+    if (files.empty()) {
+        return outfits;
+    }
+    Logger::log(NK_INFO, "Making outfits of %zu characters...", files.size());
+    const Converted converted = convertPrims(Scene::GAME_HMA, targetGame, files, outfitWork, target, runBlender, rigs);
+    for (const std::string& failure : converted.failures) {
+        // Such as a bird, which stays the mesh it is.
+        Logger::log(NK_INFO, "No outfit is made of %s.", failure.c_str());
+    }
+    for (const auto& [hash, chosen] : converted.chosenRigs) {
+        const std::string prim = GlacierBrick::convertedPath(Scene::GAME_HMA, "outfits", hash, "prim", "pc_prim");
+        const std::filesystem::path file = content / (GlacierBrick::pathHash(prim, targetGame) + ".PRIM");
+        std::filesystem::copy_file(target / (hash + ".PRIM"), file, std::filesystem::copy_options::overwrite_existing);
+        std::vector<std::pair<std::string, std::string>> references = prims.riggedReferences.at(hash);
+        references.at(converted.rigSlots.at(hash)).first = bones.at(chosen);
+        HitmanResources::writeMetadata(file, prim, "PRIM", references, 0xFFFFFFFF);
+        const Dressed dressed{GlacierBrick::outfitPath(Scene::GAME_HMA, hash), chosen == 1};
+        std::string name = hash;
+        std::ranges::transform(
+            name, name.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        writeText(content / ("outfit_" + name + ".entity.json"),
+            GlacierBrick::outfitJson(dressed.templatePath, prim, dressed.isWoman));
+        outfits.dressed[hash] = dressed;
+    }
+    return outfits;
 }
 
 std::vector<GlacierBrick::Npc> BrickModExport::takeTargets(
@@ -805,12 +903,39 @@ std::vector<GlacierBrick::Npc> BrickModExport::takeTargets(
     return targets;
 }
 
-BrickModExport::People BrickModExport::takePeople(
-    std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims, const std::vector<Json::Actor>& actors) {
-    if (actors.empty()) {
-        return {takeTargets(meshes, riggedPrims), {}};
-    }
+BrickModExport::People BrickModExport::takePeople(std::vector<Json::Mesh>& meshes,
+    const std::set<std::string>& riggedPrims, const std::vector<Json::Actor>& actors,
+    const std::map<std::string, Dressed>& dressed) {
     People people;
+    // The PRIM of each person who has an outfit made of it, by their entity.
+    std::map<std::string, std::string> primOf;
+    for (const Json::Mesh& mesh : meshes) {
+        if (const std::string prim = upper(mesh.primHash); dressed.contains(prim)) {
+            primOf.emplace(upper(mesh.entity.id), prim);
+        }
+    }
+    const auto dress = [&](GlacierBrick::Npc& npc, const bool isGuard) {
+        const auto found = primOf.find(upper(npc.id));
+        if (found == primOf.end()) {
+            return;
+        }
+        npc.outfit = GlacierBrick::uuid("navkit/hma/outfit/" + found->second + (isGuard ? "/guard" : "/civilian"));
+        npc.variation = 0;
+        npc.charset = 0;
+        if (std::ranges::find(people.outfits, npc.outfit, &GlacierBrick::Outfit::repositoryId) ==
+            people.outfits.end()) {
+            const Dressed& clothes = dressed.at(found->second);
+            people.outfits.push_back(
+                {npc.outfit, characterName(npc.name), clothes.templatePath, clothes.isWoman, isGuard});
+        }
+    };
+    if (actors.empty()) {
+        people.targets = takeTargets(meshes, riggedPrims);
+        for (GlacierBrick::Npc& target : people.targets) {
+            dress(target, false);
+        }
+        return people;
+    }
     std::set<std::string> ids;
     const bool isMarked = std::ranges::any_of(actors, &Json::Actor::isTarget);
     for (const Json::Actor& actor : actors) {
@@ -819,7 +944,8 @@ BrickModExport::People BrickModExport::takePeople(
             continue;
         }
         const bool isTarget = isMarked ? actor.isTarget : hasWord(actor.name, "TARGET");
-        const bool isWoman = isWomansName(actor.name);
+        const auto ownPrim = primOf.find(upper(actor.id));
+        const bool isWoman = ownPrim != primOf.end() ? dressed.at(ownPrim->second).isWoman : isWomansName(actor.name);
         const int index = static_cast<int>(people.others.size());
         GlacierBrick::Npc npc{actor.id, actor.name,
             actor.actorName.empty() ? characterName(actor.name) : actor.actorName,
@@ -833,6 +959,7 @@ BrickModExport::People BrickModExport::takePeople(
             npc.outfit = isWoman ? OutfitBricks::WOMAN_CIVILIAN : OutfitBricks::CIVILIAN;
             npc.variation = index % OutfitBricks::CIVILIAN_VARIATIONS;
         }
+        dress(npc, actor.isGuard);
         (isTarget ? people.targets : people.others).push_back(std::move(npc));
     }
     // An actor's mesh is of the actor's own entity. 47 is no actor.
@@ -886,7 +1013,7 @@ BrickModExport::Exported BrickModExport::exportMod(
     // target game can't, so they are left out. Hitman: Absolution's crowds are ones of the target game's people.
     GlacierBrick::Scene brick = BrickExport::brickScene(Scene::getInstance());
     brick.game = targetGame;
-    brick.meshes = meshesToExport(brick.meshes, *sourceGame);
+    brick.meshes = meshesToExport(brick.meshes, Scene::getInstance().actors, *sourceGame);
     brick.lights = Scene::getInstance().lights;
     brick.turnGates = *sourceGame == Scene::GAME_KNT;
     // The textures of both games are darker than HITMAN's.
@@ -949,17 +1076,28 @@ BrickModExport::Exported BrickModExport::exportMod(
 
     People people;
     if (*sourceGame == Scene::GAME_HMA) {
-        people = takePeople(brick.meshes, resources.riggedPrims, Scene::getInstance().actors);
+        Outfits outfits = writeOutfits(brick.meshes, prims, targetGame, content, GlacierBrick::fileName(name));
+        exported.warnings.insert(exported.warnings.end(), outfits.warnings.begin(), outfits.warnings.end());
+        exported.outfits = outfits.dressed.size();
+        people = takePeople(brick.meshes, resources.riggedPrims, Scene::getInstance().actors, outfits.dressed);
         brick.npcs = people.targets;
         brick.npcs.insert(brick.npcs.end(), people.others.begin(), people.others.end());
-        if (!brick.npcs.empty()) {
-            resources.outfitBricks = {OutfitBricks::SUIT_BRICK};
+        if (!people.outfits.empty()) {
+            resources.outfitBricks.push_back(GlacierBrick::outfitBrickPath(name));
+            writeText(content / ("outfits_" + GlacierBrick::fileName(name) + ".entity.json"),
+                GlacierBrick::outfitBrickJson(name, people.outfits));
+        }
+        if (std::ranges::any_of(brick.npcs, [&](const GlacierBrick::Npc& npc) {
+                return std::ranges::find(people.outfits, npc.outfit, &GlacierBrick::Outfit::repositoryId) ==
+                    people.outfits.end();
+            })) {
+            resources.outfitBricks.emplace_back(OutfitBricks::SUIT_BRICK);
         }
     }
     exported.targets = people.targets.size();
     exported.npcs = brick.npcs.size();
     GlacierCampaign::Campaign campaign{exported.modId, exported.modName, *sourceGame, sourceName, name,
-        exported.sceneLoadPath, people.targets, people.others,
+        exported.sceneLoadPath, people.targets, people.others, people.outfits,
         GlacierBrick::heroStart(brick).value_or(Json::PfSeedPoint{}), {}};
     if (!GlacierBrick::heroStart(brick) && brick.includeBox) {
         campaign.start.pos = brick.includeBox->pos; // as the brick has it
@@ -1033,11 +1171,12 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
             }
             Logger::log(NK_INFO,
                 "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of "
-                "ground. It has %zu NPCs, and a campaign with %zu targets and %zu pictures. Its scene is %s, in "
+                "ground. It has %zu NPCs in %zu outfits of their own, and a campaign with %zu targets and %zu "
+                "pictures. Its scene is %s, in "
                 "partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
-                exported.textures, exported.alocsConverted, exported.groundTiles, exported.npcs, exported.targets,
-                exported.pictures, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+                exported.textures, exported.alocsConverted, exported.groundTiles, exported.npcs, exported.outfits,
+                exported.targets, exported.pictures, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework v3 and start its scene in " +

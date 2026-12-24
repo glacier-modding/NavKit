@@ -1,5 +1,6 @@
 #include "../../include/NavKit/util/GlacierBrick.h"
 
+#include "../../include/NavKit/util/OutfitBricks.h"
 #include "../../include/NavKit/util/ScatterData.h"
 #include "../../include/QuickDigest/quickdigest5.hpp"
 
@@ -142,12 +143,26 @@ namespace {
     // The bricks that every HITMAN 3 scene loads, as the Custom Scenes maps load them: the game modes, pause menu,
     // HUD and the rest of the game's essentials, its global data, and the menu resources of the HUD. Without them a
     // scene stays on a black screen that not even Escape leaves.
+    constexpr const char* GLOBAL_DATA_BRICK = "[assembly:/_pro/scenes/bricks/globaldata.brick].pc_entitytype";
     constexpr const char* HM3_ESSENTIAL_BRICKS[] = {
         "[assembly:/_pro/scenes/bricks/gameessentialsbase.brick].pc_entitytype",
-        "[assembly:/_pro/scenes/bricks/globaldata.brick].pc_entitytype",
+        GLOBAL_DATA_BRICK,
         "[assembly:/_pro/scenes/bricks/ui_hitman_s2.brick].pc_entitytype",
         "[assembly:/_pro/scenes/bricks/ui_hitman_s3.brick].pc_entitytype",
     };
+
+    // What HITMAN 3's outfits are made of.
+    constexpr const char* OUTFIT_TEMPLATE_MAN =
+        "[assembly:/_pro/characters/templates/_sourcefiles/outfit.template?/outfit_base_m.entitytemplate]";
+    constexpr const char* OUTFIT_TEMPLATE_WOMAN =
+        "[assembly:/_pro/characters/templates/_sourcefiles/outfit.template?/outfit_base_f.entitytemplate]";
+    constexpr const char* CHARSET_TEMPLATE =
+        "[assembly:/_pro/characters/templates/_sourcefiles/outfit.template?/charset_base.entitytemplate]";
+    constexpr const char* PROFESSION_KEYWORD =
+        "[assembly:/_pro/design/gamecore/keywords/keywordgenericprofessionclasses"
+        ".template?/keyword_prof_class_default.entitytemplate]";
+    constexpr const char* FOLEY_KEYWORD = "[assembly:/_pro/design/gamecore/keywords/keywordsound.template?/"
+                                          "keyword_foley_outfit_civ_cloth_light.entitytemplate]";
 
     std::string assemblyTemplate(const std::string& path, const char* extension) {
         return path + "." + extension;
@@ -346,6 +361,10 @@ namespace {
         return {name, "ZGuid", quoted(uuid)};
     }
 
+    Property textProperty(const std::string& name, const std::string& text, const std::string& type = "ZString") {
+        return {name, type, quoted(text)};
+    }
+
     Property floatProperty(const std::string& name, const float value) {
         return {name, "float32", number(value)};
     }
@@ -496,6 +515,28 @@ namespace {
             out << "}";
         }
         out << entity.extra << "}";
+    }
+
+    // The .entity.json of @p entities, the first of which is the root, as a brick or template of HITMAN 3's.
+    std::string entityJson(const std::string& factory, const std::string& blueprint,
+        const std::vector<BrickEntity>& entities, const std::vector<std::string>& externalScenes,
+        const std::string& subType) {
+        std::ostringstream json;
+        json << R"({"factory":")" << GlacierBrick::pathHash(factory, GlacierBrick::GAME_HM3) << R"(","blueprint":")"
+             << GlacierBrick::pathHash(blueprint, GlacierBrick::GAME_HM3) << R"(","rootEntity":)"
+             << quoted(entities.front().id) << R"(,"subEntities":{)";
+        for (size_t index = 0; index < entities.size(); ++index) {
+            json << (index == 0 ? "" : ",");
+            writeEntity(json, entities[index]);
+        }
+        json << R"(},"propertyOverrides":[],"overrideDeletes":[],"pinConnectionOverrides":[],)"
+             << R"("pinConnectionOverrideDeletes":[],"externalScenes":[)";
+        for (size_t index = 0; index < externalScenes.size(); ++index) {
+            json << (index == 0 ? "" : ",") << quoted(externalScenes[index]);
+        }
+        json << R"(],"subType":)" << quoted(subType) << R"(,"quickEntityVersion":3.2,)"
+             << R"("extraFactoryReferences":[],"extraBlueprintReferences":[],"comments":[]})";
+        return json.str();
     }
 
     std::string displayName(const std::string& name, const std::string& fallback) {
@@ -665,11 +706,16 @@ namespace GlacierBrick {
 
     bool isHelperMesh(const std::string& name) {
         const std::string lowerName = lower(name);
-        // The shape of an effect, such as fx_box_1m, has a plain material until the game gives it the effect's. One of
-        // Absolution's ShotActivateHack boxes notices the shots at a lantern in it.
-        return lowerName.starts_with("fx_") || lowerName.starts_with("shotactivatehack") ||
+        // The shape of an effect, such as fx_box_1m, has a plain material until the game gives it the effect's.
+        return lowerName.starts_with("fx_") || isSensorMesh(name) ||
             std::ranges::any_of(std::array{"occluder_", "_gi_only", "invis_col"},
                 [&](const char* part) { return lowerName.find(part) != std::string::npos; });
+    }
+
+    bool isSensorMesh(const std::string& name) {
+        const std::string lowerName = lower(name);
+        // One of Absolution's ShotActivateHack boxes notices the shots at a lantern in it.
+        return lowerName.starts_with("shotactivatehack") || lowerName.find("impact_detector") != std::string::npos;
     }
 
     std::vector<Npc> npcsOf(const std::vector<Json::Actor>& actors) {
@@ -699,6 +745,107 @@ namespace GlacierBrick {
                 R"(,"Description_LOC":"actor_description","Image":)" + image + R"(,"Name":)" + name + R"(,"Outfit":)" +
                 quoted(npc.outfit) + R"(,"OutfitVariationIndex":)" + std::to_string(npc.variation) + R"(,"Tile":)" +
                 image + "}";
+        }
+        return json;
+    }
+
+    std::string outfitPath(const std::string& sourceGame, const std::string& primHash) {
+        return convertedPath(sourceGame, "outfits", primHash, "template?/outfit.entitytemplate", "pc_entitytemplate");
+    }
+
+    std::string outfitJson(const std::string& path, const std::string& primPath, const bool isWoman) {
+        Ids ids;
+        const std::string root = ids.take({}, "outfit:" + path);
+        const std::string body = ids.take({}, "outfitbody:" + path);
+        const std::string base = isWoman ? OUTFIT_TEMPLATE_WOMAN : OUTFIT_TEMPLATE_MAN;
+        const std::vector<BrickEntity> entities{
+            {root, "", "Outfit", assemblyTemplate(base, "pc_entitytype"), assemblyTemplate(base, "pc_entityblueprint"),
+                {resourceProperty(
+                     "m_pBonesAndCollisionResource", isWoman ? OutfitBricks::WOMANS_BONES : OutfitBricks::MANS_BONES),
+                    referencesProperty("m_aBodyParts", {body})}},
+            {body, root, "Body", moduleFactory("zbodypartentity", GAME_HM3),
+                moduleBlueprint("zbodypartentity", GAME_HM3), {resourceProperty("m_pMeshResource", primPath)}}};
+        const std::string stem = path.substr(0, path.rfind('.'));
+        return entityJson(path, stem + ".pc_entityblueprint", entities, {}, "template");
+    }
+
+    std::string outfitBrickPath(const std::string& brickName) {
+        return "[assembly:/_pro/scenes/navkit/" + fileName(brickName) + "/outfits_" + fileName(brickName) +
+            ".brick].pc_entitytype";
+    }
+
+    std::string outfitBrickJson(const std::string& brickName, const std::vector<Outfit>& outfits) {
+        Ids ids;
+        std::vector<BrickEntity> entities{{ROOT_ID, "", "Scene", moduleFactory("zspatialentity", GAME_HM3),
+            moduleBlueprint("zspatialentity", GAME_HM3)}};
+        for (const Outfit& outfit : outfits) {
+            const auto module = [&](const std::string& what, const std::string& parent, const std::string& name,
+                                    const std::string& type, std::vector<Property> properties) {
+                const std::string id = ids.take({}, what + ":" + outfit.repositoryId);
+                entities.push_back({id, parent, name, moduleFactory(type, GAME_HM3), moduleBlueprint(type, GAME_HM3),
+                    std::move(properties)});
+                return id;
+            };
+            const std::string kit = module("kit", ROOT_ID, outfit.name, "zglobaloutfitkit", {});
+            const size_t kitIndex = entities.size() - 1;
+            const std::string charset = ids.take({}, "charset:" + outfit.repositoryId);
+            entities.push_back({charset, kit, "Charset", assemblyTemplate(CHARSET_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(CHARSET_TEMPLATE, "pc_entityblueprint")});
+            const size_t charsetIndex = entities.size() - 1;
+            // The game takes them by their place. Only the first is for an NPC: the others are 47 in the outfit, in
+            // the bodies he has had, and what is left of an NPC without it.
+            std::vector<std::string> characters;
+            for (const char* character : {"Actor", "Nude", "HeroA", "HeroB", "HeroC"}) {
+                const std::string type = module(character, charset, character, "zcharsetcharactertype", {});
+                const size_t typeIndex = entities.size() - 1;
+                std::vector<Property> clothes;
+                if (characters.empty()) {
+                    clothes.push_back({"m_Outfit", "ZRuntimeResourceID",
+                        R"({"id":)" + quoted(outfit.templatePath) + R"(,"type":"weak"})"});
+                }
+                const std::string variation =
+                    module(std::string("variation") + character, type, "0", "zoutfitvariation", std::move(clothes));
+                entities[typeIndex].properties = {referencesProperty("m_aVariations", {variation})};
+                characters.push_back(type);
+            }
+            entities[charsetIndex].properties = {referencesProperty("m_aCharacters", characters)};
+
+            const char* actorClass = outfit.isWoman ? "ACCP_CivilianFemale"
+                : outfit.isGuard                    ? "ACCP_GuardMale"
+                                                    : "ACCP_CivilianeMale";
+            const char* voices = outfit.isWoman ? R"(["eAVV_CIVFEM01","eAVV_CIVFEM02","eAVV_CIVFEM03","eAVV_CIVFEM04"])"
+                : outfit.isGuard                ? R"(["eAVV_BDYGRD01","eAVV_BDYGRD02","eAVV_BDYGRD03","eAVV_BDYGRD04"])"
+                                 : R"(["eAVV_CIVMALE01","eAVV_CIVMALE02","eAVV_CIVMALE03","eAVV_CIVMALE04"])";
+            entities[kitIndex].properties = {guidProperty("m_sId", outfit.repositoryId),
+                textProperty("m_sCommonName", outfit.name), textProperty("m_sTitle", outfit.name),
+                referencesProperty("m_aCharSets", {charset}, false),
+                textProperty("m_eActorType", outfit.isGuard ? "eAT_Guard" : "eAT_Civilian", "EActorType"),
+                textProperty("m_eActorCCClass", actorClass, "EActorCCPreset"),
+                {"m_rDefaultVoiceVariations", "TArray<EActorVoiceVariation>", voices},
+                {"m_pParentOutfit", "SEntityTemplateReference",
+                    R"({"ref":"6736fcbbd3e73209","externalScene":)" + quoted(GLOBAL_DATA_BRICK) + "}"},
+                // The mesh has a head and hands, so 47 can't wear it.
+                boolProperty("m_bHeroDisguiseAvailable", false)};
+            entities.push_back({ids.take({}, "profession:" + outfit.repositoryId), kit, "Keyword_Prof_Class_Default",
+                assemblyTemplate(PROFESSION_KEYWORD, "pc_entitytype"),
+                assemblyTemplate(PROFESSION_KEYWORD, "pc_entityblueprint"), {referencesProperty("m_aHolders", {kit})}});
+            entities.push_back({ids.take({}, "foley:" + outfit.repositoryId), kit, "Keyword_Foley",
+                assemblyTemplate(FOLEY_KEYWORD, "pc_entitytype"), assemblyTemplate(FOLEY_KEYWORD, "pc_entityblueprint"),
+                {referenceProperty("m_rHolder", kit)}});
+        }
+        const std::string path = outfitBrickPath(brickName);
+        return entityJson(
+            path, path.substr(0, path.rfind('.')) + ".pc_entityblueprint", entities, {GLOBAL_DATA_BRICK}, "brick");
+    }
+
+    std::string outfitEntries(const std::vector<Outfit>& outfits) {
+        std::string json;
+        for (const Outfit& outfit : outfits) {
+            const std::string name = quoted(outfit.name);
+            json += (json.empty() ? "" : ",") + quoted(outfit.repositoryId) + R"(:{"CommonName":)" + name +
+                R"(,"Name":)" + name + R"(,"Description":)" + name +
+                R"(,"HeroDisguiseAvailable":false,"Image":"","ImageTransparent":"","Category":"",)" +
+                R"("IsHitmanSuit":false,"TokenID":""})";
         }
         return json;
     }
@@ -911,6 +1058,9 @@ namespace GlacierBrick {
         std::set<std::string> meshesSeen;
         for (size_t index = 0; index < scene.meshes.size(); ++index) {
             const Json::Mesh& mesh = scene.meshes[index];
+            if (isSensorMesh(mesh.entity.name)) {
+                continue;
+            }
             std::string factory = mesh.factory;
             std::string blueprint = mesh.blueprint;
             const std::string* convertedPrim = nullptr;

@@ -63,6 +63,7 @@ public:
         size_t rigs = 0; // bone rigs of weighted PRIMs
         size_t targets = 0;
         size_t npcs = 0; // the targets among them
+        size_t outfits = 0; // the source game's characters made into ones, each a PRIM
         size_t pictures = 0; // rendered for the campaign
         std::vector<std::string> warnings;
     };
@@ -94,6 +95,7 @@ public:
         size_t textures = 0;
         size_t alocsConverted = 0;
         size_t groundTiles = 0;
+        size_t outfits = 0;
         std::vector<std::string> warnings;
     };
 
@@ -138,12 +140,27 @@ public:
     struct People {
         std::vector<GlacierBrick::Npc> targets;
         std::vector<GlacierBrick::Npc> others;
+        /// The outfits of the mod's own that they wear.
+        std::vector<GlacierBrick::Outfit> outfits;
     };
 
-    /// As takeTargets, for a scene whose @p actors NavKitSDKMod sent: everyone in it who is alive becomes an NPC, in
-    /// HITMAN 3's clothes for what they are. The targets are those that the mission says are, or else is named one.
+    /// The @p meshes of @p sourceGame's scene that go into a mod. HITMAN 3 does not read Absolution's ALOCs, so the
+    /// collision of its meshes is made from their PRIMs, which are named as their ALOCs here. Those that are neither
+    /// seen nor solid are left out, but not the @p actors': Absolution hides people whom 47 is far from.
+    [[nodiscard]] static std::vector<Json::Mesh> meshesToExport(
+        std::vector<Json::Mesh> meshes, const std::vector<Json::Actor>& actors, const std::string& sourceGame);
+
+    /// A character's PRIM that is an outfit of HITMAN 3's in the mod.
+    struct Dressed {
+        std::string templatePath;
+        bool isWoman = false;
+    };
+
+    /// As takeTargets, for a scene whose @p actors NavKitSDKMod sent: everyone in it who is alive becomes an NPC. The
+    /// targets are those that the mission says are, or else is named one. Each wears the outfit made of their own mesh,
+    /// which @p dressed has by the hash of its PRIM in upper case, or else HITMAN 3's clothes for what they are.
     [[nodiscard]] static People takePeople(std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims,
-        const std::vector<Json::Actor>& actors);
+        const std::vector<Json::Actor>& actors, const std::map<std::string, Dressed>& dressed = {});
 
     /// Deploys the exported mod with Simple Mod Framework and starts its scene in the target game, in the background.
     /// Set by the NavKit program, which has the Bulk Generation Tool's game pipeline.
@@ -167,12 +184,27 @@ private:
         std::set<std::string> lightEffects;
         /// Those, by the same hashes, that are weighted to a bone rig.
         std::set<std::string> rigged;
+        /// What each of those references, with the flags, and its bone rig in the source game, by its hash in upper
+        /// case.
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> riggedReferences;
+        std::map<std::string, std::string> rigOf;
         size_t rigs = 0;
         size_t converted = 0;
         size_t notConverted = 0;
         size_t textures = 0;
         std::vector<std::string> warnings;
     };
+
+    struct Outfits {
+        std::map<std::string, Dressed> dressed; // for takePeople
+        std::vector<std::string> warnings;
+    };
+
+    /// Makes an outfit of HITMAN 3's in @p content of each PRIM of @p meshes that is a character of Hitman:
+    /// Absolution's, among those that writePrimResources converted to @p prims: its mesh on the bones of HITMAN 3's
+    /// people.
+    [[nodiscard]] Outfits writeOutfits(const std::vector<Json::Mesh>& meshes, const PrimResources& prims,
+        const std::string& targetGame, const std::filesystem::path& content, const std::string& workName) const;
 
     /// Renders the pictures of @p campaign into the mod, and lists them in it.
     void writePictures(

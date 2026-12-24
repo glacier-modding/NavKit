@@ -41,6 +41,8 @@ namespace GlacierCampaign {
         std::vector<GlacierBrick::Npc> targets;
         /// Everyone else in the brick.
         std::vector<GlacierBrick::Npc> others;
+        /// What of theirs the mod itself has.
+        std::vector<GlacierBrick::Outfit> outfits;
         /// Where 47 starts, and leaves.
         Json::PfSeedPoint start;
         /// The names of the pictures that there are. The game's own takes the place of any other.

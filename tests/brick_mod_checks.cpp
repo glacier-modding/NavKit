@@ -19,6 +19,7 @@
 #include "../include/NavKit/module/CampaignPictures.h"
 #include "../include/NavKit/module/GameConnection.h"
 #include "../include/NavKit/module/NavKitSettings.h"
+#include "../include/NavKit/module/Rpkg.h"
 #include "../include/NavKit/module/Scene.h"
 #include "../include/NavKit/util/FileUtil.h"
 #include "../include/NavKit/util/GlacierBrick.h"
@@ -98,9 +99,9 @@ namespace BrickModChecks {
         const std::filesystem::path content = BrickModExport::contentFolder(modDirectory, Scene::GAME_HM3);
         const size_t prims = static_cast<size_t>(std::ranges::count_if(std::filesystem::directory_iterator(content),
             [](const std::filesystem::directory_entry& entry) { return entry.path().extension() == ".PRIM"; }));
-        require(prims == exported.primsConverted + exported.groundTiles,
+        require(prims == exported.primsConverted + exported.groundTiles + exported.outfits,
             "The mod has " + std::to_string(prims) + " PRIMs, not " +
-                std::to_string(exported.primsConverted + exported.groundTiles) + ".");
+                std::to_string(exported.primsConverted + exported.groundTiles + exported.outfits) + ".");
         // Each texture, material, ALOC and PRIM of the mod that another of its files references is in it.
         const NavKit::ModResources::Check check = NavKit::ModResources::checkContent(content);
         require(check.missing.empty(), "The mod has no " + (check.missing.empty() ? "" : check.missing.front()) + ".");
@@ -109,8 +110,13 @@ namespace BrickModChecks {
         require(exported.textures > 0, "No textures were converted.");
         std::cout << "[integration] The mod has the collision of " << exported.alocsConverted << " ALOCs.\n";
         require(exported.alocsConverted > 0, "No collision was converted.");
-        std::cout << "[integration] The mod has " << exported.rigs << " rigs, " << exported.npcs << " NPCs, "
-                  << exported.targets << " targets and a campaign with " << exported.pictures << " pictures.\n";
+        std::cout << "[integration] The mod has " << exported.rigs << " rigs, " << exported.npcs << " NPCs in "
+                  << exported.outfits << " outfits of their own, " << exported.targets
+                  << " targets and a campaign with " << exported.pictures << " pictures.\n";
+        if (Rpkg::canExtract() && Rpkg::gameVersion == Rpkg::GAME_HM3 && Scene::getInstance().game == Scene::GAME_HMA &&
+            exported.npcs > 0) {
+            require(exported.outfits > 0, "No one wears their own clothes.");
+        }
         require(exported.pictures > 0, "The campaign has no pictures.");
         require(Scene::getInstance().terrains.empty() || exported.groundTiles > 0, "The terrain was not converted.");
         return exported;
@@ -118,7 +124,10 @@ namespace BrickModChecks {
 
     void playModInHitman(
         const std::filesystem::path& hitmanDirectory, const std::string& name, const bool keepPlaying) {
-        NavKitSettings::getInstance().hitmanFolder = hitmanDirectory.string();
+        // The mod's people need the bones of HITMAN 3's, from its packages.
+        const std::filesystem::path blender(NavKitSettings::getInstance().blenderPath);
+        const std::filesystem::path output(NavKitSettings::getInstance().outputFolder);
+        initRpkg(hitmanDirectory, blender, output);
         const std::filesystem::path smfDirectory = NavKitSettings::getInstance().smfV3Directory();
         require(!smfDirectory.empty(), "Simple Mod Framework v3 is not in " + hitmanDirectory.string() + ".");
         const std::optional<std::filesystem::path> modDirectory =

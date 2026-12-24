@@ -266,6 +266,8 @@ int main(const int argc, char** argv) {
 #ifdef _WIN32
     configureConsoleWidth();
 #endif
+    // So that a log of the output has each line when it is written.
+    std::cout << std::unitbuf;
     int result = 0;
     bool interactiveMode = false;
     setResourceDirectory(std::filesystem::u8path(NAVKIT_TEST_SOURCE_DIR) / "src" / "resource");

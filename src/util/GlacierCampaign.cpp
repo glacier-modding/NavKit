@@ -156,10 +156,12 @@ namespace {
         std::vector<GlacierBrick::Npc> npcs = campaign.targets;
         npcs.insert(npcs.end(), campaign.others.begin(), campaign.others.end());
         const std::string people = GlacierBrick::repositoryEntries(npcs, pictures);
+        const std::string outfits = GlacierBrick::outfitEntries(campaign.outfits);
         return "{" + quoted(GlacierCampaign::mission(campaign).entranceId) + R"(:{"Image":)" +
             quoted(picture(campaign, GlacierCampaign::ENTRANCE_PICTURE)) + R"(,"Name_LOC":)" +
             quoted(startKey + "_DEFAULT_NAME") + R"(,"Name":)" + quoted(campaign.name + " Starting Location") +
-            R"(,"Description":)" + quoted(startKey + "_DESC") + "}" + (people.empty() ? "" : "," + people) + "}";
+            R"(,"Description":)" + quoted(startKey + "_DESC") + "}" + (people.empty() ? "" : "," + people) +
+            (outfits.empty() ? "" : "," + outfits) + "}";
     }
 
     std::string planningContract(const Campaign& campaign) {

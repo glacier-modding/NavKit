@@ -36,6 +36,15 @@ namespace GlacierBrick {
         Json::Transform transform{};
     };
 
+    /// Clothes of a HITMAN 3 mod's own, with who is in them: one mesh of a whole person.
+    struct Outfit {
+        std::string repositoryId; // a UUID
+        std::string name;
+        std::string templatePath; // outfitPath's
+        bool isWoman = false;
+        bool isGuard = false;
+    };
+
     /// What a mission needs in its HITMAN 3 brick to be started, planned and left. The IDs are UUIDs.
     struct Mission {
         std::string entranceId;
@@ -144,9 +153,27 @@ namespace GlacierBrick {
     /// Where 47 starts in the brick of @p scene, when it says so.
     [[nodiscard]] std::optional<Json::PfSeedPoint> heroStart(const Scene& scene);
 
+    /// The IOI path of the TEMP of the outfit that NavKit makes of @p sourceGame's character PRIM @p primHash.
+    [[nodiscard]] std::string outfitPath(const std::string& sourceGame, const std::string& primHash);
+
+    /// The .entity.json of the template at @p path, an outfitPath: someone whose only body part is the PRIM @p
+    /// primPath, which is weighted to the bones of HITMAN 3's men or women.
+    [[nodiscard]] std::string outfitJson(const std::string& path, const std::string& primPath, bool isWoman);
+
+    /// The IOI path of the brick of the outfits of @p brickName's people, and its .entity.json.
+    [[nodiscard]] std::string outfitBrickPath(const std::string& brickName);
+    [[nodiscard]] std::string outfitBrickJson(const std::string& brickName, const std::vector<Outfit>& outfits);
+
+    /// The entries of @p outfits in the game's repository, as repositoryEntries.
+    [[nodiscard]] std::string outfitEntries(const std::vector<Outfit>& outfits);
+
     /// Whether a mesh named @p name is not seen in its game: one that hides what is behind it from the renderer, only
     /// lights its surroundings, or only has collision. The scene doesn't say so in any other way.
     [[nodiscard]] bool isHelperMesh(const std::string& name);
+
+    /// Whether a mesh named @p name only notices what happens in it, such as a shot near Hitman: Absolution's pigeons:
+    /// nothing is seen of it, and 47 walks through it.
+    [[nodiscard]] bool isSensorMesh(const std::string& name);
 
     /// The NPCs of @p actors for the brick of a HITMAN 3 scene. 47, whom NavKitSDKMod sends too, isn't one.
     [[nodiscard]] std::vector<Npc> npcsOf(const std::vector<Json::Actor>& actors);

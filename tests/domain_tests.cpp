@@ -968,6 +968,57 @@ namespace {
         check(people.targets.size() == 1 && people.targets[0].actorName == "The Boss" && people.others.size() == 1 &&
                 people.others[0].outfit == OutfitBricks::WOMAN_CIVILIAN && left.size() == 1,
             "everyone alive should be an NPC in place of their meshes, and a target only when the mission says so");
+
+        std::vector<Json::Mesh> unseen = everyone;
+        for (Json::Mesh& mesh : unseen) {
+            mesh.isVisible = false;
+            mesh.hasCollision = false;
+        }
+        unseen = BrickModExport::meshesToExport(unseen, {boss}, Scene::GAME_HMA);
+        check(unseen.size() == 1 && unseen[0].entity.id == boss.id,
+            "the mesh of someone whom the game hides should be kept, for what they wear");
+
+        // Those whose own mesh is an outfit wear it. A guard and a civilian with one mesh wear two that show it.
+        const std::string clothes = GlacierBrick::outfitPath("HMA", everyone[3].primHash);
+        std::vector<Json::Mesh> twins = everyone;
+        twins[0].primHash = twins[3].primHash;
+        const BrickModExport::People dressed =
+            BrickModExport::takePeople(twins, rigged, {boss, vendor}, {{everyone[3].primHash, {clothes, true}}});
+        check(dressed.outfits.size() == 2 && dressed.targets.size() == 1 && dressed.others.size() == 1 &&
+                dressed.targets[0].outfit == dressed.outfits[0].repositoryId && dressed.outfits[0].isGuard &&
+                dressed.others[0].outfit == dressed.outfits[1].repositoryId && !dressed.outfits[1].isGuard &&
+                dressed.others[0].variation == 0 && dressed.outfits[1].isWoman &&
+                dressed.outfits[1].templatePath == clothes && std::regex_match(dressed.outfits[0].repositoryId, uuid),
+            "a person should wear the outfit made of their own mesh");
+        simdjson::dom::parser outfitParser;
+        simdjson::dom::element outfitRead;
+        const std::string outfit = GlacierBrick::outfitJson(clothes, "[assembly:/a.prim].pc_prim", true);
+        check(outfitParser.parse(outfit).get(outfitRead) == simdjson::SUCCESS &&
+                std::string_view(outfitRead["factory"]) == GlacierBrick::pathHash(clothes, "HM3") &&
+                outfitRead["subEntities"].get_object().size() == 2 &&
+                outfit.find("outfit_base_f") != std::string::npos &&
+                outfit.find(OutfitBricks::WOMANS_BONES) != std::string::npos,
+            "an outfit should be a body on a woman's bones: " + outfit);
+        const std::string wardrobe = GlacierBrick::outfitBrickJson("Test", dressed.outfits);
+        check(outfitParser.parse(wardrobe).get(outfitRead) == simdjson::SUCCESS &&
+                std::string_view(outfitRead["factory"]) ==
+                    GlacierBrick::pathHash(GlacierBrick::outfitBrickPath("Test"), "HM3") &&
+                // The root, and for each a kit, its two keywords and its characters, each with a variation.
+                outfitRead["subEntities"].get_object().size() == 1 + 2 * (4 + 5 * 2),
+            "the outfits' brick should have a kit for each: " + wardrobe);
+        size_t kits = 0;
+        for (const auto& [id, entity] : outfitRead["subEntities"].get_object()) {
+            simdjson::dom::element kit;
+            if (entity["properties"]["m_sId"]["value"].get(kit) == simdjson::SUCCESS) {
+                kits += std::ranges::count(
+                    dressed.outfits, std::string(std::string_view(kit)), &GlacierBrick::Outfit::repositoryId);
+            }
+        }
+        check(kits == 2, "the kits should have the IDs that the NPCs wear: " + wardrobe);
+        check(outfitParser.parse("{" + GlacierBrick::outfitEntries(dressed.outfits) + "}").get(outfitRead) ==
+                    simdjson::SUCCESS &&
+                !outfitRead[dressed.outfits[1].repositoryId]["CommonName"].error(),
+            "the repository should have the outfits");
         boss.isTarget = false;
         boss.name = "CHAR_Boss_TARGET";
         left = everyone;
@@ -1214,6 +1265,10 @@ namespace {
         check(hiddenCount(helper) == hiddenCount(solid) + 1 &&
                 helper.find(R"("m_CollisionResourceID")") != std::string::npos,
             "a helper mesh should not be seen, but keep its collision");
+        helpers.meshes[0].entity.name = "Pigeon_Impact_Detector";
+        check(GlacierBrick::build(helpers, resources, "Test").meshCount + 1 ==
+                GlacierBrick::build(scene, resources, "Test").meshCount,
+            "47 should walk through what only notices shots");
         helpers.meshes[0].entity.name = "fx_box_1m";
         check(hiddenCount(GlacierBrick::build(helpers, resources, "Test").json) == hiddenCount(solid) + 1,
             "the plain shape of an effect should not be seen");

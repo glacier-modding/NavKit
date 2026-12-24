@@ -23,6 +23,12 @@ namespace OutfitBricks {
     inline constexpr const char* SUIT_BRICK =
         "[assembly:/_pro/scenes/missions/miami/outfits_miami.brick].pc_entitytype";
 
+    /// The bone rigs of HITMAN 3's men and women, which every mesh of an outfit follows:
+    /// [assembly:/_pro/characters/assets/_sourcefiles/male_reg/geometry/male_reg.wl2?/bones.weightedprim](bodypart)
+    /// .pc_bonerig and fem_reg's.
+    inline constexpr const char* MANS_BONES = "00E6D746D26D3871";
+    inline constexpr const char* WOMANS_BONES = "0097F69B78D93F12";
+
     /// The IOI paths of all the bricks NavKit knows, whose TEMPs' hashes they make.
     [[nodiscard]] std::vector<std::string> all();
 

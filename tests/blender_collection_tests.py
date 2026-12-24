@@ -5,6 +5,7 @@ import os
 import struct
 from pathlib import Path
 import tempfile
+import types
 import unittest
 
 import bpy
@@ -222,6 +223,51 @@ class InstanceBuildCullingTests(unittest.TestCase):
         self.assertNotIn("No_Room", bpy.data.collections)
 
 
+class PersonTests(unittest.TestCase):
+    """Fits a person of Hitman: Absolution's to the bones of HITMAN 3's."""
+
+    @staticmethod
+    def rig(bones):
+        """A rig of @p bones: the name, parent and place of each."""
+        rig = glacier.BoneRig.__new__(glacier.BoneRig)
+        rig.count = len(bones)
+        rig.bones = b"".join(struct.pack("<3fi3f34sh", *place, parent, 0, 0, 0, name.encode(), 0)
+                             for name, parent, place in bones)
+        rig.matrices = b"".join(struct.pack("<12f", 1, 0, 0, 0, 1, 0, 0, 0, 1, *(-value for value in place))
+                                for _, _, place in bones)
+        return rig
+
+    def setUp(self):
+        self.bones = [(name.upper(), -1, (0, 0, index / 10)) for index, name in enumerate(glacier.PERSON_BONES)]
+        self.head = glacier.PERSON_BONES.index("head")
+        self.hand = glacier.PERSON_BONES.index("l_hand")
+        self.source = self.rig(self.bones + [("fa_left_eye", self.head, (0, 0, 5)),
+                                             ("l_hand_attacher", self.hand, (0, 0, 6))])
+        # In another order, with the hand elsewhere, and the attacher where the game wants it.
+        moved = [(name, parent, (1, 0, place[2]) if index == self.hand else place)
+                 for index, (name, parent, place) in enumerate(self.bones)]
+        self.target = self.rig([("l_hand_attacher", -1, (9, 9, 9))] + moved)
+
+    def test_vertices_go_with_their_bones(self):
+        mesh = types.SimpleNamespace(
+            sub_type=glacier.ABSOLUTION_WEIGHTED, positions=np.zeros((3, 3)),
+            bones=np.array([[self.hand, 0, 0, 0], [len(self.bones), self.head, 0, 0], [len(self.bones) + 1, 0, 0, 0]]),
+            weights=np.array([[0.5, 0.5, 0, 0], [0.25, 0.75, 0, 0], [1.0, 0, 0, 0]]),
+            **{name: np.tile([1.0, 0, 0, 1], (3, 1)) for name in ("normals", "tangents", "bitangents")})
+        glacier.fit_to_rig([mesh], self.source, self.target)
+        # Half with the hand; an eye stays in its head; and what is at an attacher goes with the hand.
+        np.testing.assert_allclose(mesh.positions, [[0.5, 0, 0], [0, 0, 0], [1, 0, 0]], atol=1e-6)
+        np.testing.assert_allclose(mesh.normals, np.tile([1.0, 0, 0, 1], (3, 1)), atol=1e-6)
+        self.assertEqual(mesh.bones[:, 0].tolist(), [self.hand + 1, self.head + 1, self.hand + 1])
+        np.testing.assert_allclose(mesh.weights[1], [1, 0, 0, 0])
+
+    def test_only_people_are_fitted(self):
+        self.assertAlmostEqual(glacier.rig_difference(self.source, self.source), 0)
+        self.assertGreater(glacier.rig_difference(self.source, self.target), 0)
+        with self.assertRaises(ValueError):
+            glacier.rig_difference(self.rig([("pelvis", -1, (0, 0, 0)), ("tail", 0, (0, 0, 0))]), self.target)
+
+
 class TerrainTests(unittest.TestCase):
     setUp = CollectionHierarchyTests.setUp
 
@@ -365,7 +411,7 @@ class TerrainTests(unittest.TestCase):
 
 
 suite = unittest.TestSuite()
-for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests, TerrainTests):
+for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests, PersonTests, TerrainTests):
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(test_case))
 if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     raise RuntimeError("Blender collection regression tests failed")
