@@ -3618,6 +3618,7 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
     water_prim_hashes = set()
     meshes_without_aloc = 0
     meshes_without_prim = 0
+    hidden_meshes = 0
     for hash_and_entity in data['meshes']:
         is_water = bool(hash_and_entity.get('isWater'))
         prim_hash = hash_and_entity.get('primHash') or ""
@@ -3630,6 +3631,11 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
             continue
         if mesh_type == "PRIM" and not prim_hash:
             meshes_without_prim += 1
+            continue
+        # A PRIM scene mesh is what the game draws, so it leaves out what the level hides, such as planes of light and
+        # placeholder boxes. A Hitman: Absolution scene mesh is made of PRIMs for its collision, which these can have.
+        if mesh_type == "PRIM" and not is_water and data.get("game") != "HMA" and not hash_and_entity.get('visible', True):
+            hidden_meshes += 1
             continue
         # A Hitman: Absolution scene has every mesh, and says which have collision.
         if not hash_and_entity.get('hasCollision', True):
@@ -3679,6 +3685,9 @@ def glacier2glb(path_to_nav_json: str, output_path: str, mesh_type: str, lod_mas
             "glacier2glb")
     if meshes_without_prim:
         log("INFO", str(meshes_without_prim) + " meshes are only collision, so they are not in the PRIM scene mesh.",
+            "glacier2glb")
+    if hidden_meshes:
+        log("INFO", str(hidden_meshes) + " meshes are hidden in the level, so they are not in the PRIM scene mesh.",
             "glacier2glb")
     path_to_aloc_or_prim_dir = os.path.join(output_dir, mesh_type.lower())
     log("INFO", "Path to " + mesh_type.lower() + " dir:" + path_to_aloc_or_prim_dir, "glacier2glb")
