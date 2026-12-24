@@ -428,11 +428,17 @@ void RecastAdapter::setSceneBBoxToMesh() const {
 
 void RecastAdapter::handleMeshChanged() const {
     tileMesh->setInputGeom(inputGeom);
+    if (Scene::getInstance().includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
+        setSceneBBoxToMesh();
+    }
 }
 
 void RecastAdapter::resetMesh() {
+    auto* emptyGeom = new InputGeometry();
+    // The bounds are the scene's, which stays loaded.
+    emptyGeom->setNavMeshBounds(inputGeom->getNavMeshBoundsMin(), inputGeom->getNavMeshBoundsMax());
     delete inputGeom;
-    inputGeom = new InputGeometry();
+    inputGeom = emptyGeom;
     tileMesh->setInputGeom(inputGeom);
     selectedObject = "";
     markerPositionSet = false;

@@ -47,10 +47,12 @@ public:
 
     void setSceneBBoxToMesh() const;
 
+    /// Gives the loaded mesh to the navmesh build. A scene without a pathfinding include box is built over the mesh.
     void handleMeshChanged() const;
 
     [[nodiscard]] bool handleBuild() const;
 
+    /// Unloads the mesh, keeping the scene's bounds.
     void resetMesh();
 
     /// Replaces the Detour nav mesh with navMesh, which the adapter then owns.

@@ -5320,6 +5320,59 @@ namespace {
         std::filesystem::remove_all(folder);
     }
 
+    /// A mesh loaded after its scene, as when NavKit builds the GLB of a scene it extracted, is what the navmesh is
+    /// built over when the scene has no include box; otherwise the include box is, also once the mesh is cleared.
+    void testNavMeshBoundsOfLaterMesh() {
+        const std::filesystem::path folder = uniqueTestFolder("navkit-navmesh-bounds");
+        const std::string glb = (folder / "floor.glb").string();
+        AbsolutionPrim::SubMesh floor;
+        floor.lodMask = 0xFF;
+        floor.positions = {600, 200, 70, 610, 200, 70, 610, 204, 70, 600, 204, 70};
+        floor.indices = {0, 1, 2, 0, 2, 3};
+        AbsolutionPrim::writeGlb({floor}, "floor", glb);
+        auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
+        const auto savedRanges = ranges;
+        Scene& scene = Scene::getInstance();
+        SceneMesh& sceneMesh = SceneMesh::getInstance();
+        const bool meshLoaded = sceneMesh.state.loaded;
+        RecastAdapter& adapter = RecastAdapter::getInstance();
+        adapter.resetSettings();
+        const auto newProject = [&] {
+            scene.clear();
+            adapter.resetMesh();
+            sceneMesh.state.loaded = false;
+        };
+        const auto areasOfLoadedMesh = [&] {
+            check(adapter.loadInputGeom(glb), "the floor should load into Recast");
+            adapter.handleMeshChanged();
+            check(adapter.handleBuild(), "the floor should build");
+            return adapter.buildNavMesh(false).m_aSections[0].m_aNavGraphs[0].m_areas.size();
+        };
+
+        newProject();
+        Json::PfBoxes().readPathfindingBBoxes();
+        check(areasOfLoadedMesh() > 0, "a scene without an include box should be built over the mesh loaded after it");
+
+        newProject();
+        Json::PfBoxes pfBoxes;
+        Json::Entity& box = pfBoxes.entities.emplace_back();
+        box.id = "include";
+        box.type.data = Json::PfBoxes::INCLUDE_TYPE;
+        pfBoxes.readPathfindingBBoxes();
+        const float position[3] = {602, 70, -202};
+        const float size[3] = {4, 10, 10};
+        scene.setBBox(position, size);
+        adapter.resetMesh();
+        check(areasOfLoadedMesh() > 0, "clearing the mesh should keep the bounds of the scene's include box");
+        check(adapter.getBBoxMin()[0] == 600 && adapter.getBBoxMax()[0] == 604,
+            "a scene with an include box should be built over that box, not over the mesh");
+
+        newProject();
+        sceneMesh.state.loaded = meshLoaded;
+        ranges = savedRanges;
+        std::filesystem::remove_all(folder);
+    }
+
     /// The boxes and ALOCs read for each level of the install: every polygon of the game's navmesh with a user mask
     /// lies in a region box with that mask, and the ALOCs parse.
     void testAbsolutionLevels(const std::filesystem::path& absolutionFolder) {
@@ -6738,6 +6791,7 @@ void runDomainTests() {
     run("Absolution ALOC parsing", testAbsolutionCollisionParsing);
     run("Absolution pathfinder boxes", testAbsolutionPathfinderBoxes);
     run("Region masks in a built navmesh", testRegionMasksInNavMesh);
+    run("Navmesh bounds of a mesh loaded after its scene", testNavMeshBoundsOfLaterMesh);
     runWithGameFile("CRMD binary fixture loading", crmdFixture, testCrmdFixtureLoading);
     runWithGameFile("CRMD save round trip", crmdFixture, testCrmdSaveRoundTrip);
     run("CRMD builder from a synthetic floor", testCrmdBuilderFromSyntheticFloor);

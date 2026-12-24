@@ -1335,9 +1335,6 @@ namespace NavKit::LivePipeline {
             require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
             adapter.handleMeshChanged();
             SceneMesh::getInstance().state.loaded = true;
-            if (Scene::getInstance().includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
-                adapter.setSceneBBoxToMesh();
-            }
         }
     } // namespace
 
@@ -1433,10 +1430,6 @@ namespace NavKit::LivePipeline {
         require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
         adapter.handleMeshChanged();
         sceneMesh.state.loaded = true;
-        // A scene without a pathfinding include box is built over its own geometry.
-        if (Scene::getInstance().includeBox.id == Json::PfBoxes::NO_INCLUDE_BOX_FOUND) {
-            adapter.setSceneBBoxToMesh();
-        }
     }
 
     void buildNavMesh() {
