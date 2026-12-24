@@ -37,7 +37,7 @@ bld/
 #wwwroot/
 
 # JetBrains auto generated files
-.idea/workspace.xml
+.idea/
 
 # Visual Studio 2017 auto generated files
 Generated\ Files/
