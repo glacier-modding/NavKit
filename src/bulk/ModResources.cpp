@@ -55,8 +55,8 @@ namespace NavKit::ModResources {
             }
         }
         const std::regex converted(R"(\[assembly:/_pro/scenes/navkit/(?:hma|knt)/[^\]]*\]\.pc_(\w+))");
-        const std::map<std::string, std::string> types{
-            {"prim", "PRIM"}, {"aloc", "ALOC"}, {"mi", "MATI"}, {"texture", "TEXT"}, {"mipblock1", "TEXD"}};
+        const std::map<std::string, std::string> types{{"prim", "PRIM"}, {"aloc", "ALOC"}, {"mi", "MATI"},
+            {"texture", "TEXT"}, {"mipblock1", "TEXD"}, {"borg", "BORG"}};
         Check check;
         std::set<std::string> missing;
         for (const std::string& file : files) {

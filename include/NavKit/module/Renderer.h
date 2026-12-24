@@ -83,6 +83,9 @@ public:
 
     void handleFullscreen(FullscreenMode mode) const;
 
+    /// Gives @p shader, which is in use, the lights that Rendered view lights the scene with.
+    static void setLights(const Shader& shader, const SceneLighting::ShaderLights& lights, float exposure);
+
     void renderFrame();
 
     void finalizeFrame() const;

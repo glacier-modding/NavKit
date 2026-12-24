@@ -1,5 +1,8 @@
 #include "brick_mod_checks.h"
 
+#include <GL/glew.h>
+#include <SDL.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -13,9 +16,11 @@
 #include "../include/NavKit/bulk/BulkGenerator.h"
 #include "../include/NavKit/bulk/LivePipeline.h"
 #include "../include/NavKit/bulk/ModResources.h"
+#include "../include/NavKit/module/CampaignPictures.h"
 #include "../include/NavKit/module/GameConnection.h"
 #include "../include/NavKit/module/NavKitSettings.h"
 #include "../include/NavKit/module/Scene.h"
+#include "../include/NavKit/util/FileUtil.h"
 #include "../include/NavKit/util/GlacierBrick.h"
 
 namespace BrickModChecks {
@@ -42,8 +47,43 @@ namespace BrickModChecks {
         return result == CommandResult::Finished && exitCode == 0;
     }
 
+    // Renders the campaign's pictures as NavKit does, in a window that isn't shown.
+    std::set<std::string> renderPicturesFromTest(
+        const GlacierCampaign::Campaign& campaign, const std::filesystem::path& folder) {
+        SDL_SetMainReady();
+        require(SDL_InitSubSystem(SDL_INIT_VIDEO) == 0, std::string("SDL could not start: ") + SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_Window* window = SDL_CreateWindow("NavKit tests", 0, 0, 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+        require(window != nullptr, std::string("There is no OpenGL window: ") + SDL_GetError());
+        const SDL_GLContext context = SDL_GL_CreateContext(window);
+        require(context != nullptr, std::string("There is no OpenGL context: ") + SDL_GetError());
+        glewExperimental = GL_TRUE;
+        require(glewInit() == GLEW_OK, "GLEW could not start.");
+        // The renderer reads NavKit's shaders from beside the program.
+        for (const char* file : {"vertex.glsl", "fragment.glsl", "shadow_vertex.glsl", "shadow_fragment.glsl"}) {
+            std::filesystem::copy_file(resourceFile(file), FileUtil::getApplicationResourcePath(file),
+                std::filesystem::copy_options::overwrite_existing);
+        }
+        const std::filesystem::path work =
+            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "campaign-pictures";
+        std::set<std::string> pictures;
+        std::string problem;
+        try {
+            pictures = CampaignPictures::render(
+                campaign, folder, work, [](const std::function<void()>& draw) { draw(); }, runBlenderFromTest);
+        } catch (const std::exception& error) {
+            problem = error.what();
+        }
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        require(problem.empty(), "The campaign's pictures could not be rendered: " + problem);
+        return pictures;
+    }
+
     BrickModExport::Exported exportMod(const std::filesystem::path& modDirectory, const std::string& name) {
         BrickModExport::getInstance().runBlender = runBlenderFromTest;
+        BrickModExport::getInstance().renderPictures = renderPicturesFromTest;
         std::cout << "[integration] Exporting the scene as a HITMAN 3 mod to " << modDirectory.string() << "...\n";
         const BrickModExport::Exported exported =
             BrickModExport::getInstance().exportMod(modDirectory, name, Scene::GAME_HM3);
@@ -69,6 +109,9 @@ namespace BrickModChecks {
         require(exported.textures > 0, "No textures were converted.");
         std::cout << "[integration] The mod has the collision of " << exported.alocsConverted << " ALOCs.\n";
         require(exported.alocsConverted > 0, "No collision was converted.");
+        std::cout << "[integration] The mod has " << exported.rigs << " rigs, " << exported.npcs << " NPCs, "
+                  << exported.targets << " targets and a campaign with " << exported.pictures << " pictures.\n";
+        require(exported.pictures > 0, "The campaign has no pictures.");
         require(Scene::getInstance().terrains.empty() || exported.groundTiles > 0, "The terrain was not converted.");
         return exported;
     }

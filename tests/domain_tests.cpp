@@ -2,6 +2,8 @@
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
 #include "../include/NavKit/util/GlacierBrick.h"
+#include "../include/NavKit/util/GlacierCampaign.h"
+#include "../include/NavKit/util/OutfitBricks.h"
 #include "../include/NavKit/util/GlacierMaterial.h"
 #include "../include/NavKit/util/GlacierTexture.h"
 #include "../include/NavKit/util/HitmanResources.h"
@@ -911,6 +913,202 @@ namespace {
             "a scene without lights should have no maps");
     }
 
+    void testCampaign() {
+        const std::regex uuid("[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}");
+        check(std::regex_match(GlacierBrick::uuid("a"), uuid) && GlacierBrick::uuid("a") == GlacierBrick::uuid("a") &&
+                GlacierBrick::uuid("a") != GlacierBrick::uuid("b"),
+            "a UUID should be its seed's own");
+
+        // The target of a Hitman: Absolution mission: a body and a head in one place, and 47 and another person.
+        std::vector<Json::Mesh> meshes(5);
+        const std::array<const char*, 5> names{"CHAR_Arms_Dealer_02_TARGET", "CHAR_Arms_Dealer_02_TARGET_Head",
+            "HITMAN_Suit", "CHAR_Cop_01", "PROP_Target_Board"};
+        for (size_t index = 0; index < meshes.size(); ++index) {
+            meshes[index].entity.id = "00000000000000e" + std::to_string(index);
+            meshes[index].entity.name = names[index];
+            meshes[index].entity.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+            meshes[index].entity.position = {index < 2 ? 10.0f : 20.0f * static_cast<float>(index), 5.0f, 1.0f};
+            meshes[index].primHash = "00000000000000A" + std::to_string(index);
+        }
+        const std::vector<Json::Mesh> everyone = meshes;
+        const std::set<std::string> rigged{
+            meshes[0].primHash, meshes[1].primHash, meshes[2].primHash, meshes[3].primHash};
+        const std::vector<GlacierBrick::Npc> targets = BrickModExport::takeTargets(meshes, rigged);
+        check(targets.size() == 1 && targets[0].transform.t.x == 10.0f && targets[0].outfit == OutfitBricks::SUIT &&
+                std::regex_match(targets[0].repositoryId, uuid) &&
+                targets[0].actorName.find("TARGET") == std::string::npos && !targets[0].actorName.empty(),
+            "the person named a target should be one, once");
+        check(meshes.size() == 2 && meshes[0].entity.name == names[3] && meshes[1].entity.name == names[4],
+            "the target's meshes and 47's should make room for them, and no others");
+
+        // A scene that a later NavKitSDKMod extracted has the people themselves.
+        Json::Actor boss;
+        boss.id = everyone[3].entity.id;
+        boss.name = everyone[3].entity.name;
+        boss.actorName = "The Boss";
+        boss.isTarget = true;
+        boss.isGuard = true;
+        std::stringstream actorJson;
+        boss.writeJson(actorJson);
+        simdjson::ondemand::parser actorParser;
+        const simdjson::padded_string paddedActor(actorJson.str());
+        simdjson::ondemand::document actorDocument = actorParser.iterate(paddedActor);
+        Json::Actor again;
+        again.readJson(actorDocument.get_object().value());
+        check(again.isTarget && again.isGuard && again.actorName == boss.actorName,
+            "an actor of Absolution should be read as it was written: " + actorJson.str());
+        Json::Actor vendor;
+        vendor.id = everyone[0].entity.id;
+        vendor.name = "CHAR_Asian_Market_Vendor_Female_01";
+        Json::Actor dead = vendor;
+        dead.id = everyone[1].entity.id;
+        dead.alive = false;
+        std::vector<Json::Mesh> left = everyone;
+        BrickModExport::People people = BrickModExport::takePeople(left, rigged, {boss, vendor, dead});
+        check(people.targets.size() == 1 && people.targets[0].actorName == "The Boss" && people.others.size() == 1 &&
+                people.others[0].outfit == OutfitBricks::WOMAN_CIVILIAN && left.size() == 1,
+            "everyone alive should be an NPC in place of their meshes, and a target only when the mission says so");
+        boss.isTarget = false;
+        boss.name = "CHAR_Boss_TARGET";
+        left = everyone;
+        people = BrickModExport::takePeople(left, rigged, {boss, vendor});
+        check(people.targets.size() == 1 && people.others.size() == 1,
+            "someone named a target should be one when the mission doesn't say who is");
+
+        GlacierCampaign::Campaign campaign;
+        campaign.others = people.others;
+        campaign.modId = "NavKit.HMATest";
+        campaign.modName = "Test \"1\"";
+        campaign.sourceGame = Scene::GAME_HMA;
+        campaign.sourceGameName = "Hitman: Absolution";
+        campaign.name = "Test";
+        campaign.sceneLoadPath = GlacierBrick::sceneLoadPath("Test");
+        campaign.targets = targets;
+        campaign.pictures = {GlacierCampaign::TILE_PICTURE, GlacierCampaign::targetPicture(0)};
+        const GlacierBrick::Mission mission = GlacierCampaign::mission(campaign);
+        const std::map<std::string, std::string> files = GlacierCampaign::files(campaign);
+        const std::string content = "content/super/";
+        const std::string planning = content + mission.planningContract + ".JSON";
+        simdjson::dom::parser parser;
+        simdjson::dom::element read;
+        for (const auto& [file, text] : files) {
+            check(file.ends_with(".js") || parser.parse(text).get(read) == simdjson::SUCCESS,
+                "the campaign's " + file + " should be JSON: " + text);
+        }
+        check(files.size() == 7 && files.contains(planning) &&
+                files.contains(content + "storyconfig.JSON.patch.json") &&
+                files.contains(content + "menumapsetup_s2.entity.patch.json"),
+            "the campaign should be in the menu, with a map to plan the mission on");
+
+        const std::string contract = files.at(content + "test.contract.json");
+        check(parser.parse(contract).get(read) == simdjson::SUCCESS &&
+                std::string_view(read["Metadata"]["ScenePath"]) == campaign.sceneLoadPath,
+            "the contract should load the scene: " + contract);
+        const std::string contractId{std::string_view(read["Metadata"]["Id"])};
+        const simdjson::dom::element objective = read["Data"]["Objectives"].at(0);
+        check(std::regex_match(contractId, uuid) && read["Data"]["Objectives"].get_array().size() == 1 &&
+                std::string_view(objective["SuccessEvent"]["EventValues"]["RepositoryId"]) == targets[0].repositoryId &&
+                std::string_view(objective["Image"]).ends_with("/target_1.jpg") &&
+                std::string_view(read["Data"]["Entrances"].at(0)) == mission.entranceId,
+            "the contract should be to kill the target: " + contract);
+        check(files.at(content + "storyconfig.JSON.patch.json").find(contractId) != std::string::npos,
+            "the menu's campaign should have the contract");
+        const std::string repository = files.at(content + "test.repository.json");
+        check(parser.parse(repository).get(read) == simdjson::SUCCESS && !read[mission.entranceId].error() &&
+                std::string_view(read[targets[0].repositoryId]["Outfit"]) == OutfitBricks::SUIT &&
+                !read[people.others[0].repositoryId].error() &&
+                std::string_view(read[mission.entranceId]["Image"]).find("navkit") == std::string_view::npos,
+            "the repository should have the target and the start, whose picture wasn't rendered: " + repository);
+        const std::string plugin = files.at("NavKit.HMATest.plugin.js");
+        check(plugin.find("contributeCampaigns") != std::string::npos &&
+                plugin.find("genSingleMissionFunc(\"" + contractId + "\"") != std::string::npos,
+            "Peacock's plugin should have the campaign: " + plugin);
+        // Peacock can't show the page of the agency pickups of a scene that it has no list of.
+        check(plugin.find("configs[\"AgencyPickups\"]") != std::string::npos,
+            "Peacock's plugin should have the scene's agency pickups, though there are none: " + plugin);
+        const std::string manifest = GlacierBrick::smfManifestJson(
+            campaign.modId, campaign.modName, "A test", GlacierCampaign::manifestData(campaign));
+        check(parser.parse(manifest).get(read) == simdjson::SUCCESS &&
+                std::string_view(read["data"]["peacockPlugins"].at(0)) == "NavKit.HMATest.plugin.js" &&
+                std::string_view(read["data"]["blobFolders"].at(0)) == "blobs" &&
+                std::string_view(read["data"]["localisation"]["UI_NAVKIT_HMA_TEST_TITLE"]["english"]) == "Test",
+            "the manifest should have the campaign's plugin, pictures and texts: " + manifest);
+        campaign.modId = "NavKit.HMAOther";
+        campaign.targets.clear();
+        const std::map<std::string, std::string> others = GlacierCampaign::files(campaign);
+        check(others.at(content + "test.contract.json").find(contractId) == std::string::npos &&
+                parser.parse(others.at(content + "test.contract.json")).get(read) == simdjson::SUCCESS &&
+                read["Data"]["Objectives"].get_array().size() == 0,
+            "another mod's contract should have an ID of its own, and no objectives without targets");
+    }
+
+    void testBrickNpcs() {
+        Json::Actor hero;
+        hero.actorName = "Agent 47";
+        hero.outfit = OutfitBricks::SUIT;
+        Json::Actor guard;
+        guard.id = "00000000000000f1";
+        guard.name = "Guard_01";
+        guard.actorName = "Ann Example";
+        guard.outfit = "2BDD2A3D-83F9-4F9E-891B-C5F64ECF6771";
+        guard.charset = 2;
+        guard.variation = 1;
+        guard.transform.x = {1.0f, 0.0f, 0.0f};
+        guard.transform.y = {0.0f, 1.0f, 0.0f};
+        guard.transform.z = {0.0f, 0.0f, 1.0f};
+        guard.transform.t = {3.0f, 4.0f, 5.0f};
+        Json::Actor undressed = guard;
+        undressed.outfit.clear();
+        Json::Actor twin = guard;
+        twin.transform.t.x = 9.0f;
+        GlacierBrick::Scene scene;
+        scene.npcs = GlacierBrick::npcsOf({hero, guard, undressed, twin});
+        check(scene.npcs.size() == 2 && scene.npcs[0].outfit == OutfitBricks::SUIT && scene.npcs[0].charset == 2 &&
+                scene.npcs[0].repositoryId != scene.npcs[1].repositoryId,
+            "everyone but 47 who wears something should be an NPC, with an ID of their own");
+        Json::Mesh body;
+        body.primHash = "01AB34CD56EF7890";
+        body.entity.id = "00000000000000d1";
+        body.entity.name = "Body";
+        scene.meshes = {body};
+        GlacierBrick::Resources resources;
+        resources.prims[body.primHash] = "[assembly:/body.prim].pc_prim";
+        resources.outfitBricks = {OutfitBricks::SUIT_BRICK};
+        const std::string unrigged = GlacierBrick::build(scene, resources, "Test").json;
+        resources.riggedPrims = {body.primHash};
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        simdjson::dom::parser parser;
+        simdjson::dom::element read;
+        check(parser.parse(result.json).get(read) == simdjson::SUCCESS && result.npcCount == 2,
+            "a brick with NPCs should be JSON");
+        size_t npcs = 0;
+        size_t linked = 0;
+        for (const auto [id, entity] : read["subEntities"].get_object()) {
+            const std::string_view factory = entity["factory"];
+            npcs += factory.find("npcactor.entitytemplate") != std::string_view::npos ? 1 : 0;
+            linked += factory.find("zlinkedentity") != std::string_view::npos ? 1 : 0;
+        }
+        check(npcs == 2 && linked == 1 && unrigged.find("zlinkedentity") == std::string::npos,
+            "the brick should have the NPCs, and only a mesh with a rig should be linked");
+        check(result.json.find(scene.npcs[0].repositoryId) != std::string::npos &&
+                result.json.find(OutfitBricks::SUIT_BRICK) != std::string::npos,
+            "an NPC should have their repository ID, and the brick of their outfit");
+    }
+
+    void testOutfitBricks() {
+        const std::vector<std::string> all = OutfitBricks::all();
+        check(std::set(all.begin(), all.end()).size() == all.size() &&
+                std::ranges::find(all, OutfitBricks::SUIT_BRICK) != all.end(),
+            "the outfit bricks should each be listed once, the suits' among them");
+        // A repository ID's first three groups are little-endian numbers in the game's files.
+        std::vector<uint8_t> brick{0, 0, 0, 0, 0x3d, 0x2a, 0xdd, 0x2b, 0xf9, 0x83, 0x9e, 0x4f, 0x89, 0x1b, 0xc5, 0xf6,
+            0x4e, 0xcf, 0x67, 0x71, 0, 0, 0, 0};
+        check(OutfitBricks::hasOutfit(brick, OutfitBricks::SUIT) &&
+                !OutfitBricks::hasOutfit(brick, OutfitBricks::WOMANS_SUIT) &&
+                !OutfitBricks::hasOutfit({}, OutfitBricks::SUIT),
+            "a brick should have the outfits whose IDs are in it");
+    }
+
     void testGlacierBrickConvertedPrims() {
         check(GlacierBrick::convertedPrimPath(GlacierBrick::GAME_KNT, "01AB34CD56EF7890") ==
                 "[assembly:/_pro/scenes/navkit/knt/prims/01ab34cd56ef7890.prim].pc_prim",
@@ -938,14 +1136,9 @@ namespace {
                 std::string_view(read["frameworkVersion"]).starts_with("3.") && read["url"].is_null() &&
                 std::string_view(read["data"]["contentFolders"].at(0)) == "content",
             "the manifest should be SMF v3's: " + manifest);
-        const std::string scenePath = GlacierBrick::sceneLoadPath("Test");
-        const std::string contract = GlacierBrick::smfContractJson("NavKit.KNTTest", "Test", scenePath);
-        check(manifestParser.parse(contract).get(read) == simdjson::SUCCESS &&
-                std::string_view(read["Metadata"]["ScenePath"]) == scenePath &&
-                std::regex_match(std::string(std::string_view(read["Metadata"]["Id"])),
-                    std::regex("[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}")) &&
-                contract != GlacierBrick::smfContractJson("NavKit.KNTOther", "Test", scenePath),
-            "the contract should load the scene, with an ID of its own: " + contract);
+        testCampaign();
+        testBrickNpcs();
+        testOutfitBricks();
         const std::regex idPattern("^[a-zA-Z0-9]+\\.[A-Z0-9][a-zA-Z0-9]*$"); // SMF v3's
         for (const char* name : {"museum", "My Museum-2", "47's flat"}) {
             check(std::regex_match(BrickModExport::modId(name, Scene::GAME_KNT), idPattern),

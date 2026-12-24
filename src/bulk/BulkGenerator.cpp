@@ -1513,10 +1513,14 @@ namespace NavKit::Bulk {
                 for (const BuiltVoxl& voxl : voxls) {
                     builtVoxls[voxl.entityId] = voxl.resource.hash;
                 }
-                const GlacierBrick::Scene brickScene = BrickExport::brickScene(Scene::getInstance());
+                GlacierBrick::Scene brickScene = BrickExport::brickScene(Scene::getInstance());
                 const std::string brickName = slugify(mission.name);
-                const GlacierBrick::Result brick = GlacierBrick::build(
-                    brickScene, missionBrickResources(brickScene, resources, result.files, builtVoxls), brickName);
+                BrickExport::Outfits outfits = BrickExport::dressNpcs(brickScene.npcs, workDirectory / "outfit-bricks");
+                result.warnings.insert(result.warnings.end(), outfits.warnings.begin(), outfits.warnings.end());
+                GlacierBrick::Resources brickResources =
+                    missionBrickResources(brickScene, resources, result.files, builtVoxls);
+                brickResources.outfitBricks = std::move(outfits.bricks);
+                const GlacierBrick::Result brick = GlacierBrick::build(brickScene, brickResources, brickName);
                 std::filesystem::create_directories(brickDirectory);
                 const std::filesystem::path brickFile =
                     brickDirectory / (GlacierBrick::fileName(brickName) + ".entity.json");
@@ -1532,9 +1536,17 @@ namespace NavKit::Bulk {
                     sceneOut.close();
                     require(static_cast<bool>(sceneOut), "Could not write " + sceneFile.string() + ".");
                 }
+                if (!brickScene.npcs.empty()) {
+                    const std::filesystem::path repositoryFile =
+                        brickDirectory / (GlacierBrick::fileName(brickName) + ".repository.json");
+                    std::ofstream repositoryOut(repositoryFile, std::ios::binary | std::ios::trunc);
+                    repositoryOut << "{" << GlacierBrick::repositoryEntries(brickScene.npcs) << "}";
+                    repositoryOut.close();
+                    require(static_cast<bool>(repositoryOut), "Could not write " + repositoryFile.string() + ".");
+                }
                 result.warnings.insert(result.warnings.end(), brick.warnings.begin(), brick.warnings.end());
                 info() << "Wrote the brick " << brickFile.string() << " with " << brick.entityCount << " entities, "
-                       << brick.meshCount << " of them meshes.";
+                       << brick.meshCount << " of them meshes and " << brick.npcCount << " NPCs.";
             } catch (const std::exception& error) {
                 result.warnings.push_back(std::string("Could not write the brick: ") + error.what());
             }

@@ -1372,6 +1372,12 @@ void Json::Actor::readJson(simdjson::ondemand::object json) {
     if (bool value; json["alive"].get_bool().get(value) == simdjson::SUCCESS) {
         alive = value;
     }
+    if (int64_t value; json["actorType"].get_int64().get(value) == simdjson::SUCCESS) {
+        isGuard = value == 1;
+    }
+    if (bool value; json["isTarget"].get_bool().get(value) == simdjson::SUCCESS) {
+        isTarget = value;
+    }
     if (simdjson::ondemand::array meshesJson; json["meshes"].get_array().get(meshesJson) == simdjson::SUCCESS) {
         for (auto meshJson : meshesJson) {
             ActorMesh mesh;
@@ -1386,7 +1392,8 @@ void Json::Actor::writeJson(std::ostream& f) const {
     CrowdEntityIdentity::writeJson(f);
     transform.writeJson(f);
     f << R"(,"actorName":")" << escaped(actorName) << R"(","outfit":")" << escaped(outfit) << R"(","charset":)"
-      << charset << R"(,"variation":)" << variation << R"(,"alive":)" << (alive ? "true" : "false") << R"(,"meshes":[)";
+      << charset << R"(,"variation":)" << variation << R"(,"alive":)" << (alive ? "true" : "false")
+      << (isGuard ? R"(,"actorType":1)" : "") << (isTarget ? R"(,"isTarget":true)" : "") << R"(,"meshes":[)";
     for (size_t i = 0; i < meshes.size(); ++i) {
         f << (i ? "," : "");
         meshes[i].writeJson(f);

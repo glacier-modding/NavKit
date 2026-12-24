@@ -7,17 +7,21 @@
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
+#include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/Navp.h"
+#include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scda.h"
 #include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/Voxl.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
+#include "../../include/NavKit/util/OutfitBricks.h"
 #include "../../include/NavKit/util/ScatterData.h"
 
 #include <fstream>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 #include <algorithm>
@@ -87,15 +91,75 @@ GlacierBrick::Scene BrickExport::brickScene(const Scene& scene) {
     brick.crowds = scene.crowds;
     brick.voxelSpaces = scene.voxelSpaces;
     brick.scatters = scene.scatters;
+    if (scene.game == Scene::GAME_HM3) {
+        brick.npcs = GlacierBrick::npcsOf(scene.actors);
+    }
     brick.game = scene.game == Scene::GAME_KNT ? GlacierBrick::GAME_KNT : GlacierBrick::GAME_HM3;
     return brick;
+}
+
+BrickExport::Outfits BrickExport::dressNpcs(
+    std::vector<GlacierBrick::Npc>& npcs, const std::filesystem::path& workDirectory) {
+    Outfits outfits;
+    if (npcs.empty()) {
+        return outfits;
+    }
+    if (!Rpkg::canExtract() || Rpkg::gameVersion != Rpkg::GAME_HM3) {
+        outfits.warnings.emplace_back("HITMAN 3's files are not read, so NavKit doesn't know which bricks have the "
+                                      "outfits of the scene's NPCs. Set the Hitman directory in NavKit Settings.");
+        return outfits;
+    }
+    std::map<std::string, std::string> pathOfHash;
+    std::vector<std::string> hashes;
+    for (const std::string& path : OutfitBricks::all()) {
+        hashes.push_back(GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3));
+        pathOfHash[hashes.back()] = path;
+    }
+    std::filesystem::create_directories(workDirectory);
+    Rpkg::extractResourcesFromRpkgs(hashes, "TEMP", workDirectory);
+    std::set<std::string> wanted;
+    for (const GlacierBrick::Npc& npc : npcs) {
+        wanted.insert(npc.outfit);
+    }
+    std::set<std::string> found;
+    std::set<std::string> bricks;
+    for (const auto& [hash, path] : pathOfHash) {
+        std::ifstream file(workDirectory / (hash + ".TEMP"), std::ios::binary);
+        const std::vector<uint8_t> brick{std::istreambuf_iterator<char>(file), {}};
+        for (const std::string& outfit : wanted) {
+            if (!found.contains(outfit) && OutfitBricks::hasOutfit(brick, outfit)) {
+                found.insert(outfit);
+                bricks.insert(path);
+            }
+        }
+    }
+    size_t redressed = 0;
+    for (GlacierBrick::Npc& npc : npcs) {
+        if (!found.contains(npc.outfit)) {
+            npc.outfit = OutfitBricks::SUIT;
+            npc.charset = 0;
+            npc.variation = 0;
+            bricks.insert(OutfitBricks::SUIT_BRICK);
+            ++redressed;
+        }
+    }
+    if (redressed > 0) {
+        outfits.warnings.push_back("NavKit doesn't know which bricks have the outfits of " + std::to_string(redressed) +
+            " of the scene's " + std::to_string(npcs.size()) + " NPCs, so they wear a suit instead.");
+    }
+    outfits.bricks.assign(bricks.begin(), bricks.end());
+    return outfits;
 }
 
 BrickExport::Exported BrickExport::exportBrick(const std::filesystem::path& directory, const std::string& name) {
     std::filesystem::create_directories(directory);
     Exported exported;
-    const GlacierBrick::Scene brick = brickScene(Scene::getInstance());
+    GlacierBrick::Scene brick = brickScene(Scene::getInstance());
     GlacierBrick::Resources resources;
+    Outfits outfits =
+        dressNpcs(brick.npcs, std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "outfit-bricks");
+    resources.outfitBricks = std::move(outfits.bricks);
+    exported.warnings = std::move(outfits.warnings);
     resources.crowdMaps.resize(brick.crowds.size());
     resources.voxelData.resize(brick.voxelSpaces.size());
     resources.scatterData.resize(brick.scatters.size());
@@ -212,6 +276,12 @@ BrickExport::Exported BrickExport::exportBrick(const std::filesystem::path& dire
         exported.sceneFile = directory / ("scene_" + GlacierBrick::fileName(name) + ".entity.json");
         writeText(exported.sceneFile, result.sceneJson);
     }
+    if (!brick.npcs.empty()) {
+        // The game knows a person by their entry in its repository.
+        writeText(directory / (GlacierBrick::fileName(name) + ".repository.json"),
+            "{" + GlacierBrick::repositoryEntries(brick.npcs) + "}");
+    }
+    exported.npcCount = result.npcCount;
     exported.entityCount = result.entityCount;
     exported.meshCount = result.meshCount;
     exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
@@ -239,8 +309,9 @@ void BrickExport::handleExportBrickClicked() {
             for (const std::string& warning : exported.warnings) {
                 Logger::log(NK_WARN, "%s", warning.c_str());
             }
-            Logger::log(NK_INFO, "Exported brick '%s' with %zu entities, %zu of them meshes, and %zu resources.",
-                exported.brickFile.string().c_str(), exported.entityCount, exported.meshCount,
+            Logger::log(NK_INFO,
+                "Exported brick '%s' with %zu entities, %zu of them meshes and %zu NPCs, and %zu resources.",
+                exported.brickFile.string().c_str(), exported.entityCount, exported.meshCount, exported.npcCount,
                 exported.resourceFiles.size());
             if (!exported.sceneFile.empty()) {
                 Logger::log(NK_INFO,

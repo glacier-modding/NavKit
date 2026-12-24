@@ -22,6 +22,28 @@ namespace GlacierBrick {
     inline constexpr const char* GAME_KNT = "KNT";
     inline constexpr const char* GAME_HMA = "HMA";
 
+    /// A person of a HITMAN 3 brick, who stands where they are put.
+    struct Npc {
+        std::string id; // the scene's entity ID
+        std::string name; // the entity's
+        std::string actorName; // as the game shows it
+        /// The person's own ID in the game's repository, a UUID, which a contract names its targets by.
+        std::string repositoryId;
+        /// The repository ID of their outfit, which a brick of Resources::outfitBricks has.
+        std::string outfit;
+        int charset = 0;
+        int variation = 0;
+        Json::Transform transform{};
+    };
+
+    /// What a mission needs in its HITMAN 3 brick to be started, planned and left. The IDs are UUIDs.
+    struct Mission {
+        std::string entranceId;
+        std::string exitId;
+        /// The planning contract, a JSON resource, as a hash or IOI path.
+        std::string planningContract;
+    };
+
     /// What of a NavKit scene goes in the brick.
     struct Scene {
         std::vector<Json::Mesh> meshes;
@@ -38,6 +60,8 @@ namespace GlacierBrick {
         std::vector<Json::Crowd> crowds;
         std::vector<Json::VoxelSpace> voxelSpaces;
         std::vector<Json::Scatter> scatters;
+        std::vector<Npc> npcs; // of a HITMAN 3 brick
+        std::optional<Mission> mission; // of a HITMAN 3 brick; without it 47 can't leave
         /// Where 47 starts in a HITMAN 3 brick. Without it, 47 starts at the first PF seed point, which the navmesh
         /// grows from, so it is somewhere he can walk.
         std::optional<Json::PfSeedPoint> heroStart;
@@ -88,6 +112,11 @@ namespace GlacierBrick {
         std::map<std::string, std::string> alocs;
         /// The PRIMs, by their hash in the scene, that are not to be seen.
         std::set<std::string> hiddenPrims;
+        /// The PRIMs, by their hash in the scene, that are weighted to a bone rig, such as characters. HITMAN 3 draws
+        /// them only as linked entities. They have no collision, and stand as they are modelled.
+        std::set<std::string> riggedPrims;
+        /// The IOI paths of the game's bricks that have the outfits of Scene::npcs.
+        std::vector<std::string> outfitBricks;
         /// The ground of the scene's terrains, in a HITMAN 3 brick.
         std::vector<GroundTile> ground;
     };
@@ -99,6 +128,7 @@ namespace GlacierBrick {
         std::string sceneJson;
         size_t entityCount = 0;
         size_t meshCount = 0;
+        size_t npcCount = 0;
         /// The IOI paths of the game's own resources that the brick uses and that only some of the game's chunks have,
         /// which a mod with the brick has to bring into its own chunk: what its crowds of Hitman: Absolution's are made
         /// of.
@@ -111,8 +141,29 @@ namespace GlacierBrick {
     /// its first, as a crowd map gives a cell to the last group that is there.
     [[nodiscard]] Json::Crowd crowdWithEveryoneInGroups(Json::Crowd crowd);
 
+    /// Where 47 starts in the brick of @p scene, when it says so.
+    [[nodiscard]] std::optional<Json::PfSeedPoint> heroStart(const Scene& scene);
+
+    /// Whether a mesh named @p name is not seen in its game: one that hides what is behind it from the renderer, only
+    /// lights its surroundings, or only has collision. The scene doesn't say so in any other way.
+    [[nodiscard]] bool isHelperMesh(const std::string& name);
+
+    /// The NPCs of @p actors for the brick of a HITMAN 3 scene. 47, whom NavKitSDKMod sends too, isn't one.
+    [[nodiscard]] std::vector<Npc> npcsOf(const std::vector<Json::Actor>& actors);
+
+    /// The entries of @p npcs in the game's repository, for the .repository.json of a mod. @p image is the path of
+    /// their picture among the game's images, by their repository ID; one without has none.
+    [[nodiscard]] std::string repositoryEntries(
+        const std::vector<Npc>& npcs, const std::map<std::string, std::string>& images = {});
+
+    /// A UUID, of version 8 (custom), that is always the same for @p seed.
+    [[nodiscard]] std::string uuid(const std::string& seed);
+
     /// The brick of @p scene, named @p name, whose entities use @p resources.
     [[nodiscard]] Result build(const Scene& scene, const Resources& resources, const std::string& name);
+
+    /// An SMatrix43 as a planning contract has it: the nine numbers of its rotation, then its position.
+    [[nodiscard]] std::string planningTransform(const Json::PfSeedPoint& point);
 
     /// @p name as the file and folder names in the brick's IOI paths use it: lower case letters, digits and
     /// underscores, and "navkit" when nothing of it is left.
@@ -163,14 +214,10 @@ namespace GlacierBrick {
 
     /// The manifest.json of a Simple Mod Framework v3 mod for HITMAN 3, @p id and @p name, whose content folder
     /// "content" has a folder for each partition it adds to. It packs only what a scene that the
-    /// game loads uses, so the mod also needs smfContractJson.
-    [[nodiscard]] std::string smfManifestJson(
-        const std::string& id, const std::string& name, const std::string& description);
-
-    /// The .contract.json of the mod @p id, @p name, for the content folder of partition super: a mission without
-    /// objectives in the scene that loads from @p sceneLoadPath, which makes SMF v3 pack that scene.
-    [[nodiscard]] std::string smfContractJson(
-        const std::string& id, const std::string& name, const std::string& sceneLoadPath);
+    /// game loads uses, so the mod also needs a contract, as GlacierCampaign has. @p extraData is further members of
+    /// its "data", each after a comma.
+    [[nodiscard]] std::string smfManifestJson(const std::string& id, const std::string& name,
+        const std::string& description, const std::string& extraData = {});
 
     /// The .metadata.json of a resource for Simple Mod Framework v3, with its @p references: hashes or IOI paths, each
     /// with its flag as in a .meta.json.

@@ -12,13 +12,15 @@
 
 #include "../model/Json.h"
 #include "../util/GlacierBrick.h"
+#include "../util/GlacierCampaign.h"
 
 /// Exports the loaded scene, from its source game, as a Simple Mod Framework mod for a target game: a Glacier brick
 /// whose meshes show the source game's PRIMs converted to the target game's, with their materials and textures, the
-/// ground of the source game's terrains, the loaded navmesh as the target game's
-/// NAVP, and the scene that loads the brick. Games are named as Scene names them: Scene::GAME_HM3 (HITMAN World of
-/// Assassination), Scene::GAME_KNT (007 First Light) and Scene::GAME_HMA (Hitman: Absolution). NavKit converts from 007
-/// First Light and Hitman: Absolution to HITMAN 3 so far: canConvert says which pairs it can.
+/// ground of the source game's terrains, the loaded navmesh as the target game's NAVP, the scene that loads the brick,
+/// and a campaign of one mission in it, with a Peacock plugin, to play it from the game's menu. Games are named as
+/// Scene names them: Scene::GAME_HM3 (HITMAN World of Assassination), Scene::GAME_KNT (007 First Light) and
+/// Scene::GAME_HMA (Hitman: Absolution). NavKit converts from 007 First Light and Hitman: Absolution to HITMAN 3 so
+/// far: canConvert says which pairs it can.
 class BrickModExport {
 public:
     static BrickModExport& getInstance() {
@@ -58,6 +60,10 @@ public:
         size_t groundTiles = 0;
         size_t meshCount = 0;
         size_t crowds = 0;
+        size_t rigs = 0; // bone rigs of weighted PRIMs
+        size_t targets = 0;
+        size_t npcs = 0; // the targets among them
+        size_t pictures = 0; // rendered for the campaign
         std::vector<std::string> warnings;
     };
 
@@ -114,6 +120,31 @@ public:
     /// tests run it their own way.
     std::function<bool(const std::vector<std::string>& arguments, const std::filesystem::path& logFile)> runBlender;
 
+    /// Runs Blender with runBlender, or NavKit's CommandRunner without it.
+    bool runBlenderWith(const std::vector<std::string>& arguments, const std::filesystem::path& logFile) const;
+
+    /// Renders the pictures of @p campaign that it can from the loaded scene to @p folder, as <picture's name>.jpg, and
+    /// returns their names. Set by the NavKit program, which has a 3D view; without it a campaign has none of its own.
+    /// Called on the exporting thread.
+    std::function<std::set<std::string>(const GlacierCampaign::Campaign& campaign, const std::filesystem::path& folder)>
+        renderPictures;
+
+    /// Takes the targets of a Hitman: Absolution mission out of @p meshes, and 47 himself, and returns the people that
+    /// HITMAN 3 has in the targets' places: those meshes of @p riggedPrims that are named a target. HITMAN 3 has no
+    /// one who looks like them, so they wear one of its suits.
+    [[nodiscard]] static std::vector<GlacierBrick::Npc> takeTargets(
+        std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims);
+
+    struct People {
+        std::vector<GlacierBrick::Npc> targets;
+        std::vector<GlacierBrick::Npc> others;
+    };
+
+    /// As takeTargets, for a scene whose @p actors NavKitSDKMod sent: everyone in it who is alive becomes an NPC, in
+    /// HITMAN 3's clothes for what they are. The targets are those that the mission says are, or else is named one.
+    [[nodiscard]] static People takePeople(std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims,
+        const std::vector<Json::Actor>& actors);
+
     /// Deploys the exported mod with Simple Mod Framework and starts its scene in the target game, in the background.
     /// Set by the NavKit program, which has the Bulk Generation Tool's game pipeline.
     std::function<void(const Exported&)> deployAndPlay;
@@ -134,11 +165,18 @@ private:
         std::map<std::string, std::string> paths;
         /// Those, by the same hashes, whose materials are all light effects.
         std::set<std::string> lightEffects;
+        /// Those, by the same hashes, that are weighted to a bone rig.
+        std::set<std::string> rigged;
+        size_t rigs = 0;
         size_t converted = 0;
         size_t notConverted = 0;
         size_t textures = 0;
         std::vector<std::string> warnings;
     };
+
+    /// Renders the pictures of @p campaign into the mod, and lists them in it.
+    void writePictures(
+        GlacierCampaign::Campaign& campaign, const std::filesystem::path& modDirectory, Exported& exported);
 
     struct Collision {
         /// The converted ALOCs' IOI paths, by the scene's ALOC hashes as they are written in the scene.

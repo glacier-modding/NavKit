@@ -22,6 +22,7 @@ set(MODULE_SOURCES
         module/GameConnection.cpp
         module/Gfxf.cpp
         module/BrickModExport.cpp
+        module/CampaignPictures.cpp
         module/Grid.cpp
         module/Gui.cpp
         module/HelpViewer.cpp
@@ -67,6 +68,8 @@ set(UTIL_SOURCES
         util/FilteredListPicker.cpp
         util/FirstLightMaterials.cpp
         util/GlacierBrick.cpp
+        util/GlacierCampaign.cpp
+        util/OutfitBricks.cpp
         util/GlacierMaterial.cpp
         util/GlacierTexture.cpp
         util/GfxMapAlignment.cpp

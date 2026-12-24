@@ -21,12 +21,16 @@
  */
 #include <SDL.h>
 #include <cpptrace/from_current.hpp>
+#include <wx/app.h>
 #include <wx/process.h>
 #include <wx/utils.h>
 
 #include <charconv>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,6 +39,7 @@
 #include "../include/NavKit/bulk/LivePipeline.h"
 #include "../include/NavKit/module/Airg.h"
 #include "../include/NavKit/module/BrickModExport.h"
+#include "../include/NavKit/module/CampaignPictures.h"
 #include "../include/NavKit/module/Gui.h"
 #include "../include/NavKit/module/Gfxf.h"
 #include "../include/NavKit/module/InputHandler.h"
@@ -70,6 +75,35 @@ void runFrameIteration() {
     Project::getInstance().update();
     Renderer::getInstance().finalizeFrame();
 }
+
+namespace {
+    // Runs @p work, for another thread, on this program's main thread, which has the OpenGL context.
+    void runOnRenderThread(const std::function<void()>& work) {
+        const auto done = std::make_shared<std::promise<void>>();
+        std::future<void> future = done->get_future();
+        if (!wxTheApp) {
+            throw std::runtime_error("NavKit is closing");
+        }
+        wxTheApp->CallAfter([done, &work] {
+            try {
+                if (!makeRenderContextCurrent()) {
+                    throw std::runtime_error("the 3D view has no OpenGL context");
+                }
+                work();
+                done->set_value();
+            } catch (...) {
+                done->set_exception(std::current_exception());
+            }
+        });
+        // work is this function's until it is done, so there is no giving up on it while NavKit runs.
+        while (future.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready) {
+            if (!wxTheApp) {
+                throw std::runtime_error("NavKit is closing");
+            }
+        }
+        future.get();
+    }
+} // namespace
 
 bool mainLoopIteration() {
     processWxEvents();
@@ -160,6 +194,16 @@ int SDL_main(const int argc, char** argv) {
                     Logger::log(NK_ERROR, "Could not start the mod's scene in HITMAN 3: %s", error.what());
                 }
             });
+        };
+        // The campaign's pictures are drawn between two frames, as the OpenGL context is this thread's.
+        BrickModExport::getInstance().renderPictures = [](const GlacierCampaign::Campaign& campaign,
+                                                           const std::filesystem::path& folder) {
+            const std::filesystem::path work = std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) /
+                "brick-mods" / "campaign-pictures";
+            return CampaignPictures::render(campaign, folder, work, runOnRenderThread,
+                [](const std::vector<std::string>& arguments, const std::filesystem::path& logFile) {
+                    return BrickModExport::getInstance().runBlenderWith(arguments, logFile);
+                });
         };
         RecentFiles::getInstance().load();
         RecentFiles::getInstance().updateMenu();

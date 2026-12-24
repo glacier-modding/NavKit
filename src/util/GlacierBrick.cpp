@@ -116,6 +116,8 @@ namespace {
     constexpr const char* OUTSIDE_FOLDER = "abcd0b045d13d43f";
     constexpr const char* LEVEL_VOLUMES_FOLDER = "abcd02f53140fce7";
     constexpr const char* NPCS_FOLDER = "abcde92f2c09c134";
+    constexpr const char* EXITS_FOLDER = "abcd56b67c5c3bc1";
+    constexpr const char* MAPS_FOLDER = "abcdb8a050d68c57";
     constexpr const char* HERO_FOLDER = "abcd2834d407e232";
     constexpr const char* STARTING_LOCATIONS_FOLDER = "abcd7f3d8a81df6a";
     constexpr const char* PHYSICS_FOLDER = "abcd18ecb43f18d5";
@@ -165,6 +167,9 @@ namespace {
     constexpr const char* AGENT47_TEMPLATE =
         "[assembly:/_pro/characters/templates/hero/agent47/agent47.template?/agent47_default.entitytemplate]";
     constexpr const char* HERO_SPAWN_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/herospawn.entitytemplate]";
+    constexpr const char* EXIT_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/exit_pushbutton.entitytemplate]";
+    constexpr const char* MENU_MAP_TEMPLATE = "[assembly:/templates/ui/mapmarkup.template?/menumap.entitytemplate]";
+    constexpr const char* NPC_TEMPLATE = "[assembly:/templates/gameplay/ai2/actors.template?/npcactor.entitytemplate]";
     constexpr const char* PHYSICS_WORLD_TEMPLATE =
         "[assembly:/_pro/effects/templates/logic/fx_logic_physicsworld.template?/fx_logic_physicsworld.entitytemplate]";
     constexpr const char* SKY_TEMPLATE =
@@ -243,16 +248,6 @@ namespace {
         return value;
     }
 
-    /// Whether a First Light mesh named @p name is not seen there: one that hides what is behind it from the renderer,
-    /// only lights its surroundings, or only has collision. The scene doesn't say so in any other way.
-    bool isHelperMesh(const std::string& name) {
-        const std::string lowerName = lower(name);
-        // The shape of an effect, such as fx_box_1m, has a plain material until the game gives it the effect's.
-        return lowerName.starts_with("fx_") ||
-            std::ranges::any_of(std::array{"occluder_", "_gi_only", "invis_col"},
-                [&](const char* part) { return lowerName.find(part) != std::string::npos; });
-    }
-
     bool isEntityId(const std::string& id) {
         return id.size() == 16 && std::ranges::all_of(id, [](const unsigned char c) { return std::isxdigit(c); });
     }
@@ -322,9 +317,9 @@ namespace {
         glm::vec3 position{0.0f};
     };
 
-    Property transformProperty(const Placement& placement) {
+    Property transformProperty(const Placement& placement, const std::string& name = "m_mTransform") {
         const std::array<float, 3> rotation = GlacierBrick::qnRotation(placement.rotation);
-        return {"m_mTransform", "SMatrix43",
+        return {name, "SMatrix43",
             R"({"rotation":)" + vector3(rotation[0], rotation[1], rotation[2]) + R"(,"position":)" +
                 vector3(placement.position) + "}"};
     }
@@ -344,6 +339,11 @@ namespace {
 
     Property resourceProperty(const std::string& name, const std::string& resource) {
         return {name, "ZRuntimeResourceID", R"({"id":)" + quoted(resource) + R"(,"type":"normal"})"};
+    }
+
+    // Such as a repository ID.
+    Property guidProperty(const std::string& name, const std::string& uuid) {
+        return {name, "ZGuid", quoted(uuid)};
     }
 
     Property floatProperty(const std::string& name, const float value) {
@@ -640,25 +640,78 @@ namespace GlacierBrick {
         return convertedPath(sourceGame, "prims", primHash, "prim", "pc_prim");
     }
 
-    std::string smfManifestJson(const std::string& id, const std::string& name, const std::string& description) {
+    std::string smfManifestJson(
+        const std::string& id, const std::string& name, const std::string& description, const std::string& extraData) {
         return R"({"id":)" + quoted(id) + R"(,"name":)" + quoted(name) + R"(,"description":)" + quoted(description) +
             R"(,"authors":["NavKit"],"version":"1.0.0","frameworkVersion":"3.0.0-rc.30","url":null,)" +
-            R"("conditions":{"supportedGames":["h3"]},"data":{"contentFolders":["content"]}})";
+            R"("conditions":{"supportedGames":["h3"]},"data":{"contentFolders":["content"])" + extraData + "}}";
     }
 
-    std::string smfContractJson(const std::string& id, const std::string& name, const std::string& sceneLoadPath) {
-        // A mod's contract keeps its ID, a version 8 (custom) UUID of the mod's.
-        std::string hex = lower(pathHash(id + "/contract/a", GAME_HM3).substr(2) +
-            pathHash(id + "/contract/b", GAME_HM3).substr(2) + pathHash(id + "/contract/c", GAME_HM3).substr(12));
+    std::string uuid(const std::string& seed) {
+        std::string hex = lower(pathHash(seed + "/a", GAME_HM3).substr(2) + pathHash(seed + "/b", GAME_HM3).substr(2) +
+            pathHash(seed + "/c", GAME_HM3).substr(12));
         hex[12] = '8';
         hex[16] = 'a';
-        const std::string uuid = hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" +
-            hex.substr(16, 4) + "-" + hex.substr(20, 12);
-        return R"({"Data":{"Objectives":[],"Bricks":[]},"Metadata":{"Id":")" + uuid + R"(","Title":)" + quoted(name) +
-            R"(,"ScenePath":)" + quoted(sceneLoadPath) +
-            R"(,"Location":"LOCATION_PARENT_ICA_FACILITY","Type":"mission","Release":"3.0.0 Release",)" +
-            R"("CreatorUserId":"fadb923c-e6bb-4283-a537-eb4d1150262e","CreationTimestamp":"2026-01-01T00:00:00.0Z",)" +
-            R"("LastUpdate":"2026-01-01T00:00:00.0Z","Entitlements":[]},"UserData":{}})";
+        return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" +
+            hex.substr(20, 12);
+    }
+
+    std::optional<Json::PfSeedPoint> heroStart(const Scene& scene) {
+        if (scene.heroStart) {
+            return scene.heroStart;
+        }
+        return scene.pfSeedPoints.empty() ? std::nullopt : std::optional(scene.pfSeedPoints.front());
+    }
+
+    bool isHelperMesh(const std::string& name) {
+        const std::string lowerName = lower(name);
+        // The shape of an effect, such as fx_box_1m, has a plain material until the game gives it the effect's. One of
+        // Absolution's ShotActivateHack boxes notices the shots at a lantern in it.
+        return lowerName.starts_with("fx_") || lowerName.starts_with("shotactivatehack") ||
+            std::ranges::any_of(std::array{"occluder_", "_gi_only", "invis_col"},
+                [&](const char* part) { return lowerName.find(part) != std::string::npos; });
+    }
+
+    std::vector<Npc> npcsOf(const std::vector<Json::Actor>& actors) {
+        std::vector<Npc> npcs;
+        for (size_t index = 0; index < actors.size(); ++index) {
+            const Json::Actor& actor = actors[index];
+            if (actor.actorName == "Agent 47" || actor.outfit.empty()) {
+                continue;
+            }
+            // The entities of a template that the scene has several of share their IDs.
+            const std::string seed = "navkit/npc/" + lower(actor.id) + "/" + actor.actorName + "/" +
+                vector3(actor.transform.t.x, actor.transform.t.y, actor.transform.t.z);
+            npcs.push_back({actor.id, actor.name, actor.actorName, uuid(seed), lower(actor.outfit), actor.charset,
+                actor.variation, actor.transform});
+        }
+        return npcs;
+    }
+
+    std::string repositoryEntries(const std::vector<Npc>& npcs, const std::map<std::string, std::string>& images) {
+        std::string json;
+        for (const Npc& npc : npcs) {
+            const auto found = images.find(npc.repositoryId);
+            const std::string image = quoted(found == images.end() ? "" : found->second);
+            const std::string name = quoted(displayName(npc.actorName, displayName(npc.name, "NPC")));
+            json += (json.empty() ? "" : ",") + quoted(npc.repositoryId) + R"(:{"CharacterSetIndex":)" +
+                std::to_string(npc.charset) + R"(,"Description":)" + name +
+                R"(,"Description_LOC":"actor_description","Image":)" + image + R"(,"Name":)" + name + R"(,"Outfit":)" +
+                quoted(npc.outfit) + R"(,"OutfitVariationIndex":)" + std::to_string(npc.variation) + R"(,"Tile":)" +
+                image + "}";
+        }
+        return json;
+    }
+
+    std::string planningTransform(const Json::PfSeedPoint& point) {
+        const Placement placement = placementOf(point.pos, point.rotation);
+        std::string text;
+        for (int axis = 0; axis < 3; ++axis) {
+            for (int row = 0; row < 3; ++row) {
+                text += number(placement.rotation[axis][row]) + ", ";
+            }
+        }
+        return text + number(point.pos.x) + ", " + number(point.pos.y) + ", " + number(point.pos.z);
     }
 
     Json::Crowd crowdWithEveryoneInGroups(Json::Crowd crowd) {
@@ -862,6 +915,7 @@ namespace GlacierBrick {
             std::string blueprint = mesh.blueprint;
             const std::string* convertedPrim = nullptr;
             const std::string* convertedAloc = nullptr;
+            const bool isRigged = resources.riggedPrims.contains(mesh.primHash);
             if (convertedMeshes) {
                 const auto found = resources.prims.find(mesh.primHash);
                 if (found == resources.prims.end()) {
@@ -869,12 +923,16 @@ namespace GlacierBrick {
                     continue;
                 }
                 convertedPrim = &found->second;
-                if (const auto aloc = resources.alocs.find(mesh.alocHash); aloc != resources.alocs.end()) {
+                if (const auto aloc = resources.alocs.find(mesh.alocHash); aloc != resources.alocs.end() && !isRigged) {
                     convertedAloc = &aloc->second;
                 }
                 const char* geometry = convertedAloc ? COLLISION_GEOMETRY : GEOMETRY_TEMPLATE;
                 factory = assemblyTemplate(geometry, "pc_entitytype");
                 blueprint = assemblyTemplate(geometry, "pc_entityblueprint");
+                if (isRigged) {
+                    factory = moduleFactory("zlinkedentity", scene.game);
+                    blueprint = moduleBlueprint("zlinkedentity", scene.game);
+                }
             } else if (mesh.factory.empty() || mesh.blueprint.empty()) {
                 ++meshesWithoutTemplate;
                 continue;
@@ -1386,6 +1444,30 @@ namespace GlacierBrick {
             entities.push_back(std::move(entity));
         }
 
+        // NPCs, dressed by the outfit bricks that the brick loads.
+        for (size_t index = 0; index < (isKnt ? 0 : scene.npcs.size()); ++index) {
+            const Npc& npc = scene.npcs[index];
+            BrickEntity entity{ids.take(npc.id, "npc:" + std::to_string(index)), NPCS_FOLDER,
+                displayName(npc.name, displayName(npc.actorName, "NPC " + std::to_string(index + 1))),
+                assemblyTemplate(NPC_TEMPLATE, "pc_entitytype"), assemblyTemplate(NPC_TEMPLATE, "pc_entityblueprint")};
+            entity.properties = {transformProperty(placementOf(npc.transform)),
+                guidProperty("RepositoryId", npc.repositoryId), {"m_sActorName", "ZString", quoted(npc.actorName)},
+                guidProperty("m_OutfitRepositoryID", npc.outfit),
+                {"m_nOutfitVariation", "int32", std::to_string(npc.variation)},
+                {"m_nOutfitCharset", "int32", std::to_string(npc.charset)},
+                {"m_eRequiredVoiceVariation", "EActorVoiceVariation", quoted("eAVV_Undefined")},
+                referencesProperty("m_InventoryItemKeys", {}, false), referencesProperty("m_aEnforcedOutfits", {}),
+                referenceProperty("m_eidParent", ROOT_ID, true)};
+            entity.extra = R"(,"subsets":{"AudioEmitters":[")" + std::string(ROOT_ID) + R"("],"Replicable":[")" +
+                std::string(ROOT_ID) + R"("]})";
+            entities.push_back(std::move(entity));
+            ++result.npcCount;
+        }
+        if (isKnt && !scene.npcs.empty()) {
+            result.warnings.push_back(
+                "NavKit doesn't know 007 First Light's NPC template, so its NPCs are not in the brick.");
+        }
+
         // What a HITMAN 3 scene needs to be played, as the Custom Scenes maps have it: 47 and where he starts, the
         // physics world, and light, sky and postfilters to see by. First Light's are not known to NavKit.
         std::vector<std::string> externalScenes;
@@ -1394,11 +1476,13 @@ namespace GlacierBrick {
                                       "the brick has none and can't be played as a scene on its own.");
         } else {
             externalScenes.assign(std::begin(HM3_ESSENTIAL_BRICKS), std::end(HM3_ESSENTIAL_BRICKS));
+            if (!scene.npcs.empty()) {
+                externalScenes.insert(
+                    externalScenes.end(), resources.outfitBricks.begin(), resources.outfitBricks.end());
+            }
             Placement start;
-            if (scene.heroStart) {
-                start = placementOf(scene.heroStart->pos, scene.heroStart->rotation);
-            } else if (!scene.pfSeedPoints.empty()) {
-                start = placementOf(scene.pfSeedPoints.front().pos, scene.pfSeedPoints.front().rotation);
+            if (const std::optional<Json::PfSeedPoint> sceneStart = heroStart(scene)) {
+                start = placementOf(sceneStart->pos, sceneStart->rotation);
             } else if (!pfBoxes.empty() && isIncludeBox(pfBoxes.front())) {
                 start.position = {pfBoxes.front().pos.x, pfBoxes.front().pos.y, pfBoxes.front().pos.z};
                 result.warnings.push_back("The scene has no PF seed point, so 47 starts in the middle of its include "
@@ -1417,7 +1501,30 @@ namespace GlacierBrick {
                 assemblyTemplate(HERO_SPAWN_TEMPLATE, "pc_entitytype"),
                 assemblyTemplate(HERO_SPAWN_TEMPLATE, "pc_entityblueprint")};
             spawn.properties = {transformProperty(start), boolProperty("m_bDefaultHeroSpawn", true)};
+            if (scene.mission) {
+                spawn.properties.push_back(guidProperty("m_sId", scene.mission->entranceId));
+                spawn.properties.push_back(referenceProperty("m_eidParent", ROOT_ID, true));
+            }
             entities.push_back(std::move(spawn));
+            if (scene.mission) {
+                // 47 leaves where he came in, the one place that is surely in his reach.
+                const std::string exitId = ids.take({}, "exit");
+                BrickEntity exit{exitId, EXITS_FOLDER, "Exit", assemblyTemplate(EXIT_TEMPLATE, "pc_entitytype"),
+                    assemblyTemplate(EXIT_TEMPLATE, "pc_entityblueprint")};
+                exit.properties = {transformProperty(start), guidProperty("m_sId", scene.mission->exitId),
+                    boolProperty("Show3dExitSpatial", true),
+                    transformProperty({glm::mat3(1.0f), {0.07f, -0.82f, -0.34f}}, "m_mTransforminteraction"),
+                    transformProperty({glm::mat3(1.0f), {0.0f, 0.0f, 1.27f}}, "m_mTransformprompt"),
+                    transformProperty({glm::mat3(1.0f), {0.0f, 0.0f, 1.62f}}, "m_mTransformexiticon"),
+                    referenceProperty("m_eidParent", ROOT_ID, true)};
+                exit.extra = R"(,"events":{"ExitActivated":{"Manual_Exit_Trigger":[)" + quoted(exitId) + "]}}";
+                entities.push_back(std::move(exit));
+                BrickEntity map{ids.take({}, "menumap"), MAPS_FOLDER, "MenuMap",
+                    assemblyTemplate(MENU_MAP_TEMPLATE, "pc_entitytype"),
+                    assemblyTemplate(MENU_MAP_TEMPLATE, "pc_entityblueprint")};
+                map.properties = {resourceProperty("m_pMetaDataResource", scene.mission->planningContract)};
+                entities.push_back(std::move(map));
+            }
 
             const std::string worldBoundsId = ids.take({}, "worldbounds");
             BrickEntity worldBounds{worldBoundsId, PHYSICS_FOLDER, "VolumeBox_WorldBounds",

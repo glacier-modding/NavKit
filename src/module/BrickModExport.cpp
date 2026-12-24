@@ -19,12 +19,15 @@
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FirstLightMaterials.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
+#include "../../include/NavKit/util/GlacierCampaign.h"
 #include "../../include/NavKit/util/GlacierMaterial.h"
 #include "../../include/NavKit/util/HitmanResources.h"
+#include "../../include/NavKit/util/OutfitBricks.h"
 #include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavKit/util/Threading.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -54,7 +57,9 @@ namespace {
     }
 
     struct Converted {
-        std::map<std::string, size_t> materialSlots; // by the First Light PRIM's hash
+        std::map<std::string, size_t> slots; // how many resources a PRIM uses, by its hash in the source game
+        std::map<std::string, size_t> rigSlots; // which of them is its bone rig, for the weighted ones
+        std::set<std::string> rigs;
         std::vector<std::string> failures;
     };
 
@@ -74,7 +79,12 @@ namespace {
             if (tag == "NAVKIT_PRIM_CONVERTED") {
                 size_t slots = 1;
                 fields >> slots;
-                converted.materialSlots[hash] = std::max<size_t>(slots, 1);
+                converted.slots[hash] = std::max<size_t>(slots, 1);
+                if (size_t rigSlot = 0; fields >> rigSlot) {
+                    converted.rigSlots[hash] = rigSlot;
+                }
+            } else if (tag == "NAVKIT_PRIM_RIG_CONVERTED") {
+                converted.rigs.insert(hash);
             } else if (tag == "NAVKIT_PRIM_FAILED") {
                 std::string reason;
                 std::getline(fields, reason);
@@ -105,8 +115,8 @@ namespace {
         return !failed;
     }
 
-    // Converts the @p sourceGame PRIMs @p prims to @p targetGame PRIMs of the same names in @p outputDirectory, with
-    // Glacier2Glb.py in Blender.
+    // Converts the @p sourceGame PRIMs and bone rigs @p prims to @p targetGame's of the same names in
+    // @p outputDirectory, with Glacier2Glb.py in Blender.
     Converted convertPrims(const std::string& sourceGame, const std::string& targetGame,
         const std::vector<std::filesystem::path>& prims, const std::filesystem::path& workDirectory,
         const std::filesystem::path& outputDirectory,
@@ -128,7 +138,7 @@ namespace {
         return readConversionResults(outputDirectory / "navkit_converted_prims.txt");
     }
     // Writes the Hitman: Absolution PRIMs @p hashes, from the install, to @p outputDirectory. Returns their references,
-    // the first of which are their materials, in slot order.
+    // the first of which are what they use, in slot order.
     std::map<std::string, std::vector<std::string>> extractAbsolutionPrims(
         const std::filesystem::path& absolutionFolder, const std::vector<std::string>& hashes,
         const std::filesystem::path& outputDirectory) {
@@ -153,6 +163,59 @@ namespace {
             }
         }
         return references;
+    }
+
+    // Writes the Hitman: Absolution bone rigs @p hashes, from the install, to @p outputDirectory.
+    void extractAbsolutionRigs(const std::filesystem::path& absolutionFolder, const std::set<std::string>& hashes,
+        const std::filesystem::path& outputDirectory) {
+        std::set<uint64_t> ids;
+        for (const std::string& hash : hashes) {
+            if (const std::optional<uint64_t> id = AbsolutionPrim::parsePrimHash(hash)) {
+                ids.insert(*id);
+            }
+        }
+        for (const auto& [id, location] : AbsolutionResources::findResources(absolutionFolder, ids)) {
+            const std::string name = AbsolutionPrim::resourceIdName(id);
+            try {
+                const std::vector<uint8_t> data = AbsolutionResources::readResource(location);
+                HitmanResources::writeFile(outputDirectory / (name + ".BORG"), data.data(), data.size());
+            } catch (const std::exception& error) {
+                Logger::log(NK_WARN, "Could not extract bone rig %s: %s.", name.c_str(), error.what());
+            }
+        }
+    }
+
+    // Whether @p name, of a mesh of Hitman: Absolution's, has @p word in it, between underscores.
+    bool hasWord(const std::string& name, const std::string& word) {
+        std::istringstream words(upper(name));
+        for (std::string one; std::getline(words, one, '_');) {
+            if (one == word) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether Hitman: Absolution's name of a character, such as CHAR_Asian_Market_Vendor_Female_01, is a woman's.
+    bool isWomansName(const std::string& name) {
+        return std::ranges::any_of(
+            std::array{"WOMAN", "FEMALE", "F", "NUN", "STRIPPER", "WAITRESS", "MAID", "SECRETARY"},
+            [&name](const char* word) { return hasWord(name, word); });
+    }
+
+    // What Hitman: Absolution's name of a character is to a player: "Arms Dealer" for CHAR_Arms_Dealer_02_TARGET.
+    std::string characterName(const std::string& name) {
+        std::string text;
+        std::istringstream words(name);
+        for (std::string word; std::getline(words, word, '_');) {
+            const std::string upperWord = upper(word);
+            if (word.empty() || upperWord == "CHAR" || upperWord == "TARGET" ||
+                std::ranges::all_of(word, [](const unsigned char c) { return std::isdigit(c); })) {
+                continue;
+            }
+            text += (text.empty() ? "" : " ") + word;
+        }
+        return text.empty() ? "Target" : text;
     }
 
     // The target game's materials that NavKit wrote, by the hashes of the source game's.
@@ -209,6 +272,11 @@ namespace {
         return meshes;
     }
 } // namespace
+
+bool BrickModExport::runBlenderWith(
+    const std::vector<std::string>& arguments, const std::filesystem::path& logFile) const {
+    return runBlender ? runBlender(arguments, logFile) : runBlenderWithCommandRunner(arguments, logFile);
+}
 
 bool BrickModExport::canConvert(const std::string& sourceGame, const std::string& targetGame) {
     return (sourceGame == Scene::GAME_KNT || sourceGame == Scene::GAME_HMA) && targetGame == Scene::GAME_HM3;
@@ -341,7 +409,62 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     }
 
     Logger::log(NK_INFO, "Converting %zu PRIMs to %s's...", extracted.size(), Scene::gameName(targetGame).c_str());
-    const Converted converted = convertPrims(sourceGame, targetGame, extracted, work, targetPrims, runBlender);
+    Converted converted = convertPrims(sourceGame, targetGame, extracted, work, targetPrims, runBlender);
+
+    // The bone rigs of the weighted PRIMs, which the game doesn't draw without them.
+    std::map<std::string, std::string> rigOf;
+    std::set<std::string> rigHashes;
+    for (const auto& [hash, slot] : converted.rigSlots) {
+        // The materials of a First Light scene's PRIMs are listed without their rigs.
+        std::vector<std::string>& used = primMaterials[hash];
+        const std::vector<std::string> references = isAbsolution ? used : Rpkg::references(hash);
+        if (slot < references.size()) {
+            rigOf[hash] = upper(references[slot]);
+            rigHashes.insert(rigOf[hash]);
+        }
+        if (isAbsolution && slot < used.size()) {
+            used.erase(used.begin() + static_cast<std::ptrdiff_t>(slot));
+        }
+    }
+    if (!rigHashes.empty()) {
+        Logger::log(NK_INFO, "Converting %zu bone rigs of weighted PRIMs...", rigHashes.size());
+        const std::filesystem::path rigWork = work / "rigs";
+        const std::filesystem::path sourceRigs = rigWork / "source";
+        const std::filesystem::path targetRigs = rigWork / "target";
+        std::filesystem::create_directories(sourceRigs);
+        std::filesystem::create_directories(targetRigs);
+        if (isAbsolution) {
+            extractAbsolutionRigs(absolutionFolder, rigHashes, sourceRigs);
+        } else {
+            Rpkg::extractResourcesFromRpkgs({rigHashes.begin(), rigHashes.end()}, "BORG", sourceRigs);
+        }
+        std::vector<std::filesystem::path> rigFiles;
+        for (const std::string& hash : rigHashes) {
+            if (const std::filesystem::path file = sourceRigs / (hash + ".BORG"); std::filesystem::exists(file)) {
+                rigFiles.push_back(file);
+            }
+        }
+        if (!rigFiles.empty()) {
+            const Converted rigs = convertPrims(sourceGame, targetGame, rigFiles, rigWork, targetRigs, runBlender);
+            converted.failures.insert(converted.failures.end(), rigs.failures.begin(), rigs.failures.end());
+            std::filesystem::create_directories(content);
+            for (const std::string& hash : rigs.rigs) {
+                const std::string path = GlacierBrick::convertedPath(sourceGame, "rigs", hash, "borg", "pc_borg");
+                const std::filesystem::path file = content / (GlacierBrick::pathHash(path, targetGame) + ".BORG");
+                std::filesystem::copy_file(
+                    targetRigs / (hash + ".BORG"), file, std::filesystem::copy_options::overwrite_existing);
+                HitmanResources::writeMetadata(file, path, "BORG");
+                converted.rigs.insert(hash);
+            }
+        }
+        for (const auto& [hash, slot] : converted.rigSlots) {
+            if (!rigOf.contains(hash) || !converted.rigs.contains(rigOf[hash])) {
+                converted.slots.erase(hash);
+                converted.failures.push_back(hash + ": its bone rig couldn't be converted");
+            }
+        }
+        result.rigs = converted.rigs.size();
+    }
     if (!converted.failures.empty()) {
         std::string examples;
         for (size_t index = 0; index < std::min<size_t>(converted.failures.size(), 3); ++index) {
@@ -353,10 +476,11 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
 
     std::filesystem::create_directories(content);
     std::set<std::string> materialHashes;
-    for (const auto& [hash, slots] : converted.materialSlots) {
+    for (const auto& [hash, slots] : converted.slots) {
         const std::vector<std::string>& materials = primMaterials[hash];
+        const size_t count = slots - converted.rigSlots.count(hash);
         materialHashes.insert(
-            materials.begin(), materials.begin() + static_cast<std::ptrdiff_t>(std::min(slots, materials.size())));
+            materials.begin(), materials.begin() + static_cast<std::ptrdiff_t>(std::min(count, materials.size())));
     }
     Logger::log(NK_INFO, "Converting %zu materials and their textures...", materialHashes.size());
     const Materials written = isAbsolution ? writeAbsolutionMaterials(absolutionFolder, materialHashes, content)
@@ -368,23 +492,30 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     }
 
     const std::string plainMaterial = defaultMaterial(targetGame);
-    for (const auto& [hash, slots] : converted.materialSlots) {
+    for (const auto& [hash, slots] : converted.slots) {
         const std::filesystem::path source = targetPrims / (hash + ".PRIM");
         const std::string path = GlacierBrick::convertedPrimPath(sourceGame, hash);
         const std::string resourceHash = GlacierBrick::pathHash(path, targetGame);
         const std::filesystem::path file = content / (resourceHash + ".PRIM");
         std::filesystem::copy_file(source, file, std::filesystem::copy_options::overwrite_existing);
-        std::vector<std::pair<std::string, std::string>> slotMaterials(slots, {plainMaterial, "5F"});
+        const bool isRigged = converted.rigSlots.contains(hash);
+        const size_t materialSlots = slots - (isRigged ? 1 : 0);
+        std::vector<std::pair<std::string, std::string>> slotMaterials(materialSlots, {plainMaterial, "5F"});
         const std::vector<std::string>& sourceMaterials = primMaterials[hash];
-        for (size_t slot = 0; slot < std::min(slots, sourceMaterials.size()); ++slot) {
+        for (size_t slot = 0; slot < std::min(materialSlots, sourceMaterials.size()); ++slot) {
             if (const auto found = written.paths.find(sourceMaterials[slot]); found != written.paths.end()) {
                 slotMaterials[slot].first = found->second;
             }
         }
+        if (isRigged) {
+            slotMaterials.insert(slotMaterials.begin() + static_cast<std::ptrdiff_t>(converted.rigSlots.at(hash)),
+                {GlacierBrick::convertedPath(sourceGame, "rigs", rigOf[hash], "borg", "pc_borg"), "1F"});
+            result.rigged.insert(hash);
+        }
         HitmanResources::writeMetadata(file, path, "PRIM", slotMaterials, 0xFFFFFFFF);
         result.paths[hash] = path;
-        if (slots > 0 && sourceMaterials.size() >= slots &&
-            std::all_of(sourceMaterials.begin(), sourceMaterials.begin() + static_cast<std::ptrdiff_t>(slots),
+        if (materialSlots > 0 && sourceMaterials.size() >= materialSlots &&
+            std::all_of(sourceMaterials.begin(), sourceMaterials.begin() + static_cast<std::ptrdiff_t>(materialSlots),
                 [&](const std::string& material) { return written.lightEffects.contains(material); })) {
             result.lightEffects.insert(hash);
         }
@@ -398,6 +529,9 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
             result.paths.emplace(mesh.primHash, found->second);
             if (result.lightEffects.contains(found->first)) {
                 result.lightEffects.insert(mesh.primHash);
+            }
+            if (result.rigged.contains(found->first)) {
+                result.rigged.insert(mesh.primHash);
             }
         }
     }
@@ -633,6 +767,101 @@ void BrickModExport::writeCrowdMaps(std::vector<Json::Crowd>& crowds, const std:
     exported.crowds = crowds.size();
 }
 
+std::vector<GlacierBrick::Npc> BrickModExport::takeTargets(
+    std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims) {
+    std::vector<GlacierBrick::Npc> targets;
+    std::vector<Json::Vec3> places;
+    const auto distance = [](const Json::Vec3& a, const Json::Vec3& b) {
+        return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    };
+    for (const Json::Mesh& mesh : meshes) {
+        // A target's meshes, such as a body and a head, are in one place.
+        const Json::Vec3& position = mesh.entity.position;
+        if (!mesh.isVisible || !riggedPrims.contains(mesh.primHash) || !hasWord(mesh.entity.name, "TARGET") ||
+            std::ranges::any_of(places, [&](const Json::Vec3& place) { return distance(place, position) < 0.5f; })) {
+            continue;
+        }
+        places.push_back(position);
+        const std::string& name = mesh.entity.name;
+        const bool isWoman = isWomansName(name);
+        const glm::mat3 axes = GlacierBrick::rotationMatrix(mesh.entity.rotation);
+        GlacierBrick::Npc target{mesh.entity.id, name, characterName(name),
+            GlacierBrick::uuid("navkit/hma/target/" + upper(mesh.entity.id) + "/" + name),
+            isWoman ? OutfitBricks::WOMANS_SUIT : OutfitBricks::SUIT, 0, 0, {}};
+        target.transform.x = {axes[0].x, axes[0].y, axes[0].z};
+        target.transform.y = {axes[1].x, axes[1].y, axes[1].z};
+        target.transform.z = {axes[2].x, axes[2].y, axes[2].z};
+        target.transform.t = position;
+        targets.push_back(std::move(target));
+    }
+    std::erase_if(meshes, [&](const Json::Mesh& mesh) {
+        // 47 himself is in the scene, where he was when it was extracted.
+        return riggedPrims.contains(mesh.primHash) &&
+            (upper(mesh.entity.name).starts_with("HITMAN") ||
+                (hasWord(mesh.entity.name, "TARGET") && std::ranges::any_of(places, [&](const Json::Vec3& place) {
+                    return distance(place, mesh.entity.position) < 0.5f;
+                })));
+    });
+    return targets;
+}
+
+BrickModExport::People BrickModExport::takePeople(
+    std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims, const std::vector<Json::Actor>& actors) {
+    if (actors.empty()) {
+        return {takeTargets(meshes, riggedPrims), {}};
+    }
+    People people;
+    std::set<std::string> ids;
+    const bool isMarked = std::ranges::any_of(actors, &Json::Actor::isTarget);
+    for (const Json::Actor& actor : actors) {
+        ids.insert(upper(actor.id));
+        if (!actor.alive) {
+            continue;
+        }
+        const bool isTarget = isMarked ? actor.isTarget : hasWord(actor.name, "TARGET");
+        const bool isWoman = isWomansName(actor.name);
+        const int index = static_cast<int>(people.others.size());
+        GlacierBrick::Npc npc{actor.id, actor.name,
+            actor.actorName.empty() ? characterName(actor.name) : actor.actorName,
+            GlacierBrick::uuid("navkit/hma/actor/" + upper(actor.id) + "/" + actor.name), {}, 0, 0, actor.transform};
+        if (isTarget) {
+            npc.outfit = isWoman ? OutfitBricks::WOMANS_SUIT : OutfitBricks::SUIT;
+        } else if (actor.isGuard) {
+            npc.outfit = isWoman ? OutfitBricks::WOMAN_GUARD : OutfitBricks::GUARD;
+            npc.variation = index % (isWoman ? OutfitBricks::WOMAN_GUARD_VARIATIONS : OutfitBricks::GUARD_VARIATIONS);
+        } else {
+            npc.outfit = isWoman ? OutfitBricks::WOMAN_CIVILIAN : OutfitBricks::CIVILIAN;
+            npc.variation = index % OutfitBricks::CIVILIAN_VARIATIONS;
+        }
+        (isTarget ? people.targets : people.others).push_back(std::move(npc));
+    }
+    // An actor's mesh is of the actor's own entity. 47 is no actor.
+    std::erase_if(meshes, [&](const Json::Mesh& mesh) {
+        return riggedPrims.contains(mesh.primHash) &&
+            (ids.contains(upper(mesh.entity.id)) || upper(mesh.entity.name).starts_with("HITMAN"));
+    });
+    return people;
+}
+
+void BrickModExport::writePictures(
+    GlacierCampaign::Campaign& campaign, const std::filesystem::path& modDirectory, Exported& exported) {
+    std::filesystem::remove_all(modDirectory / GlacierCampaign::pictureFolder(campaign));
+    if (!renderPictures) {
+        exported.warnings.emplace_back("NavKit has no 3D view here, so the campaign shows one of the game's pictures.");
+        return;
+    }
+    Logger::log(NK_INFO, "Rendering the campaign's pictures...");
+    const std::filesystem::path folder = modDirectory / GlacierCampaign::pictureFolder(campaign);
+    std::filesystem::create_directories(folder);
+    try {
+        campaign.pictures = renderPictures(campaign, folder);
+    } catch (const std::exception& error) {
+        exported.warnings.push_back(std::string("The campaign's pictures could not be rendered: ") + error.what() +
+            ". It shows one of the game's instead.");
+    }
+    exported.pictures = campaign.pictures.size();
+}
+
 BrickModExport::Exported BrickModExport::exportMod(
     const std::filesystem::path& modDirectory, const std::string& name, const std::string& targetGame) {
     const std::optional<std::string> sourceGame = convertibleScene(targetGame);
@@ -692,6 +921,8 @@ BrickModExport::Exported BrickModExport::exportMod(
         writePrimResources(brick.meshes, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
     resources.prims = prims.paths;
     resources.hiddenPrims = prims.lightEffects;
+    resources.riggedPrims = prims.rigged;
+    exported.rigs = prims.rigs;
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
     exported.textures = prims.textures;
@@ -716,21 +947,45 @@ BrickModExport::Exported BrickModExport::exportMod(
 
     writeCrowdMaps(brick.crowds, targetGame, content, name, resources, exported);
 
+    People people;
+    if (*sourceGame == Scene::GAME_HMA) {
+        people = takePeople(brick.meshes, resources.riggedPrims, Scene::getInstance().actors);
+        brick.npcs = people.targets;
+        brick.npcs.insert(brick.npcs.end(), people.others.begin(), people.others.end());
+        if (!brick.npcs.empty()) {
+            resources.outfitBricks = {OutfitBricks::SUIT_BRICK};
+        }
+    }
+    exported.targets = people.targets.size();
+    exported.npcs = brick.npcs.size();
+    GlacierCampaign::Campaign campaign{exported.modId, exported.modName, *sourceGame, sourceName, name,
+        exported.sceneLoadPath, people.targets, people.others,
+        GlacierBrick::heroStart(brick).value_or(Json::PfSeedPoint{}), {}};
+    if (!GlacierBrick::heroStart(brick) && brick.includeBox) {
+        campaign.start.pos = brick.includeBox->pos; // as the brick has it
+    }
+    campaign.hiddenPrims = resources.hiddenPrims;
+    brick.mission = GlacierCampaign::mission(campaign);
+    writePictures(campaign, modDirectory, exported);
+
     const GlacierBrick::Result result = GlacierBrick::build(brick, resources, name);
     writeText(content / (GlacierBrick::fileName(name) + ".entity.json"), result.json);
     writeText(content / ("scene_" + GlacierBrick::fileName(name) + ".entity.json"), result.sceneJson);
     exported.meshCount = result.meshCount;
     exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
 
-    const std::filesystem::path contracts = modDirectory / "content" / "super";
-    std::filesystem::create_directories(contracts);
-    writeText(contracts / (GlacierBrick::fileName(name) + ".contract.json"),
-        GlacierBrick::smfContractJson(exported.modId, exported.modName, exported.sceneLoadPath));
+    Logger::log(NK_INFO, "Writing the mod's campaign and its Peacock plugin...");
+    for (const auto& [path, text] : GlacierCampaign::files(campaign)) {
+        const std::filesystem::path file = modDirectory / path;
+        std::filesystem::create_directories(file.parent_path());
+        writeText(file, text);
+    }
     writeText(modDirectory / "manifest.json",
         GlacierBrick::smfManifestJson(exported.modId, exported.modName,
             sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
                 (*sourceGame == Scene::GAME_KNT ? "'s meshes, textures, ground and static collision."
-                                                : "'s meshes, textures and static collision.")));
+                                                : "'s meshes, textures and static collision."),
+            GlacierCampaign::manifestData(campaign)));
     return exported;
 }
 
@@ -778,10 +1033,11 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
             }
             Logger::log(NK_INFO,
                 "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of "
-                "ground. Its scene is %s, in partition %s.",
+                "ground. It has %zu NPCs, and a campaign with %zu targets and %zu pictures. Its scene is %s, in "
+                "partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
-                exported.textures, exported.alocsConverted, exported.groundTiles, exported.sceneLoadPath.c_str(),
-                partition(targetGame).c_str());
+                exported.textures, exported.alocsConverted, exported.groundTiles, exported.npcs, exported.targets,
+                exported.pictures, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework v3 and start its scene in " +

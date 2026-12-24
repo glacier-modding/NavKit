@@ -362,6 +362,21 @@ void Renderer::persistWindowSettings() {
     persistedSettings.save();
 }
 
+void Renderer::setLights(const Shader& shader, const SceneLighting::ShaderLights& lights, const float exposure) {
+    shader.setFloat("lightExposure", exposure);
+    shader.setInt("lightCount", static_cast<int>(lights.size()));
+    shader.setVec3Array("lightPositions", lights.positions);
+    shader.setVec3Array("lightDirections", lights.directions);
+    shader.setVec3Array("lightAxesX", lights.axesX);
+    shader.setVec3Array("lightAxesY", lights.axesY);
+    shader.setVec3Array("lightHalfSizes", lights.halfSizes);
+    shader.setVec3Array("lightColors", lights.colors);
+    shader.setFloatArray("lightRanges", lights.ranges);
+    shader.setFloatArray("lightCosOuter", lights.cosOuter);
+    shader.setFloatArray("lightCosInner", lights.cosInner);
+    shader.setIntArray("lightKinds", lights.kinds);
+}
+
 void Renderer::renderFrame() {
     if (!makeRenderContextCurrent()) {
         Logger::log(NK_ERROR, "Could not activate the wxWidgets OpenGL context.");
@@ -439,18 +454,7 @@ void Renderer::renderFrame() {
         // Takes about a second to adapt, as an eye does.
         lightExposure += (target - lightExposure) * std::min(1.0f, dt * 3.0f);
     }
-    shader.setFloat("lightExposure", lightExposure);
-    shader.setInt("lightCount", static_cast<int>(lights.size()));
-    shader.setVec3Array("lightPositions", lights.positions);
-    shader.setVec3Array("lightDirections", lights.directions);
-    shader.setVec3Array("lightAxesX", lights.axesX);
-    shader.setVec3Array("lightAxesY", lights.axesY);
-    shader.setVec3Array("lightHalfSizes", lights.halfSizes);
-    shader.setVec3Array("lightColors", lights.colors);
-    shader.setFloatArray("lightRanges", lights.ranges);
-    shader.setFloatArray("lightCosOuter", lights.cosOuter);
-    shader.setFloatArray("lightCosInner", lights.cosInner);
-    shader.setIntArray("lightKinds", lights.kinds);
+    setLights(shader, lights, lightExposure);
     const SceneMesh& sceneMesh = SceneMesh::getInstance();
     if (castShadows && lights.size() > 0 && sceneMesh.state.loaded && sceneMesh.showGlb) {
         shadowMaps.update(shader, lights, glm::vec3(cameraPos[0], cameraPos[1], cameraPos[2]), sceneMesh.model,

@@ -750,7 +750,8 @@ namespace Json {
     };
 
     // An NPC of HITMAN 3 where it stands now, with its outfit and the meshes it is drawn with, in the pose they are
-    // modelled in: a camera sequence is framed on them.
+    // modelled in: a camera sequence is framed on them. One of Hitman: Absolution's has no outfit, and its meshes,
+    // which have its ID, are among the scene's.
     class Actor : public CrowdEntityIdentity {
     public:
         Transform transform{};
@@ -759,6 +760,8 @@ namespace Json {
         int charset = 0; // m_nOutfitCharset
         int variation = 0; // m_nOutfitVariation
         bool alive = true;
+        bool isGuard = false; // of Hitman: Absolution, whose "actorType" is 1
+        bool isTarget = false; // of Hitman: Absolution, whom the mission is to kill
         std::vector<ActorMesh> meshes{};
 
         void readJson(simdjson::ondemand::object json);
