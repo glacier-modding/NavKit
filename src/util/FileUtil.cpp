@@ -167,6 +167,17 @@ namespace FileUtil {
         return folder;
     }
 
+    std::string resolveBlenderExecutable(const std::string& path) {
+#ifdef __APPLE__
+        const std::filesystem::path executable = std::filesystem::u8path(path) / "Contents" / "MacOS" / "Blender";
+        std::error_code error;
+        if (std::filesystem::is_regular_file(executable, error)) {
+            return NavKit::Updater::pathToUtf8(executable);
+        }
+#endif
+        return path;
+    }
+
     std::string upperExtension(const std::string& fileName) {
         std::string extension = std::filesystem::u8path(fileName).extension().string();
         if (!extension.empty()) {

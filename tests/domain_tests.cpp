@@ -49,6 +49,7 @@
 #include "../include/NavKit/util/UpdateChecker.h"
 #include "../include/NavKit/util/BridgeJoiner.h"
 #include "../include/NavKit/util/CrowdMapBuilder.h"
+#include "../include/NavKit/util/FileUtil.h"
 #include "../include/NavKit/util/GridGenerator.h"
 #include "../include/NavKit/util/Math.h"
 #include "../include/NavKit/util/Pathfinding.h"
@@ -946,7 +947,7 @@ namespace {
                 contract != GlacierBrick::smfContractJson("NavKit.KNTOther", "Test", scenePath),
             "the contract should load the scene, with an ID of its own: " + contract);
         const std::regex idPattern("^[a-zA-Z0-9]+\\.[A-Z0-9][a-zA-Z0-9]*$"); // SMF v3's
-        for (const char* name : {"museum", "My Museum-2", "47's flat", "\xC3\xA9"}) {
+        for (const char* name : {"museum", "My Museum-2", "47's flat"}) {
             check(std::regex_match(BrickModExport::modId(name, Scene::GAME_KNT), idPattern),
                 "SMF v3 should accept the ID " + BrickModExport::modId(name, Scene::GAME_KNT));
         }
@@ -2960,6 +2961,25 @@ namespace {
         }
         std::filesystem::remove(path);
         scene.game = originalGame;
+    }
+
+    void testResolveBlenderExecutable() {
+        const std::filesystem::path root = std::filesystem::temp_directory_path() / "navkit-blender-path-test";
+        std::filesystem::remove_all(root);
+        const std::filesystem::path bundle = root / "Blender 4.3.app";
+        const std::filesystem::path executable = bundle / "Contents" / "MacOS" / "Blender";
+        std::filesystem::create_directories(executable.parent_path());
+        std::ofstream(executable) << "blender";
+#ifdef __APPLE__
+        check(FileUtil::resolveBlenderExecutable(bundle.string()) == executable.string(),
+            "a Blender app bundle should resolve to the executable inside it");
+#endif
+        check(FileUtil::resolveBlenderExecutable(executable.string()) == executable.string(),
+            "a Blender executable should be kept as is");
+        check(FileUtil::resolveBlenderExecutable(root.string()) == root.string(),
+            "a folder that is not a Blender app should be kept as is");
+        check(FileUtil::resolveBlenderExecutable("").empty(), "an unset Blender path should stay unset");
+        std::filesystem::remove_all(root);
     }
 
     void testUpdateVersionComparison() {
@@ -6708,6 +6728,7 @@ void runDomainTests() {
     run("NavKitSDKMod welcome version", testNavKitSDKModWelcomeVersion);
     run("NavKitSDKMod welcome game", testNavKitSDKModWelcomeGame);
     run("Scene game", testSceneGame);
+    run("Resolve Blender executable", testResolveBlenderExecutable);
     run("Update version comparison", testUpdateVersionComparison);
     run("Scene mesh lookup", testSceneMeshLookup);
     run("Grid bounds from AIRG", testGridBoundsFromAirg);

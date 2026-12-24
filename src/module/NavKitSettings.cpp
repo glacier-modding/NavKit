@@ -164,7 +164,7 @@ void NavKitSettings::showNavKitSettingsDialog(wxWindow* parent) {
             }
         } else if (event.GetId() == IDC_BUTTON_BROWSE_BLENDER) {
             if (const char* file = SceneMesh::openSetBlenderFileDialog()) {
-                settings->blenderPath = file;
+                settings->blenderPath = FileUtil::resolveBlenderExecutable(file);
             }
         } else if (event.GetId() == IDC_BUTTON_BROWSE_ABSOLUTION) {
             if (auto folder = FileUtil::openNfdFolderDialog(settings->absolutionFolder)) {
@@ -248,7 +248,8 @@ void NavKitSettings::loadSettings(const bool scanRpkgFiles) {
     backgroundColor = static_cast<float>(atof(persistedSettings.getValue("NavKit", "backgroundColor", "0.16f")));
     const std::string hitmanFolder = persistedSettings.getValue("NavKit", "hitman", "");
     const std::string outputFolder = persistedSettings.getValue("NavKit", "output", defaultOutputFolder());
-    const std::string blenderPath = persistedSettings.getValue("NavKit", "blender", "");
+    const std::string blenderPath =
+        FileUtil::resolveBlenderExecutable(persistedSettings.getValue("NavKit", "blender", ""));
     setHitmanFolder(hitmanFolder, scanRpkgFiles);
     setOutputFolder(outputFolder);
     setBlenderFile(blenderPath);

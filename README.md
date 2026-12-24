@@ -24,7 +24,7 @@ Functions available are loading and saving Navp and Navp.json, loading Airg and 
 1. On the "Settings > NavKit" menu of NavKit, set your file paths:
    1. Hitman 3 directory (e.g., C:\Program Files (x86)\Steam\steamapps\common\HITMAN 3)
    1. Output directory (e.g., C:\NavKit\Output)
-   1. Blender Executable (e.g. C:\Program Files\Blender Foundation\Blender 4.3\blender.exe)
+   1. Blender Executable (e.g. C:\Program Files\Blender Foundation\Blender 4.3\blender.exe, or `Blender.app` on macOS)
 1. On the "Extract menu" of NavKit, click the "Extract scene from game and build all" button. It may take up to around 10 minutes depending on the complexity of the mission being extracted, and whether the alocs have already been extracted from the rpkg files.
 1. When the GLB finishes generating, you can save it as a GLB file so you can load it later if you'd like by clicking "File > Save GLB" on the menu bar.
 1. When the NAVP finishes generating, click on "File > Save Navmesh" on the menu bar
@@ -233,7 +233,7 @@ See [Rider Instructions](docs/rider_instructions.md)
 
 Configure and build with `cmake --preset macos-release` and `cmake --build --preset macos-release`. To stage the app bundle, run `cmake --install build/macos-release --prefix "$PWD/build/macos-stage"`; the resulting `NavKit.app` is in `build/macos-stage`.
 
-The macOS build links the native `navkit-rpkg-lib` library for RPKG scene and resource extraction. AIRG files are read and written directly by NavKit. Scene extraction also requires a compatible HITMAN installation with ZHMModSDK and NavKitSDKMod on the Mac. For Blender mesh generation, set the Blender executable path in NavKit settings to the executable inside the Blender app bundle.
+The macOS build links the native `navkit-rpkg-lib` library for RPKG scene and resource extraction. AIRG files are read and written directly by NavKit. Scene extraction also requires a compatible HITMAN installation with ZHMModSDK and NavKitSDKMod on the Mac. For Blender mesh generation, choose `Blender.app` as the Blender executable in NavKit settings.
 
 Tagged releases are packaged as a universal DMG with an Applications shortcut for drag-and-drop installation. NavKit checks for updates on startup and can download and install a newer release automatically. These CI-built app bundles are not code-signed or notarized, so macOS may ask users to approve opening them.
 

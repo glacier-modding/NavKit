@@ -16,6 +16,7 @@
 #include "../../include/NavKit/module/NavKitSettings.h"
 #include "../../include/NavKit/module/PersistedSettings.h"
 #include "../../include/NavKit/module/Rpkg.h"
+#include "../../include/NavKit/util/FileUtil.h"
 
 #include <algorithm>
 #include <atomic>
@@ -470,7 +471,8 @@ namespace {
             const std::filesystem::path newHitman = std::filesystem::u8path(settings.getValue("NavKit", "hitman", ""));
             const bool hitmanChanged = newHitman != hitmanDirectory;
             hitmanDirectory = newHitman;
-            blenderExecutable = std::filesystem::u8path(settings.getValue("NavKit", "blender", ""));
+            blenderExecutable = std::filesystem::u8path(
+                FileUtil::resolveBlenderExecutable(settings.getValue("NavKit", "blender", "")));
             if (hitmanChanged) {
                 std::lock_guard lock(queueMutex);
                 queue.clear();
@@ -593,7 +595,8 @@ namespace {
             settings.load(false);
             loadToolSettings(settings);
             hitmanDirectory = std::filesystem::u8path(settings.getValue("NavKit", "hitman", ""));
-            blenderExecutable = std::filesystem::u8path(settings.getValue("NavKit", "blender", ""));
+            blenderExecutable = std::filesystem::u8path(
+                FileUtil::resolveBlenderExecutable(settings.getValue("NavKit", "blender", "")));
             std::string output = toolSettings.GetValue(settingsSection, "outputDirectory", "");
             if (output.empty() && !hitmanDirectory.empty()) {
                 if (const std::filesystem::path demoMod =

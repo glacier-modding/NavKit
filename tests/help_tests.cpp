@@ -46,6 +46,9 @@
 #include <wx/dcmemory.h>
 #include <windows.h>
 #endif
+#ifdef __WXOSX__
+#include <objc/runtime.h>
+#endif
 
 namespace {
     bool darkMode = false;
@@ -56,6 +59,37 @@ namespace {
             throw std::runtime_error(message);
         }
     }
+
+#ifdef __WXOSX__
+    /// Keeps this program out of the Dock and stops it from taking the focus from the user's own program.
+    class BackgroundApp final : public wxApp {
+    public:
+        bool OSXIsGUIApplication() override {
+            return false;
+        }
+    };
+
+    /// Stops AppKit from putting this program's windows on the screen. wxWidgets still creates, sizes and lays them
+    /// out, and still counts them as shown, which is what the tests check.
+    void keepWindowsOffScreen() {
+        Class window = objc_getClass("NSWindow");
+        const auto ignore = [&](const char* name, IMP implementation) {
+            const SEL selector = sel_registerName(name);
+            Method method = class_getInstanceMethod(window, selector);
+            if (method == nullptr) {
+                throw std::runtime_error(std::string("NSWindow has no method ") + name);
+            }
+            method_setImplementation(method, implementation);
+        };
+        const auto ignoreSender = reinterpret_cast<IMP>(+[](id, SEL, id) {});
+        ignore("makeKeyAndOrderFront:", ignoreSender);
+        ignore("orderFront:", ignoreSender);
+        ignore("orderBack:", ignoreSender);
+        ignore("orderFrontRegardless", reinterpret_cast<IMP>(+[](id, SEL) {}));
+        // Adding a child window to its parent shows it too.
+        ignore("addChildWindow:ordered:", reinterpret_cast<IMP>(+[](id, SEL, id, long) {}));
+    }
+#endif
 
     void runTest(const std::string_view name, const std::function<void()>& test) {
         try {
@@ -585,12 +619,21 @@ int main(int argc, char** argv) {
             std::cerr << "could not open the help tests' own desktop; their windows will be shown" << std::endl;
         }
     }
+#elif defined(__WXOSX__)
+    // macOS has no such desktops, so the windows are never put on the screen.
+    if (!showWindows) {
+        keepWindowsOffScreen();
+    }
 #else
     (void)showWindows;
 #endif
 
     // A plain wxApp: NavKitLib's NavKitApp would open NavKit's window.
+#ifdef __WXOSX__
+    wxApp::SetInstance(showWindows ? new wxApp() : new BackgroundApp());
+#else
     wxApp::SetInstance(new wxApp());
+#endif
     int wxArgc = 1;
     if (!wxEntryStart(wxArgc, argv)) {
         std::cerr << "could not start wxWidgets" << std::endl;
@@ -610,10 +653,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 #else
-    // NavKit follows the system appearance on Linux and macOS; ask for the dark one so the test does not depend on
-    // the theme of the machine it runs on, such as a CI runner's light default.
-    if (darkMode && wxTheApp->SetAppearance(wxApp::Appearance::Dark) != wxApp::AppearanceResult::Ok) {
-        std::cerr << "dark mode is not available" << std::endl;
+    // NavKit follows the system appearance on Linux and macOS; ask for the one under test so that the tests do not
+    // depend on the theme of the machine they run on.
+    if (wxTheApp->SetAppearance(darkMode ? wxApp::Appearance::Dark : wxApp::Appearance::Light) !=
+        wxApp::AppearanceResult::Ok) {
+        std::cerr << (darkMode ? "dark" : "light") << " mode is not available" << std::endl;
         return 1;
     }
 #endif
