@@ -31,7 +31,9 @@
 #include "../../include/NavKit/module/PersistedSettings.h"
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Rpkg.h"
+#include "../../include/NavKit/module/Scene.h"
 #include "../../include/NavKit/module/SceneExtract.h"
+#include "../../include/NavKit/util/AbsolutionLevel.h"
 #include "../../include/NavKit/render/TextRenderer.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
@@ -429,6 +431,18 @@ void Airg::buildAirg(Airg* airg) {
             airgDirty = true;
             Menu::updateMenuState();
         });
+}
+
+bool Airg::buildNow() {
+    if (!canBuildAirg()) {
+        return false;
+    }
+    state.building = true;
+    source = FileSource::generated();
+    delete reasoningGrid;
+    reasoningGrid = new ReasoningGrid();
+    buildAirg(this);
+    return state.loaded;
 }
 
 void Airg::renderAirg() {
@@ -1013,19 +1027,57 @@ void Airg::showExtractAirgDialog() {
     dialog->Show();
 }
 
+bool Airg::loadFromAbsolutionLevel() {
+    const Scene& scene = Scene::getInstance();
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    if (scene.game != Scene::GAME_HMA || !settings.hasAbsolutionFolder()) {
+        return false;
+    }
+    try {
+        const std::vector<AbsolutionResources::LevelResource> found = AbsolutionResources::findLevelResources(
+            std::filesystem::u8path(settings.absolutionFolder), "AIRG", AbsolutionLevel::levelLibrary(scene.meshes));
+        if (found.empty()) {
+            Logger::log(NK_WARN, "Found no Airg of the scene's level in the Hitman: Absolution install.");
+            return false;
+        }
+        std::vector<ReasoningGrid> grids;
+        for (const AbsolutionResources::LevelResource& resource : found) {
+            grids.emplace_back().readAirg(AbsolutionResources::extractResource(
+                resource, std::filesystem::u8path(settings.outputFolder) / "airg"));
+        }
+        auto grid = std::make_unique<ReasoningGrid>(ReasoningGrid::fromAbsolution(grids));
+        Logger::log(NK_INFO, "Made a HITMAN 3 Airg with %zu waypoints from the %zu Airgs of Hitman: Absolution's %s.",
+            grid->m_WaypointList.size(), grids.size(), found.front().level.c_str());
+        state.loaded = false;
+        delete reasoningGrid;
+        reasoningGrid = grid.release();
+        selectedWaypointIndex = -1;
+        source = FileSource::generated();
+        loadedAirgText = found.front().level + " (Hitman: Absolution)";
+        Grid::getInstance().saveSpacing(reasoningGrid->m_Properties.fGridSpacing);
+        state.loaded = true;
+        airgDirty = true;
+        Menu::updateMenuState();
+        return true;
+    } catch (const std::exception& error) {
+        Logger::log(NK_WARN, "Could not read the level's Airgs from the Hitman: Absolution install: %s", error.what());
+        return false;
+    }
+}
+
+void Airg::handleOpenAirgOfAbsolutionLevel(const bool orBuild) {
+    backgroundWorker.emplace([this, orBuild] {
+        if (!loadFromAbsolutionLevel() && orBuild) {
+            buildNow();
+        }
+    });
+}
+
 bool Airg::extractAirgFromAbsolution(const AbsolutionResources::LevelResource& resource) {
     std::filesystem::path airgPath;
     try {
-        const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
-        const std::filesystem::path outputDirectory =
-            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "airg";
-        std::filesystem::create_directories(outputDirectory);
-        airgPath = outputDirectory / resource.fileName();
-        std::ofstream file(airgPath, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-        if (!file) {
-            throw std::runtime_error("Could not write " + airgPath.string());
-        }
+        airgPath = AbsolutionResources::extractResource(
+            resource, std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "airg");
     } catch (const std::exception& e) {
         ErrorHandler::openErrorDialog("Error extracting Airg " + resource.displayName() + ": " + e.what());
         Logger::log(NK_ERROR, ("Error extracting Airg " + resource.displayName() + ": " + e.what()).c_str());

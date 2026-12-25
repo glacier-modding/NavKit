@@ -62,8 +62,10 @@ wxMenuBar* Menu::createMenuBar() {
     open->AppendSeparator();
     open->Append(IDM_FILE_OPEN_NAVP_FROM_RPKG, "Navmesh from &Rpkg...");
     open->Append(IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, "Navmesh from A&bsolution...");
+    open->Append(IDM_FILE_OPEN_NAVP_OF_ABSOLUTION_LEVEL, "Navmesh of the Loaded Absolution Level");
     open->Append(IDM_FILE_OPEN_AIRG_FROM_RPKG, "Airg from Rpkg...");
     open->Append(IDM_FILE_OPEN_AIRG_FROM_ABSOLUTION, "Airg from Absolution...");
+    open->Append(IDM_FILE_OPEN_AIRG_OF_ABSOLUTION_LEVEL, "Airg of the Loaded Absolution Level");
     open->Append(IDM_FILE_OPEN_CRMD_FROM_RPKG, "Crmd from Rpkg...");
     open->Append(IDM_FILE_OPEN_GFXF_FROM_RPKG, "Gfxf from Rpkg...");
     open->Append(IDM_FILE_OPEN_VOXL_FROM_RPKG, "Voxl from Rpkg...");
@@ -306,6 +308,11 @@ void Menu::updateMenuState() {
     setMenuItemEnabled(IDM_FILE_OPEN_AIRG_FROM_RPKG, Rpkg::canExtract());
     setMenuItemEnabled(IDM_FILE_OPEN_AIRG_FROM_ABSOLUTION,
         !NavKitSettings::getInstance().absolutionFolder.empty() && !airg.state.busy());
+    const Scene& levelScene = Scene::getInstance();
+    const bool hasAbsolutionLevel = levelScene.state.loaded && levelScene.game == Scene::GAME_HMA &&
+        NavKitSettings::getInstance().hasAbsolutionFolder();
+    setMenuItemEnabled(IDM_FILE_OPEN_NAVP_OF_ABSOLUTION_LEVEL, hasAbsolutionLevel && !navp.state.busy());
+    setMenuItemEnabled(IDM_FILE_OPEN_AIRG_OF_ABSOLUTION_LEVEL, hasAbsolutionLevel && !airg.state.busy());
     const bool crmdBusy = crmd.state.busy();
     const bool projectBusy = Project::getInstance().isBusy();
     setMenuItemEnabled(IDM_FILE_NEW_PROJECT, !crmd.state.loading && !crmd.state.building && !projectBusy);
@@ -387,7 +394,8 @@ void Menu::updateMenuState() {
     if (projectBusy) {
         for (const int menuId : {IDM_FILE_NEW_SCENE, IDM_FILE_NEW_SCENE_MESH, IDM_FILE_NEW_NAVP, IDM_FILE_NEW_AIRG,
                  IDM_FILE_NEW_CRMD, IDM_FILE_NEW_GFXF, IDM_FILE_OPEN_SCENE, IDM_FILE_OPEN_GLB, IDM_FILE_OPEN_NAVP,
-                 IDM_FILE_OPEN_NAVP_FROM_RPKG, IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION, IDM_FILE_OPEN_AIRG,
+                 IDM_FILE_OPEN_NAVP_FROM_RPKG, IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION,
+                 IDM_FILE_OPEN_NAVP_OF_ABSOLUTION_LEVEL, IDM_FILE_OPEN_AIRG_OF_ABSOLUTION_LEVEL, IDM_FILE_OPEN_AIRG,
                  IDM_FILE_OPEN_AIRG_FROM_RPKG, IDM_FILE_OPEN_AIRG_FROM_ABSOLUTION, IDM_FILE_OPEN_CRMD,
                  IDM_FILE_OPEN_CRMD_FROM_RPKG, IDM_FILE_OPEN_GFXF, IDM_FILE_OPEN_GFXF_FROM_RPKG, IDM_FILE_OPEN_GFX,
                  IDM_FILE_SAVE_SCENE, IDM_FILE_SAVE_GLB, IDM_FILE_SAVE_BLEND, IDM_FILE_SAVE_NAVP,
@@ -533,6 +541,14 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_FILE_OPEN_NAVP_FROM_ABSOLUTION:
         Navp::getInstance().showOpenNavpFromAbsolutionDialog();
         Logger::log(NK_DEBUG, "File -> Open Navp from Absolution clicked");
+        break;
+    case IDM_FILE_OPEN_NAVP_OF_ABSOLUTION_LEVEL:
+        Navp::getInstance().handleOpenNavpOfAbsolutionLevel(false);
+        Logger::log(NK_DEBUG, "File -> Open Navp of the loaded Absolution level clicked");
+        break;
+    case IDM_FILE_OPEN_AIRG_OF_ABSOLUTION_LEVEL:
+        Airg::getInstance().handleOpenAirgOfAbsolutionLevel(false);
+        Logger::log(NK_DEBUG, "File -> Open Airg of the loaded Absolution level clicked");
         break;
     case IDM_FILE_OPEN_AIRG:
         Airg::getInstance().handleOpenAirgClicked();

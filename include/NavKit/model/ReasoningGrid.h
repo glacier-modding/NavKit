@@ -90,6 +90,12 @@ public:
     void generateVisionData(const std::function<bool(const Math::Vec4&, const Math::Vec4&)>& unblocked,
         float lowHeight = 0.6f, float highHeight = 1.6f, const std::function<void(size_t, size_t)>& progress = {});
 
+    /// The HITMAN 3 grid of a level's Hitman: Absolution grids, one for each of its parts that has one. The waypoints
+    /// and their connections stay as they are, and see each other as they do in Absolution: a waypoint sees none of
+    /// another grid. The layers and dead ends that Absolution's have none of are made. Throws std::invalid_argument
+    /// when one is not Absolution's, they have no waypoints, more than an AIRG can index, or different spacings.
+    [[nodiscard]] static ReasoningGrid fromAbsolution(const std::vector<ReasoningGrid>& grids);
+
     void generateDeadEndData(const std::function<void(size_t, size_t)>& progress = {});
 
     /// Whether the grid was read from an AIRG of Hitman: Absolution.
@@ -101,6 +107,14 @@ public:
         float zTolerance);
 
 private:
+    /// Writes the vision data, in which @p sees says whether a waypoint sees another, by their indices, standing
+    /// (true) or crouched. It must support concurrent calls.
+    void writeVisionData(
+        const std::function<bool(size_t, size_t, bool)>& sees, const std::function<void(size_t, size_t)>& progress);
+
+    /// Gives each waypoint without a layer one, the same for connected waypoints unless one is there in that cell.
+    void assignLayers();
+
     bool m_alignedBin1 = true;
     std::vector<uint8_t> m_bin1Extensions;
     // The file a Hitman: Absolution grid was read from.

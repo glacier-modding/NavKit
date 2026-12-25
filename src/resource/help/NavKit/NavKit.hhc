@@ -23,8 +23,10 @@
 <li><object type="text/sitemap"><param name="Name" value="Open GLB"><param name="Local" value="file.htm#open-glb"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Navmesh"><param name="Local" value="file.htm#open-navp"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Navp from Rpkg"><param name="Local" value="file.htm#open-navp-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Navmesh of the Loaded Absolution Level"><param name="Local" value="file.htm#open-navp-of-absolution-level"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg"><param name="Local" value="file.htm#open-airg"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg from Rpkg"><param name="Local" value="file.htm#open-airg-from-rpkg"></object>
+<li><object type="text/sitemap"><param name="Name" value="Open Airg of the Loaded Absolution Level"><param name="Local" value="file.htm#open-airg-of-absolution-level"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Airg from Absolution"><param name="Local" value="file.htm#open-airg-from-absolution"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Crmd"><param name="Local" value="file.htm#open-crmd"></object>
 <li><object type="text/sitemap"><param name="Name" value="Open Crmd from Rpkg"><param name="Local" value="file.htm#open-crmd-from-rpkg"></object>

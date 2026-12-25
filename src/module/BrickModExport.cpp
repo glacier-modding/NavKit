@@ -6,6 +6,7 @@
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
 #include "../../include/NavKit/module/NavKitSettings.h"
+#include "../../include/NavKit/module/Airg.h"
 #include "../../include/NavKit/module/Navp.h"
 #include "../../include/NavKit/module/Rpkg.h"
 #include "../../include/NavKit/module/Scene.h"
@@ -323,7 +324,9 @@ bool BrickModExport::canExportResources(const std::string& targetGame) const {
 
 bool BrickModExport::canExport(const std::string& targetGame) const {
     const Navp& navp = Navp::getInstance();
-    return canExportResources(targetGame) && navp.state.loaded && navp.navMesh != nullptr;
+    // The navmesh of an Absolution scene's level is read from the install when none is loaded.
+    return canExportResources(targetGame) && !navp.state.busy() &&
+        (Scene::getInstance().game == Scene::GAME_HMA || (navp.state.loaded && navp.navMesh != nullptr));
 }
 
 std::string BrickModExport::modId(const std::string& name, const std::string& sourceGame) {
@@ -996,7 +999,10 @@ BrickModExport::Exported BrickModExport::exportMod(
         throw std::runtime_error("NavKit can't convert the loaded scene to " + Scene::gameName(targetGame));
     }
     Navp& navp = Navp::getInstance();
-    if (navp.navMesh == nullptr) {
+    if (!navp.state.loaded && *sourceGame == Scene::GAME_HMA) {
+        navp.loadFromAbsolutionLevel();
+    }
+    if (!navp.state.loaded || navp.navMesh == nullptr) {
         throw std::runtime_error("no navmesh is loaded");
     }
     Exported exported;
@@ -1096,6 +1102,30 @@ BrickModExport::Exported BrickModExport::exportMod(
     }
     exported.targets = people.targets.size();
     exported.npcs = brick.npcs.size();
+
+    // HITMAN's NPCs need a grid to react to 47: the loaded one, the one of the scene's level, or a new one.
+    if (targetGame == Scene::GAME_HM3) {
+        Airg& airg = Airg::getInstance();
+        if (!airg.state.loaded && !airg.loadFromAbsolutionLevel() && !brick.npcs.empty()) {
+            Logger::log(NK_INFO, "Building an AIRG for the mod's NPCs...");
+            airg.buildNow();
+        }
+        if (airg.canSave() && !airg.reasoningGrid->m_WaypointList.empty()) {
+            const std::string airgPath = GlacierBrick::resourcePath(name, name, "airg");
+            const std::filesystem::path airgFile = content / (GlacierBrick::pathHash(airgPath, targetGame) + ".AIRG");
+            bool written = false;
+            if (airg.reasoningGrid->isAbsolution()) {
+                ReasoningGrid::fromAbsolution({*airg.reasoningGrid}).writeAirg(airgFile);
+                written = true;
+            } else {
+                written = Airg::saveAirg(&airg, airgFile.string());
+            }
+            if (written) {
+                HitmanResources::writeMetadata(airgFile, airgPath, "AIRG");
+                resources.airg = airgPath;
+            }
+        }
+    }
     GlacierCampaign::Campaign campaign{exported.modId, exported.modName, *sourceGame, sourceName, name,
         exported.sceneLoadPath, people.targets, people.others, people.outfits,
         GlacierBrick::heroStart(brick).value_or(Json::PfSeedPoint{}), {}};

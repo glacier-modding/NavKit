@@ -1054,8 +1054,12 @@ void SceneMesh::finalizeLoad() {
         Menu::updateMenuState();
         Logger::log(NK_INFO, "GLB load complete.");
         if (Navp& navp = Navp::getInstance(); SceneExtract::getInstance().alsoBuildAll && navp.canBuildNavp()) {
-            Logger::log(NK_INFO, "Building Navp...");
-            navp.handleBuildNavpClicked();
+            if (Scene::getInstance().game == Scene::GAME_HMA) {
+                navp.handleOpenNavpOfAbsolutionLevel(true);
+            } else {
+                Logger::log(NK_INFO, "Building Navp...");
+                navp.handleBuildNavpClicked();
+            }
         }
     }
 }

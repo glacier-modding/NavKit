@@ -101,6 +101,13 @@ public:
 
     static bool extractNavpFromAbsolution(const AbsolutionResources::LevelResource& resource);
 
+    /// Extracts the navmesh (NMSH) of the loaded Hitman: Absolution scene's level from the install to the output
+    /// folder, and loads it on this thread. Returns whether it did; otherwise the log says why not.
+    bool loadFromAbsolutionLevel();
+
+    /// Does so in the background, and with @p orBuild builds the navmesh when the level has none.
+    void handleOpenNavpOfAbsolutionLevel(bool orBuild);
+
     static wxDialog* hAbsolutionNavpDialog;
 
     static std::vector<AbsolutionResources::LevelResource> absolutionNavMeshes;

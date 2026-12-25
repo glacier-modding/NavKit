@@ -70,8 +70,10 @@ namespace AbsolutionResources {
 
     /// Every resource of a type in the install's level layouts, one per resource ID, sorted by level. Throws
     /// std::runtime_error when the folder is not an Absolution install.
+    /// With @p library, the low half of the runtime resource IDs in a level's own library (AbsolutionLevel::
+    /// levelLibrary), only that level's.
     std::vector<LevelResource> findLevelResources(
-        const std::filesystem::path& absolutionFolder, const std::string& type);
+        const std::filesystem::path& absolutionFolder, const std::string& type, uint32_t library = 0);
 
     /// The navmeshes (NMSH), one per level.
     std::vector<LevelResource> findNavMeshes(const std::filesystem::path& absolutionFolder);
@@ -80,6 +82,10 @@ namespace AbsolutionResources {
     std::vector<LevelResource> findReasoningGrids(const std::filesystem::path& absolutionFolder);
 
     std::vector<uint8_t> readResource(const LevelResource& resource);
+
+    /// Writes the resource to a file in @p directory, named by fileName, and returns its path. Throws
+    /// std::runtime_error when it can't be read or written.
+    std::filesystem::path extractResource(const LevelResource& resource, const std::filesystem::path& directory);
 
     /// Where a resource's data is in an install.
     struct ResourceLocation {

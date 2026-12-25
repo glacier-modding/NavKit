@@ -117,6 +117,11 @@ namespace BrickModChecks {
             exported.npcs > 0) {
             require(exported.outfits > 0, "No one wears their own clothes.");
         }
+        // Without a grid, HITMAN 3 crashes when its NPCs react to 47.
+        require(exported.npcs == 0 ||
+                std::ranges::any_of(std::filesystem::directory_iterator(content),
+                    [](const std::filesystem::directory_entry& entry) { return entry.path().extension() == ".AIRG"; }),
+            "The mod has NPCs but no AIRG.");
         require(exported.pictures > 0, "The campaign has no pictures.");
         require(Scene::getInstance().terrains.empty() || exported.groundTiles > 0, "The terrain was not converted.");
         return exported;

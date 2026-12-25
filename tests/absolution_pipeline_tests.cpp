@@ -1,7 +1,9 @@
 #include "../include/NavKit/bulk/LivePipeline.h"
 #include "../include/NavKit/module/AbsolutionMission.h"
+#include "../include/NavKit/module/Airg.h"
 #include "../include/NavKit/module/GameConnection.h"
 #include "../include/NavKit/module/NavKitSettings.h"
+#include "../include/NavKit/module/Navp.h"
 #include "../include/NavKit/adapter/RecastAdapter.h"
 #include "../include/NavKit/module/Scene.h"
 #include "brick_mod_checks.h"
@@ -225,6 +227,9 @@ namespace {
             std::cout << "[integration] Passed. Artifacts are in " << outputDirectory.string() << '\n';
             return;
         }
+        // The mod has the level's own navmesh and AIRG, which the export reads from the install when none are loaded.
+        Navp::getInstance().clear();
+        Airg::getInstance().clear();
         constexpr const char* modName = "Absolution";
         if (arguments.hitman3Directory.empty()) {
             BrickModChecks::exportMod(outputDirectory / "mod", modName);

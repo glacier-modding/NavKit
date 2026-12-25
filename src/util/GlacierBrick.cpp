@@ -161,6 +161,20 @@ namespace {
     constexpr const char* PROFESSION_KEYWORD =
         "[assembly:/_pro/design/gamecore/keywords/keywordgenericprofessionclasses"
         ".template?/keyword_prof_class_default.entitytemplate]";
+    // What makes a guard of one who wears an outfit, as the game's own guards' outfits have it, with a weapon. HITMAN 3
+    // crashes when a guard without it goes to arrest 47.
+    constexpr const char* GUARD_PROFESSION_KEYWORD =
+        "[assembly:/_pro/design/gamecore/keywords/keywordgenericprofessionclasses"
+        ".template?/keyword_prof_class_guard_light.entitytemplate]";
+    constexpr const char* GUARD_IDENTIFIER_KEYWORD =
+        "[assembly:/_pro/design/actor/actoridentifierkeywords.template?/keyword_actoridentifier_guard.entitytemplate]";
+    // The Hackl 9S, a pistol of the game's own guards.
+    constexpr const char* GUARD_PISTOL = "1e11fbea-cd51-48bf-8316-a050772d6135";
+    // Base_CivMale, Base_CivFem and Base_GuardMale in the global data brick, whose settings an outfit has unless it has
+    // its own.
+    constexpr const char* CIVILIAN_BASE_OUTFIT = "6736fcbbd3e73209";
+    constexpr const char* WOMAN_CIVILIAN_BASE_OUTFIT = "f76365f15c816405";
+    constexpr const char* GUARD_BASE_OUTFIT = "958ef354a73d986e";
     constexpr const char* FOLEY_KEYWORD = "[assembly:/_pro/design/gamecore/keywords/keywordsound.template?/"
                                           "keyword_foley_outfit_civ_cloth_light.entitytemplate]";
 
@@ -786,6 +800,9 @@ namespace GlacierBrick {
                     std::move(properties)});
                 return id;
             };
+            const char* baseOutfit = outfit.isGuard ? GUARD_BASE_OUTFIT
+                : outfit.isWoman                    ? WOMAN_CIVILIAN_BASE_OUTFIT
+                                                    : CIVILIAN_BASE_OUTFIT;
             const std::string kit = module("kit", ROOT_ID, outfit.name, "zglobaloutfitkit", {});
             const size_t kitIndex = entities.size() - 1;
             const std::string charset = ids.take({}, "charset:" + outfit.repositoryId);
@@ -823,9 +840,25 @@ namespace GlacierBrick {
                 textProperty("m_eActorCCClass", actorClass, "EActorCCPreset"),
                 {"m_rDefaultVoiceVariations", "TArray<EActorVoiceVariation>", voices},
                 {"m_pParentOutfit", "SEntityTemplateReference",
-                    R"({"ref":"6736fcbbd3e73209","externalScene":)" + quoted(GLOBAL_DATA_BRICK) + "}"},
+                    R"({"ref":)" + quoted(baseOutfit) + R"(,"externalScene":)" + quoted(GLOBAL_DATA_BRICK) + "}"},
                 // The mesh has a head and hands, so 47 can't wear it.
                 boolProperty("m_bHeroDisguiseAvailable", false)};
+            if (outfit.isGuard) {
+                const std::string pistol = module("pistol", kit, "Pistol", "zitemrepositorykeyentity",
+                    {guidProperty("m_RepositoryId", GUARD_PISTOL)});
+                std::vector<Property>& properties = entities[kitIndex].properties;
+                properties.push_back(textProperty("m_eOutfitType", "eOT_Guard", "EOutfitType"));
+                properties.push_back(textProperty("m_eOutfitAICategory", "OAC_Security", "EOutfitAICategory"));
+                properties.push_back(boolProperty("m_bWeaponsAllowed", true));
+                properties.push_back(referencesProperty("m_AvailableWeaponKeys", {pistol}));
+                for (const auto& [keyword, keywordName] :
+                    {std::pair{GUARD_PROFESSION_KEYWORD, "Keyword_Prof_Class_Guard_Light"},
+                        std::pair{GUARD_IDENTIFIER_KEYWORD, "Keyword_ActorIdentifier_Guard"}}) {
+                    entities.push_back({ids.take({}, std::string(keywordName) + ":" + outfit.repositoryId), kit,
+                        keywordName, assemblyTemplate(keyword, "pc_entitytype"),
+                        assemblyTemplate(keyword, "pc_entityblueprint"), {referencesProperty("m_aHolders", {kit})}});
+                }
+            }
             entities.push_back({ids.take({}, "profession:" + outfit.repositoryId), kit, "Keyword_Prof_Class_Default",
                 assemblyTemplate(PROFESSION_KEYWORD, "pc_entitytype"),
                 assemblyTemplate(PROFESSION_KEYWORD, "pc_entityblueprint"), {referencesProperty("m_aHolders", {kit})}});
@@ -1374,6 +1407,9 @@ namespace GlacierBrick {
                 moduleBlueprint("zreasoninggridconfigentity", scene.game)};
             entity.properties = {resourceProperty("m_pGrid", resources.airg)};
             entities.push_back(std::move(entity));
+        } else if (!isKnt && !scene.npcs.empty()) {
+            result.warnings.push_back("The brick has NPCs but no AI reasoning grid, which NPCs need to react to 47: "
+                                      "build an AIRG before exporting.");
         }
 
         // Crowds, with their crowd maps. The actors and flows of a HITMAN 3 scene's are for the brick's author to add;

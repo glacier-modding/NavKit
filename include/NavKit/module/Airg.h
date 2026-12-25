@@ -97,6 +97,14 @@ public:
 
     static bool extractAirgFromAbsolution(const AbsolutionResources::LevelResource& resource);
 
+    /// Extracts the AI grids of the loaded Hitman: Absolution scene's level from the install to the output folder, and
+    /// loads them, on this thread, as the one HITMAN 3 grid they make. Returns whether it did; otherwise the log says
+    /// why not.
+    bool loadFromAbsolutionLevel();
+
+    /// Does so in the background, and with @p orBuild builds the grid when the level has none.
+    void handleOpenAirgOfAbsolutionLevel(bool orBuild);
+
     [[nodiscard]] bool canLoad() const;
 
     [[nodiscard]] bool canSave() const;
@@ -106,6 +114,10 @@ public:
     void handleBuildAirgClicked();
 
     static void buildAirg(Airg* airg);
+
+    /// Builds a new grid from the loaded navmesh and scene mesh on this thread, for what needs one right away.
+    bool buildNow();
+
     [[nodiscard]] bool canEnterConnectWaypointMode() const;
 
     [[nodiscard]] bool canEnterDisconnectWaypointMode() const;

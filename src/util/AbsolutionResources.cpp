@@ -88,7 +88,8 @@ namespace AbsolutionResources {
         }
 
         bool contains(const std::vector<uint8_t>& data, const std::string_view text) {
-            return std::search(data.begin(), data.end(), text.begin(), text.end()) != data.end();
+            const auto isSame = [](const uint8_t byte, const char c) { return byte == static_cast<uint8_t>(c); };
+            return std::search(data.begin(), data.end(), text.begin(), text.end(), isSame) != data.end();
         }
 
         /// The size of a resource's data in its library file. A sound bank's file carries a 24-byte header that its
@@ -238,7 +239,7 @@ namespace AbsolutionResources {
     }
 
     std::vector<LevelResource> findLevelResources(
-        const std::filesystem::path& absolutionFolder, const std::string& type) {
+        const std::filesystem::path& absolutionFolder, const std::string& type, const uint32_t library) {
         const std::filesystem::path runtime = runtimeFolder(absolutionFolder);
         if (runtime.empty()) {
             throw std::runtime_error("Not a Hitman: Absolution folder, found no runtime/common/pc.layoutconfig in " +
@@ -266,22 +267,32 @@ namespace AbsolutionResources {
 
         // A header library holds its resource types backwards.
         const std::string storedType(type.rbegin(), type.rend());
+        const std::string_view storedLibrary(reinterpret_cast<const char*>(&library), sizeof(library));
+        const auto isOfLevel = [library](const HeaderLibrary& headerLibrary) {
+            return std::ranges::any_of(headerLibrary.libraries, [library](const Library& candidate) {
+                return std::ranges::any_of(candidate.resourceIds,
+                    [library](const uint64_t id) { return static_cast<uint32_t>(id) == library; });
+            });
+        };
         std::vector<LevelResource> found;
         std::set<uint64_t> seenIds;
         for (const std::filesystem::path& headerLibraryPath : headerLibraries) {
             const std::vector<uint8_t> data = readFile(headerLibraryPath);
-            if (!contains(data, storedType)) {
+            if (!contains(data, storedType) || (library != 0 && !contains(data, storedLibrary))) {
                 continue;
             }
             const HeaderLibrary headerLibrary = parseHeaderLibrary(data);
+            if (library != 0 && !isOfLevel(headerLibrary)) {
+                continue;
+            }
             const std::string level = levelName(headerLibrary);
-            for (const Library& library : headerLibrary.libraries) {
-                const bool hasType = std::ranges::any_of(
-                    library.resources, [&type](const ResourceHeader& resource) { return resource.type == type; });
+            for (const Library& resourceLibrary : headerLibrary.libraries) {
+                const bool hasType = std::ranges::any_of(resourceLibrary.resources,
+                    [&type](const ResourceHeader& resource) { return resource.type == type; });
                 if (!hasType) {
                     continue;
                 }
-                const uint64_t dataSize = library.dataSize();
+                const uint64_t dataSize = resourceLibrary.dataSize();
                 std::filesystem::path resourceLibraryPath;
                 const auto [first, last] = resourceLibrariesBySize.equal_range(dataSize + resourceLibraryHeaderSize);
                 for (auto candidate = first; candidate != last; ++candidate) {
@@ -294,10 +305,11 @@ namespace AbsolutionResources {
                     continue;
                 }
                 uint64_t offset = resourceLibraryHeaderSize;
-                for (size_t index = 0; index < library.resources.size(); ++index) {
-                    const ResourceHeader& resource = library.resources[index];
+                for (size_t index = 0; index < resourceLibrary.resources.size(); ++index) {
+                    const ResourceHeader& resource = resourceLibrary.resources[index];
                     if (resource.type == type) {
-                        const uint64_t resourceId = index < library.resourceIds.size() ? library.resourceIds[index] : 0;
+                        const uint64_t resourceId =
+                            index < resourceLibrary.resourceIds.size() ? resourceLibrary.resourceIds[index] : 0;
                         if (resourceId == 0 || seenIds.insert(resourceId).second) {
                             found.push_back({type, level, resourceId, headerLibraryPath, resourceLibraryPath, offset,
                                 resource.dataSize});
@@ -332,6 +344,18 @@ namespace AbsolutionResources {
                 "Could not read the " + resource.type + " from " + resource.resourceLibraryPath.string());
         }
         return data;
+    }
+
+    std::filesystem::path extractResource(const LevelResource& resource, const std::filesystem::path& directory) {
+        const std::vector<uint8_t> data = readResource(resource);
+        std::filesystem::create_directories(directory);
+        const std::filesystem::path path = directory / resource.fileName();
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        if (!file) {
+            throw std::runtime_error("Could not write " + path.string());
+        }
+        return path;
     }
 
     std::filesystem::path resourceLibraryPath(const std::filesystem::path& runtime, const std::string& libraryId) {

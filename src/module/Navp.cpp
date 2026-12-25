@@ -33,6 +33,7 @@
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include "../../include/NavKit/module/SceneExtract.h"
+#include "../../include/NavKit/util/AbsolutionLevel.h"
 #include "../../include/NavKit/util/AbsolutionResources.h"
 #include "../../include/NavKit/util/BridgeJoiner.h"
 #include "../../include/NavKit/util/ErrorHandler.h"
@@ -937,7 +938,11 @@ void Navp::replaceNavMesh(const std::string& description, const std::function<Na
     Menu::updateMenuState();
     buildAreaMaps();
     if (Airg& airg = Airg::getInstance(); SceneExtract::getInstance().alsoBuildAll && airg.canBuildAirg()) {
-        airg.handleBuildAirgClicked();
+        if (nmsh && Scene::getInstance().game == Scene::GAME_HMA) {
+            airg.handleOpenAirgOfAbsolutionLevel(true);
+        } else {
+            airg.handleBuildAirgClicked();
+        }
     }
 }
 
@@ -1410,19 +1415,49 @@ void Navp::showExtractNavpDialog() {
     dialog->Show();
 }
 
+bool Navp::loadFromAbsolutionLevel() {
+    const Scene& scene = Scene::getInstance();
+    const NavKitSettings& settings = NavKitSettings::getInstance();
+    if (scene.game != Scene::GAME_HMA || !settings.hasAbsolutionFolder()) {
+        return false;
+    }
+    try {
+        const std::vector<AbsolutionResources::LevelResource> found = AbsolutionResources::findLevelResources(
+            std::filesystem::u8path(settings.absolutionFolder), "NMSH", AbsolutionLevel::levelLibrary(scene.meshes));
+        if (found.empty()) {
+            Logger::log(NK_WARN, "Found no navmesh of the scene's level in the Hitman: Absolution install.");
+            return false;
+        }
+        const std::filesystem::path file = AbsolutionResources::extractResource(
+            found.front(), std::filesystem::u8path(settings.outputFolder) / "nmsh");
+        state.loaded = false;
+        loadNmsh(file.string());
+        if (state.loaded) {
+            source = FileSource::disk(file.string());
+            loadedNavpText = found.front().displayName();
+        }
+    } catch (const std::exception& error) {
+        Logger::log(
+            NK_WARN, "Could not read the level's navmesh from the Hitman: Absolution install: %s", error.what());
+        return false;
+    }
+    return state.loaded;
+}
+
+void Navp::handleOpenNavpOfAbsolutionLevel(const bool orBuild) {
+    backgroundWorker.emplace([this, orBuild] {
+        if (!loadFromAbsolutionLevel() && orBuild) {
+            Logger::log(NK_INFO, "Building Navp...");
+            buildNavp();
+        }
+    });
+}
+
 bool Navp::extractNavpFromAbsolution(const AbsolutionResources::LevelResource& resource) {
     std::filesystem::path nmshPath;
     try {
-        const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
-        const std::filesystem::path outputDirectory =
-            std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "nmsh";
-        std::filesystem::create_directories(outputDirectory);
-        nmshPath = outputDirectory / resource.fileName();
-        std::ofstream file(nmshPath, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-        if (!file) {
-            throw std::runtime_error("Could not write " + nmshPath.string());
-        }
+        nmshPath = AbsolutionResources::extractResource(
+            resource, std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "nmsh");
     } catch (const std::exception& e) {
         ErrorHandler::openErrorDialog("Error extracting Nmsh " + resource.displayName() + ": " + e.what());
         Logger::log(NK_ERROR, ("Error extracting Nmsh " + resource.displayName() + ": " + e.what()).c_str());

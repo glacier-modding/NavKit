@@ -1003,8 +1003,9 @@ namespace {
         check(outfitParser.parse(wardrobe).get(outfitRead) == simdjson::SUCCESS &&
                 std::string_view(outfitRead["factory"]) ==
                     GlacierBrick::pathHash(GlacierBrick::outfitBrickPath("Test"), "HM3") &&
-                // The root, and for each a kit, its two keywords and its characters, each with a variation.
-                outfitRead["subEntities"].get_object().size() == 1 + 2 * (4 + 5 * 2),
+                // The root, and for each a kit, its two keywords and its characters, each with a variation; a guard
+                // also has a weapon and two more keywords.
+                outfitRead["subEntities"].get_object().size() == 1 + 2 * (4 + 5 * 2) + 3,
             "the outfits' brick should have a kit for each: " + wardrobe);
         size_t kits = 0;
         for (const auto& [id, entity] : outfitRead["subEntities"].get_object()) {
@@ -1012,6 +1013,15 @@ namespace {
             if (entity["properties"]["m_sId"]["value"].get(kit) == simdjson::SUCCESS) {
                 kits += std::ranges::count(
                     dressed.outfits, std::string(std::string_view(kit)), &GlacierBrick::Outfit::repositoryId);
+                // Without a weapon to arrest 47 with, a guard crashes the game.
+                const bool isGuard = std::string_view(kit) == dressed.outfits[0].repositoryId;
+                simdjson::dom::array weapons;
+                const bool isArmed =
+                    entity["properties"]["m_AvailableWeaponKeys"]["value"].get(weapons) == simdjson::SUCCESS &&
+                    weapons.size() == 1;
+                check(isArmed == isGuard &&
+                        entity["properties"]["m_eOutfitType"].error() != simdjson::SUCCESS == !isGuard,
+                    "guards, and only they, should be armed: " + simdjson::minify(entity));
             }
         }
         check(kits == 2, "the kits should have the IDs that the NPCs wear: " + wardrobe);
@@ -1133,6 +1143,14 @@ namespace {
         simdjson::dom::element read;
         check(parser.parse(result.json).get(read) == simdjson::SUCCESS && result.npcCount == 2,
             "a brick with NPCs should be JSON");
+        const auto warnsOfGrid = [](const GlacierBrick::Result& built) {
+            return std::ranges::any_of(built.warnings,
+                [](const std::string& warning) { return warning.find("no AI reasoning grid") != std::string::npos; });
+        };
+        GlacierBrick::Resources withGrid = resources;
+        withGrid.airg = "[assembly:/_pro/scenes/navkit/test/test.airg].pc_airg";
+        check(warnsOfGrid(result) && !warnsOfGrid(GlacierBrick::build(scene, withGrid, "Test")),
+            "a brick with NPCs should warn when it has no AI reasoning grid");
         size_t npcs = 0;
         size_t linked = 0;
         for (const auto [id, entity] : read["subEntities"].get_object()) {
@@ -5232,6 +5250,45 @@ namespace {
             "an Absolution AIRG should say which waypoints see each other");
         check(!grid.getVisibility(0, 3), "a waypoint that does not exist should have no visibility");
 
+        // Two parts of a level as one HITMAN 3 grid: the second is a copy 100 m along whose cells don't line up.
+        ReasoningGrid moved = grid;
+        moved.m_Properties.vMin.x += 100;
+        moved.m_Properties.vMax.x += 100;
+        for (Waypoint& waypoint : moved.m_WaypointList) {
+            waypoint.vPos.x += 100;
+        }
+        const std::filesystem::path convertedPath = folder / "converted.AIRG";
+        ReasoningGrid::fromAbsolution({grid, moved}).writeAirg(convertedPath);
+        ReasoningGrid converted;
+        converted.readAirg(convertedPath);
+        check(!converted.isAbsolution() && converted.m_WaypointList.size() == 6 && converted.m_nNodeCount == 6 &&
+                converted.m_deadEndData.m_nSize == 6 && converted.m_Properties.nVisibilityRange == 23 &&
+                converted.m_Properties.nGridWidth == 48,
+            "Absolution AIRGs should become one HITMAN 3 grid");
+        checkNear(converted.m_WaypointList[5].vPos.x, 105.5f);
+        check(converted.m_WaypointList[3].nNeighbors[2] == 4 && converted.m_WaypointList[4].nNeighbors[6] == 3 &&
+                converted.m_WaypointList[5].nNeighbors[2] == 65535,
+            "a merged grid should keep its own connections");
+        for (int from = 0; from < 3; ++from) {
+            for (int to = 0; to < 3; ++to) {
+                const auto before = grid.getVisibility(from, to);
+                for (const int first : {0, 3}) {
+                    const auto after = converted.getVisibility(first + from, first + to);
+                    check(before && after && before->low == after->low && before->high == after->high,
+                        "a converted grid's waypoints should see what they did");
+                }
+            }
+        }
+        const auto refuses = [](const std::vector<ReasoningGrid>& grids) {
+            try {
+                (void)ReasoningGrid::fromAbsolution(grids);
+            } catch (const std::invalid_argument&) {
+                return true;
+            }
+            return false;
+        };
+        check(refuses({}) && refuses({converted}), "only Absolution's grids should be converted");
+
         grid.writeAirg(path);
         check(readTestFile(path) == data, "an unchanged Absolution AIRG should save back to the same bytes");
         grid.m_WaypointList[0].nNeighbors[2] = 65535;
@@ -5264,6 +5321,7 @@ namespace {
         check(!airgs.empty(), "an Absolution install should have AIRGs");
         const std::filesystem::path folder = uniqueTestFolder("navkit-absolution-airgs");
         size_t waypoints = 0;
+        std::map<std::string, std::vector<ReasoningGrid>> gridsOfLevels;
         for (const AbsolutionResources::LevelResource& resource : airgs) {
             const std::vector<uint8_t> data = AbsolutionResources::readResource(resource);
             const std::filesystem::path path = folder / resource.fileName();
@@ -5279,6 +5337,53 @@ namespace {
             grid.writeAirg(path);
             check(readTestFile(path) == data, resource.displayName() + " should save back unchanged");
             waypoints += count;
+            gridsOfLevels[resource.headerLibraryPath.string()].push_back(std::move(grid));
+        }
+        // Each level's grids make one of HITMAN 3's, with the same connections and visibility.
+        for (const auto& [level, grids] : gridsOfLevels) {
+            size_t count = 0;
+            for (const ReasoningGrid& grid : grids) {
+                count += grid.m_WaypointList.size();
+            }
+            if (count == 0) {
+                continue;
+            }
+            const ReasoningGrid converted = ReasoningGrid::fromAbsolution(grids);
+            check(converted.m_WaypointList.size() == count, level + " should keep its waypoints");
+            size_t first = 0;
+            size_t different = 0;
+            for (const ReasoningGrid& grid : grids) {
+                const size_t own = grid.m_WaypointList.size();
+                for (size_t from = 0; from < own; from += 7) {
+                    for (size_t to = 0; to < own; to += 3) {
+                        const auto before = grid.getVisibility(static_cast<int>(from), static_cast<int>(to));
+                        const auto after =
+                            converted.getVisibility(static_cast<int>(first + from), static_cast<int>(first + to));
+                        // Those out of range have none.
+                        different += after && (after->low != before->low || after->high != before->high) ? 1 : 0;
+                    }
+                }
+                first += own;
+            }
+            check(different == 0, level + " should have the same visibility: " + std::to_string(different));
+        }
+        // A level's own library finds its navmesh and AIRGs, and no other's.
+        const std::vector<AbsolutionResources::LevelResource> navMeshes =
+            AbsolutionResources::findNavMeshes(absolutionFolder);
+        for (const AbsolutionResources::LevelResource& navMesh : navMeshes) {
+            const auto library = static_cast<uint32_t>(navMesh.resourceId);
+            const std::vector<AbsolutionResources::LevelResource> own =
+                AbsolutionResources::findLevelResources(absolutionFolder, "NMSH", library);
+            check(own.size() == 1 && own.front().resourceId == navMesh.resourceId,
+                navMesh.displayName() + "'s library should find its navmesh, not " + std::to_string(own.size()));
+            const auto isOfLevel = [&](const AbsolutionResources::LevelResource& resource) {
+                return resource.headerLibraryPath == navMesh.headerLibraryPath;
+            };
+            const std::vector<AbsolutionResources::LevelResource> ownAirgs =
+                AbsolutionResources::findLevelResources(absolutionFolder, "AIRG", library);
+            check(std::ranges::all_of(ownAirgs, isOfLevel) &&
+                    ownAirgs.size() == static_cast<size_t>(std::ranges::count_if(airgs, isOfLevel)),
+                navMesh.displayName() + "'s library should find its AIRGs");
         }
         std::cout << "  " << airgs.size() << " AIRGs with " << waypoints << " waypoints" << std::endl;
         std::filesystem::remove_all(folder);

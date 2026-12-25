@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -22,6 +23,18 @@ void ReasoningGrid::generateVisionData(const std::function<bool(const Math::Vec4
         lowHeight <= 0 || highHeight <= 0) {
         throw std::invalid_argument("Invalid AIRG visibility generation settings.");
     }
+    writeVisionData(
+        [&](const size_t from, const size_t to, const bool standing) {
+            Math::Vec4 a = m_WaypointList[from].vPos, b = m_WaypointList[to].vPos;
+            a.z += standing ? highHeight : lowHeight;
+            b.z += standing ? highHeight : lowHeight;
+            return unblocked(a, b);
+        },
+        progress);
+}
+
+void ReasoningGrid::writeVisionData(
+    const std::function<bool(size_t, size_t, bool)>& sees, const std::function<void(size_t, size_t)>& progress) {
     using Cell = std::pair<int, int>;
     const auto cellKey = [](int x, int y) {
         return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(y);
@@ -111,11 +124,7 @@ void ReasoningGrid::generateVisionData(const std::function<bool(const Math::Vec4
             const auto& to = m_WaypointList[target.index];
             const size_t layer = to.nLayerIndex == from.nLayerIndex ? 0 : layers.at(to.nLayerIndex);
             for (size_t channel = 0; channel < 2; ++channel) {
-                Math::Vec4 a = from.vPos, b = to.vPos;
-                const float height = channel == 0 ? highHeight : lowHeight;
-                a.z += height;
-                b.z += height;
-                if (unblocked(a, b)) {
+                if (sees(source, target.index, channel == 0)) {
                     const size_t bit = static_cast<size_t>(target.dx + range) +
                         width * (static_cast<size_t>(target.dy + range) + width * (channel + 2 * layer));
                     data[start + headerSize + bit / 8] |= static_cast<uint8_t>(1u << (bit % 8));
@@ -150,6 +159,130 @@ void ReasoningGrid::generateVisionData(const std::function<bool(const Math::Vec4
         m_WaypointList[i].nVisionDataOffset = offsets[i];
     m_HighVisibilityBits = {};
     m_LowVisibilityBits = {};
+}
+
+void ReasoningGrid::assignLayers() {
+    const auto cellOf = [this](const Waypoint& waypoint) {
+        return std::pair{
+            static_cast<int>(std::floor((waypoint.vPos.x - m_Properties.vMin.x) / m_Properties.fGridSpacing)),
+            static_cast<int>(std::floor((waypoint.vPos.y - m_Properties.vMin.y) / m_Properties.fGridSpacing))};
+    };
+    std::map<std::pair<int, int>, std::set<int32_t>> layersOfCells;
+    for (Waypoint& waypoint : m_WaypointList) {
+        waypoint.nLayerIndex = -1;
+    }
+    for (size_t start = 0; start < m_WaypointList.size(); ++start) {
+        if (m_WaypointList[start].nLayerIndex != -1) {
+            continue;
+        }
+        int32_t layer = 0;
+        while (layersOfCells[cellOf(m_WaypointList[start])].contains(layer)) {
+            ++layer;
+        }
+        std::vector<size_t> queue{start};
+        for (size_t next = 0; next < queue.size(); ++next) {
+            Waypoint& waypoint = m_WaypointList[queue[next]];
+            if (waypoint.nLayerIndex != -1 || !layersOfCells[cellOf(waypoint)].insert(layer).second) {
+                continue;
+            }
+            waypoint.nLayerIndex = layer;
+            for (const uint16_t neighbor : waypoint.nNeighbors) {
+                if (neighbor < m_WaypointList.size() && m_WaypointList[neighbor].nLayerIndex == -1) {
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+    }
+}
+
+ReasoningGrid ReasoningGrid::fromAbsolution(const std::vector<ReasoningGrid>& grids) {
+    // The range of HITMAN 3's own grids, in cells.
+    constexpr uint32_t visibilityRange = 23;
+    ReasoningGrid result;
+    const ReasoningGrid* largest = nullptr;
+    // The grid of each waypoint of the result, and the index of the first of each grid's.
+    std::vector<size_t> gridOf;
+    std::vector<size_t> firstOf;
+    for (size_t gridIndex = 0; gridIndex < grids.size(); ++gridIndex) {
+        const ReasoningGrid& grid = grids[gridIndex];
+        if (!grid.isAbsolution()) {
+            throw std::invalid_argument("The AIRG is not one of Hitman: Absolution.");
+        }
+        const size_t first = result.m_WaypointList.size();
+        firstOf.push_back(first);
+        if (grid.m_WaypointList.empty()) {
+            continue;
+        }
+        if (first + grid.m_WaypointList.size() >= 65535) {
+            throw std::invalid_argument("The level's AIRGs have more waypoints than one AIRG can.");
+        }
+        const Properties& from = grid.m_Properties;
+        if (!std::isfinite(from.fGridSpacing) || from.fGridSpacing <= 0 ||
+            (largest && from.fGridSpacing != largest->m_Properties.fGridSpacing)) {
+            throw std::invalid_argument("The level's AIRGs have different grid spacings.");
+        }
+        Properties& to = result.m_Properties;
+        if (!largest) {
+            to = from;
+        }
+        to.vMin.x = std::min(to.vMin.x, from.vMin.x);
+        to.vMin.y = std::min(to.vMin.y, from.vMin.y);
+        to.vMin.z = std::min(to.vMin.z, from.vMin.z);
+        to.vMax.x = std::max(to.vMax.x, from.vMax.x);
+        to.vMax.y = std::max(to.vMax.y, from.vMax.y);
+        to.vMax.z = std::max(to.vMax.z, from.vMax.z);
+        if (!largest || grid.m_WaypointList.size() > largest->m_WaypointList.size()) {
+            largest = &grid;
+        }
+        for (Waypoint waypoint : grid.m_WaypointList) {
+            for (uint16_t& neighbor : waypoint.nNeighbors) {
+                if (neighbor != 65535) {
+                    neighbor = static_cast<uint16_t>(neighbor + first);
+                }
+            }
+            waypoint.vPos.w = 1;
+            waypoint.nVisionDataOffset = 0;
+            result.m_WaypointList.push_back(std::move(waypoint));
+            gridOf.push_back(gridIndex);
+        }
+    }
+    if (!largest) {
+        throw std::invalid_argument("The level's AIRGs have no waypoints.");
+    }
+
+    // The cells of the grid with the most waypoints stay where they are; those of the others need not line up with
+    // them.
+    Properties& properties = result.m_Properties;
+    const float spacing = properties.fGridSpacing;
+    const auto alignedMinimum = [spacing](const float own, const float minimum) {
+        return own - std::ceil((own - minimum) / spacing) * spacing;
+    };
+    properties.vMin.x = alignedMinimum(largest->m_Properties.vMin.x, properties.vMin.x);
+    properties.vMin.y = alignedMinimum(largest->m_Properties.vMin.y, properties.vMin.y);
+    properties.vMin.w = 1;
+    properties.vMax.w = 1;
+    properties.nGridWidth = static_cast<uint32_t>(std::ceil((properties.vMax.x - properties.vMin.x) / spacing));
+    for (const Waypoint& waypoint : result.m_WaypointList) {
+        const float cell = std::floor((waypoint.vPos.x - properties.vMin.x) / spacing);
+        properties.nGridWidth = std::max(properties.nGridWidth, static_cast<uint32_t>(std::max(cell, 0.0f)) + 1);
+    }
+    properties.nVisibilityRange = visibilityRange;
+    result.m_nNodeCount = static_cast<uint32_t>(result.m_WaypointList.size());
+
+    result.assignLayers();
+    result.writeVisionData(
+        [&](const size_t from, const size_t to, const bool standing) {
+            const size_t grid = gridOf[from];
+            if (grid != gridOf[to]) {
+                return false;
+            }
+            const std::optional<WaypointVisibility> visibility =
+                grids[grid].getVisibility(static_cast<int>(from - firstOf[grid]), static_cast<int>(to - firstOf[grid]));
+            return visibility && (standing ? visibility->high : visibility->low);
+        },
+        {});
+    result.generateDeadEndData();
+    return result;
 }
 
 void ReasoningGrid::generateDeadEndData(const std::function<void(size_t, size_t)>& progress) {
