@@ -36,6 +36,8 @@ namespace CampaignPictures {
         View entrance;
         /// Of each of the campaign's targets.
         std::vector<View> targets;
+        /// The scene mesh that was built for them, or empty when they are of the loaded one.
+        std::filesystem::path glb;
     };
 
     /// Chooses the views for the pictures of @p campaign, around where 47 starts, his targets and the navmesh, by how

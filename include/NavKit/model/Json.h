@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -831,6 +833,93 @@ namespace Json {
         explicit Usables(simdjson::ondemand::array usablesJson);
 
         std::vector<Usable> usables{};
+    };
+
+    // What a person of Hitman: Absolution's does at its waypoints, one after the other and over again
+    // (ZWaypointBehavior).
+    class Behavior {
+    public:
+        struct Waypoint {
+            std::string name; // such as Act_MR_Stand_Smoke01
+            Transform transform{};
+            float delay = 0.0f; // the seconds they stay there, or -1 for ever
+            bool alignRotation = true;
+            std::vector<std::string> networks; // of the act they do there, as runtime resource IDs of MRTNs
+        };
+
+        std::string id;
+        std::string name;
+        std::string actor; // the ID of the person
+        bool isInitial = false;
+        std::vector<std::string> conditions; // the names of what has to be so for them to do it
+        std::vector<Waypoint> waypoints;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    // The animations that people of Hitman: Absolution's play together (ZSequenceEntity).
+    class Sequence {
+    public:
+        struct Clip {
+            std::string animation; // the runtime resource ID of a MJBA
+            float start = 0.0f;
+            float duration = 0.0f;
+        };
+
+        struct Part {
+            std::string actor; // the ID of the person
+            std::vector<Clip> clips;
+        };
+
+        std::string id;
+        std::string name;
+        int loopCount = 1; // -1 for ever
+        std::vector<Part> actors;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    // An entity of Hitman: Absolution's that says how the scene is lit or drawn, such as its global light or its post
+    // filter, by its properties. A number, flag or enum is one value, a vector two or three, and a color three.
+    class RenderSettings {
+    public:
+        // A piece of a curve, from its x: x, y there, and the factors of a polynomial of the fifth degree, highest
+        // first, over the way to the next piece.
+        using CurvePiece = std::array<float, 8>;
+        using Curves = std::map<std::string, std::vector<CurvePiece>>;
+
+        std::string id;
+        std::string name;
+        std::map<std::string, std::vector<float>> properties;
+        // The color correction of a post filter near the camera and far from it, by name, such as m_RedOfGreen.
+        Curves nearCurves;
+        Curves farCurves;
+
+        [[nodiscard]] std::optional<std::vector<float>> property(const std::string& propertyName) const;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    // Where Hitman: Absolution has fog.
+    class FogBox {
+    public:
+        std::string id;
+        std::string name;
+        Transform transform{};
+        Vec3 size{};
+        Vec3 fadePositive{};
+        Vec3 fadeNegative{};
+        bool isNegative = false;
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
     };
 
     // A ZTerrainEntity of 007 First Light: a landscape that is no mesh but a grid of heights, centred on the entity.

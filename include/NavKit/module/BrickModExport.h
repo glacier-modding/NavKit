@@ -69,6 +69,9 @@ public:
         size_t mapFloors = 0; // of the minimap and the menu's map; none when it couldn't be drawn
         size_t npcs = 0; // the targets among them
         size_t outfits = 0; // the source game's characters made into ones, each a PRIM
+        size_t routines = 0; // of the people who do something, as dramas
+        size_t acts = 0; // the source game's animations that they do it with
+        bool hasOwnColors = false; // the source game's color correction
         std::vector<std::string> warnings;
         std::string description; // in the mod's manifest
         /// The campaign, which has no pictures of its own until addPictures.
@@ -273,7 +276,7 @@ private:
     /// Draws the map of the loaded scene, navmesh and GLB for brick @p name, with a layer for each floor of the
     /// navmesh, and writes its GFXF and the resources that show it to @p content. Throws when it can't be drawn.
     [[nodiscard]] GlacierMap::Map writeMap(const std::string& name, const std::string& sourceGame,
-        const std::string& targetGame, const std::filesystem::path& content) const;
+        const std::string& targetGame, const std::filesystem::path& content, const std::filesystem::path& glb) const;
 
     /// Extracts the PRIMs of @p meshes from @p sourceGame's files, converts them to @p targetGame's in a work folder
     /// named @p workName in the output folder, and writes them with their .meta.json to @p content.

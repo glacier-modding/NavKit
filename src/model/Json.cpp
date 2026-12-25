@@ -1506,6 +1506,263 @@ Json::Usables::Usables(simdjson::ondemand::array usablesJson) {
     }
 }
 
+namespace {
+    std::string stringOr(simdjson::ondemand::object& json, const char* field, std::string fallback = {}) {
+        if (std::string_view value; json[field].get_string().get(value) == simdjson::SUCCESS) {
+            return std::string(value);
+        }
+        return fallback;
+    }
+
+    float floatOr(simdjson::ondemand::object& json, const char* field, const float fallback) {
+        double value = 0.0;
+        return json[field].get_double().get(value) == simdjson::SUCCESS ? static_cast<float>(value) : fallback;
+    }
+
+    bool boolOr(simdjson::ondemand::object& json, const char* field, const bool fallback) {
+        bool value = false;
+        return json[field].get_bool().get(value) == simdjson::SUCCESS ? value : fallback;
+    }
+
+    std::vector<std::string> stringsOf(simdjson::ondemand::object& json, const char* field) {
+        std::vector<std::string> strings;
+        if (simdjson::ondemand::array array; json[field].get_array().get(array) == simdjson::SUCCESS) {
+            for (auto item : array) {
+                if (std::string_view value; item.get_string().get(value) == simdjson::SUCCESS) {
+                    strings.emplace_back(value);
+                }
+            }
+        }
+        return strings;
+    }
+
+    /// Calls @p read with each object of the array @p field.
+    template <typename Read> void forEachObject(simdjson::ondemand::object& json, const char* field, const Read& read) {
+        if (simdjson::ondemand::array array; json[field].get_array().get(array) == simdjson::SUCCESS) {
+            for (auto item : array) {
+                if (simdjson::ondemand::object object; item.get_object().get(object) == simdjson::SUCCESS) {
+                    read(object);
+                }
+            }
+        }
+    }
+
+    void writeStrings(std::ostream& f, const std::vector<std::string>& strings) {
+        f << "[";
+        for (size_t i = 0; i < strings.size(); ++i) {
+            f << (i == 0 ? "\"" : ",\"") << Json::escaped(strings[i]) << '"';
+        }
+        f << "]";
+    }
+
+    /// The numbers of a property's value: a number, a flag, or the members of a vector or color in their order.
+    std::vector<float> valuesOf(simdjson::ondemand::value value) {
+        std::vector<float> values;
+        simdjson::ondemand::json_type type{};
+        if (value.type().get(type) != simdjson::SUCCESS) {
+            return values;
+        }
+        const auto add = [&values](simdjson::ondemand::value member) {
+            if (const std::optional<double> number = jsonNumber(member)) {
+                values.push_back(static_cast<float>(*number));
+            }
+        };
+        if (type == simdjson::ondemand::json_type::boolean) {
+            if (bool flag; value.get_bool().get(flag) == simdjson::SUCCESS) {
+                values.push_back(flag ? 1.0f : 0.0f);
+            }
+        } else if (type == simdjson::ondemand::json_type::number) {
+            add(value);
+        } else if (type == simdjson::ondemand::json_type::object) {
+            for (auto field : value.get_object()) {
+                add(field.value());
+            }
+        } else if (type == simdjson::ondemand::json_type::array) {
+            for (auto item : value.get_array()) {
+                add(item.value());
+            }
+        }
+        return values;
+    }
+
+    Json::RenderSettings::Curves readCurves(simdjson::ondemand::object& json, const char* field) {
+        Json::RenderSettings::Curves curves;
+        simdjson::ondemand::object curvesJson;
+        if (json[field].get_object().get(curvesJson) != simdjson::SUCCESS) {
+            return curves;
+        }
+        for (auto curveJson : curvesJson) {
+            std::string_view name;
+            simdjson::ondemand::array pieces;
+            if (curveJson.unescaped_key().get(name) != simdjson::SUCCESS ||
+                curveJson.value().get_array().get(pieces) != simdjson::SUCCESS) {
+                continue;
+            }
+            std::vector<Json::RenderSettings::CurvePiece>& curve = curves[std::string(name)];
+            for (auto pieceJson : pieces) {
+                const std::vector<float> values = valuesOf(pieceJson.value());
+                if (Json::RenderSettings::CurvePiece piece{}; values.size() == piece.size()) {
+                    std::ranges::copy(values, piece.begin());
+                    curve.push_back(piece);
+                }
+            }
+        }
+        return curves;
+    }
+
+    void writeCurves(std::ostream& f, const char* field, const Json::RenderSettings::Curves& curves) {
+        f << ",\"" << field << "\":{";
+        const char* separator = "";
+        for (const auto& [name, pieces] : curves) {
+            f << separator << '"' << Json::escaped(name) << "\":[";
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                f << (i == 0 ? "[" : ",[");
+                for (size_t k = 0; k < pieces[i].size(); ++k) {
+                    f << (k == 0 ? "" : ",") << pieces[i][k];
+                }
+                f << "]";
+            }
+            f << "]";
+            separator = ",";
+        }
+        f << "}";
+    }
+} // namespace
+
+void Json::Behavior::readJson(simdjson::ondemand::object json) {
+    id = stringOr(json, "id");
+    name = stringOr(json, "name");
+    actor = stringOr(json, "actor");
+    isInitial = boolOr(json, "isInitial", false);
+    conditions = stringsOf(json, "conditions");
+    forEachObject(json, "waypoints", [this](simdjson::ondemand::object& waypointJson) {
+        Waypoint& waypoint = waypoints.emplace_back();
+        waypoint.name = stringOr(waypointJson, "name");
+        readObject(waypointJson, "transform", waypoint.transform);
+        waypoint.delay = floatOr(waypointJson, "delay", 0.0f);
+        waypoint.alignRotation = boolOr(waypointJson, "alignRotation", true);
+        waypoint.networks = stringsOf(waypointJson, "networks");
+    });
+}
+
+void Json::Behavior::writeJson(std::ostream& f) const {
+    f << R"({"id":")" << escaped(id) << R"(","name":")" << escaped(name) << R"(","actor":")" << escaped(actor)
+      << R"(","isInitial":)" << (isInitial ? "true" : "false") << R"(,"conditions":)";
+    writeStrings(f, conditions);
+    f << R"(,"waypoints":[)";
+    for (size_t i = 0; i < waypoints.size(); ++i) {
+        const Waypoint& waypoint = waypoints[i];
+        f << (i == 0 ? "" : ",") << R"({"name":")" << escaped(waypoint.name) << "\",";
+        waypoint.transform.writeJson(f);
+        f << R"(,"delay":)" << waypoint.delay << R"(,"alignRotation":)" << (waypoint.alignRotation ? "true" : "false")
+          << R"(,"networks":)";
+        writeStrings(f, waypoint.networks);
+        f << "}";
+    }
+    f << "]}";
+}
+
+void Json::Sequence::readJson(simdjson::ondemand::object json) {
+    id = stringOr(json, "id");
+    name = stringOr(json, "name");
+    loopCount = static_cast<int>(numberOr(json, "loopCount", 1));
+    forEachObject(json, "actors", [this](simdjson::ondemand::object& partJson) {
+        Part& part = actors.emplace_back();
+        part.actor = stringOr(partJson, "actor");
+        forEachObject(partJson, "clips", [&part](simdjson::ondemand::object& clipJson) {
+            part.clips.push_back({stringOr(clipJson, "animation"), floatOr(clipJson, "start", 0.0f),
+                floatOr(clipJson, "duration", 0.0f)});
+        });
+    });
+}
+
+void Json::Sequence::writeJson(std::ostream& f) const {
+    f << R"({"id":")" << escaped(id) << R"(","name":")" << escaped(name) << R"(","loopCount":)" << loopCount
+      << R"(,"actors":[)";
+    for (size_t i = 0; i < actors.size(); ++i) {
+        f << (i == 0 ? "" : ",") << R"({"actor":")" << escaped(actors[i].actor) << R"(","clips":[)";
+        for (size_t k = 0; k < actors[i].clips.size(); ++k) {
+            const Clip& clip = actors[i].clips[k];
+            f << (k == 0 ? "" : ",") << R"({"animation":")" << escaped(clip.animation) << R"(","start":)" << clip.start
+              << R"(,"duration":)" << clip.duration << "}";
+        }
+        f << "]}";
+    }
+    f << "]}";
+}
+
+std::optional<std::vector<float>> Json::RenderSettings::property(const std::string& propertyName) const {
+    const auto found = properties.find(propertyName);
+    return found == properties.end() || found->second.empty() ? std::nullopt : std::optional(found->second);
+}
+
+void Json::RenderSettings::readJson(simdjson::ondemand::object json) {
+    id = stringOr(json, "id");
+    name = stringOr(json, "name");
+    if (simdjson::ondemand::object propertiesJson;
+        json["properties"].get_object().get(propertiesJson) == simdjson::SUCCESS) {
+        for (auto propertyJson : propertiesJson) {
+            std::string_view key;
+            simdjson::ondemand::value value;
+            if (propertyJson.unescaped_key().get(key) != simdjson::SUCCESS) {
+                continue;
+            }
+            const std::string propertyName(key);
+            if (propertyJson.value().get(value) != simdjson::SUCCESS) {
+                continue;
+            }
+            // NavKitSDKMod sends a property as {"type":...,"data":...}, and a saved scene has the numbers.
+            if (simdjson::ondemand::object typed; value.get_object().get(typed) == simdjson::SUCCESS) {
+                if (typed["data"].get(value) != simdjson::SUCCESS) {
+                    continue;
+                }
+            }
+            properties[propertyName] = valuesOf(value);
+        }
+    }
+    nearCurves = readCurves(json, "nearCurves");
+    farCurves = readCurves(json, "farCurves");
+}
+
+void Json::RenderSettings::writeJson(std::ostream& f) const {
+    f << R"({"id":")" << escaped(id) << R"(","name":")" << escaped(name) << R"(","properties":{)";
+    const char* separator = "";
+    for (const auto& [propertyName, values] : properties) {
+        f << separator << '"' << escaped(propertyName) << "\":[";
+        for (size_t i = 0; i < values.size(); ++i) {
+            f << (i == 0 ? "" : ",") << values[i];
+        }
+        f << "]";
+        separator = ",";
+    }
+    f << "}";
+    writeCurves(f, "nearCurves", nearCurves);
+    writeCurves(f, "farCurves", farCurves);
+    f << "}";
+}
+
+void Json::FogBox::readJson(simdjson::ondemand::object json) {
+    id = stringOr(json, "id");
+    name = stringOr(json, "name");
+    readObject(json, "transform", transform);
+    readObject(json, "size", size);
+    readObject(json, "fadePositive", fadePositive);
+    readObject(json, "fadeNegative", fadeNegative);
+    isNegative = boolOr(json, "isNegative", false);
+}
+
+void Json::FogBox::writeJson(std::ostream& f) const {
+    f << R"({"id":")" << escaped(id) << R"(","name":")" << escaped(name) << "\",";
+    transform.writeJson(f);
+    f << ",";
+    size.writeJson(f, "size");
+    f << ",";
+    fadePositive.writeJson(f, "fadePositive");
+    f << ",";
+    fadeNegative.writeJson(f, "fadeNegative");
+    f << R"(,"isNegative":)" << (isNegative ? "true" : "false") << "}";
+}
+
 const char* Json::teleportActionName(const TeleportActionType action) {
     switch (action) {
     case TeleportActionType::TELEPORT:

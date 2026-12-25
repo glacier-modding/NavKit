@@ -246,9 +246,9 @@ namespace {
     }
 
     long executeFfdec(const std::vector<wxString>& arguments) {
-        if (wxTheApp == nullptr) {
+        if (wxTheApp == nullptr || wxIsMainThread()) {
 #ifdef _WIN32
-            // Without NavKit's window, as in its tests, there are no events to wait for.
+            // Only the main thread handles events, so it can't wait for one, as when NavKit's tests build a map.
             std::vector<std::wstring> quoted;
             for (const wxString& argument : arguments) {
                 quoted.push_back(L"\"" + argument.ToStdWstring() + L"\"");
@@ -1329,12 +1329,13 @@ void Gfxf::extractMapResources(
     extract(surfacePrims, "PRIM", "roads, fields and water");
 }
 
-GfxMapSvg::Map Gfxf::renderMapLayers(
-    const std::filesystem::path& outputDirectory, const GlacierMap::Spaces* spaces, const RunBlender& runBlender) {
+GfxMapSvg::Map Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory, const GlacierMap::Spaces* spaces,
+    const RunBlender& runBlender, const std::filesystem::path& glb) {
     std::filesystem::create_directories(outputDirectory);
     const std::filesystem::path sceneFile = outputDirectory / "outputForGfx.nav.json";
     const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navtris";
-    const std::filesystem::path glbFile = std::filesystem::u8path(SceneMesh::getInstance().loadedGlbFile);
+    const std::filesystem::path glbFile =
+        glb.empty() ? std::filesystem::u8path(SceneMesh::getInstance().loadedGlbFile) : glb;
     if (!isRegularFile(glbFile)) {
         throw std::runtime_error("The GLB the map is built from is missing: " + pathToUtf8(glbFile));
     }

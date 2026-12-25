@@ -231,12 +231,14 @@ public:
 
     // Draws the map layers of the loaded scene, Navp and GLB with Blender, in memory; the files Blender reads are
     // written to @p outputDirectory. The layers are those of @p spaces when there are any, else the scene's own.
+    // @p glb is drawn in place of the loaded GLB when it isn't empty.
     // @p runBlender runs Blender in place of NavKit's own way, writing what it prints to the log file. Throws on
     // failure.
     using RunBlender =
         std::function<bool(const std::vector<std::string>& arguments, const std::filesystem::path& logFile)>;
     static GfxMapSvg::Map renderMapLayers(const std::filesystem::path& outputDirectory,
-        const GlacierMap::Spaces* spaces = nullptr, const RunBlender& runBlender = {});
+        const GlacierMap::Spaces* spaces = nullptr, const RunBlender& runBlender = {},
+        const std::filesystem::path& glb = {});
 
     // How the loaded scene names the GFX of a map with @p layerCount layers.
     static GfxLayout sceneGfxLayout(size_t layerCount);

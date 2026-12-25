@@ -1,5 +1,6 @@
 #include "../../include/NavKit/util/GlacierBrick.h"
 
+#include "../../include/NavKit/util/GlacierLighting.h"
 #include "../../include/NavKit/util/OutfitBricks.h"
 #include "../../include/NavKit/util/ScatterData.h"
 #include "../../include/QuickDigest/quickdigest5.hpp"
@@ -15,6 +16,7 @@
 #include <ranges>
 #include <set>
 #include <sstream>
+#include <utility>
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -213,6 +215,8 @@ namespace {
         "[assembly:/_pro/design/gamecore/accesshelpers.template?/access_helper_singledoor.entitytemplate]("
         "sounddoorinteraction+[assembly:/templates/sound/sound_doortemplates.template?/"
         "sound_doorinteraction_template_metal_thick.entitytemplate].entitytype)";
+    constexpr const char* NORTH_MARKER_TEMPLATE =
+        "[assembly:/templates/ui/maptrackercontrols.template?/mapnorthindicatortracker.entitytemplate]";
     constexpr const char* DOUBLE_DOOR_TEMPLATE =
         "[assembly:/_pro/design/gamecore/accesshelpers.template?/access_helper_doubledoor.entitytemplate]("
         "sounddoorinteraction+[assembly:/templates/sound/sound_doortemplates.template?/"
@@ -224,10 +228,23 @@ namespace {
     constexpr const char* EXIT_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/exit_pushbutton.entitytemplate]";
     constexpr const char* MENU_MAP_TEMPLATE = "[assembly:/templates/ui/mapmarkup.template?/menumap.entitytemplate]";
     constexpr const char* NPC_TEMPLATE = "[assembly:/templates/gameplay/ai2/actors.template?/npcactor.entitytemplate]";
+    constexpr const char* DRAMA_SITUATION_TEMPLATE =
+        "[assembly:/_pro/design/actor/spsystem.template?/dramasituation.entitytemplate]";
+    constexpr const char* DRAMA_ROLE_TEMPLATE = "[assembly:/_pro/design/actor/spsystem.template?/role.entitytemplate]";
+    constexpr const char* DRAMA_SCREENPLAY_TEMPLATE =
+        "[assembly:/_pro/design/actor/spsystem.template?/screenplay.entitytemplate]";
+    constexpr const char* ACT_BEHAVIOR_TEMPLATE =
+        "[assembly:/_pro/design/actor/spsystem.template?/actbehavior.entitytemplate]";
+    constexpr const char* ACT_NETWORK_TEMPLATE =
+        "[assembly:/templates/markup/actorambience.template?/childnetworkact.entitytemplate]";
     constexpr const char* PHYSICS_WORLD_TEMPLATE =
         "[assembly:/_pro/effects/templates/logic/fx_logic_physicsworld.template?/fx_logic_physicsworld.entitytemplate]";
     constexpr const char* SKY_TEMPLATE =
         "[assembly:/_pro/environment/templates/backdrop/sky/sky_clear.template?/sky_clear_b.entitytemplate]";
+    constexpr const char* SUNSET_SKY_TEMPLATE =
+        "[assembly:/_pro/environment/templates/backdrop/sky/sky_sunset.template?/sky_sunset_b.entitytemplate]";
+    constexpr const char* NIGHT_SKY_TEMPLATE =
+        "[assembly:/_pro/environment/templates/backdrop/sky/sky_night.template?/sky_night_a.entitytemplate]";
     constexpr const char* POSTFILTER_CONTROLLER_TEMPLATE = "[assembly:/_pro/effects/templates/postfilters/"
                                                            "fx_pf_postfiltercontroller.template?/"
                                                            "fx_pf_postfiltercontroller.entitytemplate]";
@@ -562,6 +579,65 @@ namespace {
         out << entity.extra << "}";
     }
 
+    // Sets in @p properties, of a post filter of HITMAN 3's, what Hitman: Absolution's @p postfilter has too. Both
+    // engines name it the same, but Absolution's strengths are for its own light.
+    void addOwnEffects(std::vector<Property>& properties, const Json::RenderSettings& postfilter) {
+        enum class Kind { Flag, Number, Vector2, Vector3, Color, Glare };
+        constexpr std::array<std::pair<const char*, Kind>, 30> effects{{{"m_bFogEnabled", Kind::Flag},
+            {"m_bFogGlobal", Kind::Flag}, {"m_fFogDensity", Kind::Number}, {"m_vFogNearDistances", Kind::Vector2},
+            {"m_FogColor", Kind::Color}, {"m_fFogTurbulenceOpacity", Kind::Number},
+            {"m_vFogTurbulenceNearScale", Kind::Vector3}, {"m_vFogTurbulenceVelocity", Kind::Vector3},
+            {"m_fFogTurbulenceChaos", Kind::Number}, {"m_bHDRGlareEnabled", Kind::Flag},
+            {"m_eHDRGlareType", Kind::Glare}, {"m_fHDRStarScale", Kind::Number}, {"m_bHDRLensFlareEnabled", Kind::Flag},
+            {"m_fHDRLensFlareAttenuation", Kind::Number}, {"m_HDRLensFlareColorA", Kind::Color},
+            {"m_fHDRLensFlareThresholdA", Kind::Number}, {"m_HDRLensFlareColorB", Kind::Color},
+            {"m_fHDRLensFlareThresholdB", Kind::Number}, {"m_HDRLensFlareColorC", Kind::Color},
+            {"m_fHDRLensFlareThresholdC", Kind::Number}, {"m_HDRLensFlareColorD", Kind::Color},
+            {"m_fHDRLensFlareThresholdD", Kind::Number}, {"m_bNoiseEnabled", Kind::Flag},
+            {"m_fNoiseIntensity", Kind::Number}, {"m_fNoiseScale", Kind::Number}, {"m_bSSAOEnabled", Kind::Flag},
+            {"m_bVignetteEnabled", Kind::Flag}, {"m_fVignetteStrength", Kind::Number}, {"m_VignetteColor", Kind::Color},
+            {"m_fVignetteGradientLightSize", Kind::Number}}};
+        constexpr std::array<const char*, 11> glareTypes{"eCamera", "eNatural", "eCheapLens", "eFilterCrossScreen",
+            "eFilterCrossScreenSpectral", "eFilterSnowCross", "eFilterSnowCrossSpectral", "eFilterSunnyCross",
+            "eFilterSunnyCrossSpectral", "eCinecamVerticalSlits", "eCinecamHorizontalSlits"};
+        for (const auto& [name, kind] : effects) {
+            const std::optional<std::vector<float>> found = postfilter.property(name);
+            const size_t count = kind == Kind::Vector2 ? 2 : kind == Kind::Vector3 || kind == Kind::Color ? 3 : 1;
+            if (!found || found->size() < count) {
+                continue;
+            }
+            const std::vector<float>& values = *found;
+            std::optional<Property> property;
+            if (kind == Kind::Flag) {
+                property = boolProperty(name, values[0] != 0.0f);
+            } else if (kind == Kind::Number) {
+                property = floatProperty(name, values[0]);
+            } else if (kind == Kind::Vector2) {
+                property =
+                    Property{name, "SVector2", R"({"x":)" + number(values[0]) + R"(,"y":)" + number(values[1]) + "}"};
+            } else if (kind == Kind::Vector3) {
+                property = Property{name, "SVector3", vector3(values[0], values[1], values[2])};
+            } else if (kind == Kind::Color) {
+                property = Property{name, "SColorRGB", quoted(hexColor({values[0], values[1], values[2]}))};
+            } else if (const auto type = static_cast<size_t>(values[0]); values[0] >= 0 && type < glareTypes.size()) {
+                property = Property{name, "ZRenderPostfilterParametersEntity.EHDRGlareType", quoted(glareTypes[type])};
+            }
+            if (property) {
+                std::erase_if(properties, [&](const Property& one) { return one.name == property->name; });
+                properties.push_back(std::move(*property));
+            }
+        }
+        // The glow of the upper part of the screen, which is stronger in HITMAN 3 and in light rather than as shown.
+        const std::optional<std::vector<float>> glow = postfilter.property("m_vVignetteGradientLightColor");
+        const std::optional<std::vector<float>> strength = postfilter.property("m_fVignetteGradientLightStrength");
+        if (glow && glow->size() >= 3 && strength && !strength->empty()) {
+            const std::vector<float>& shown = *glow;
+            properties.push_back({"m_vVignetteGradientLightColor", "SColorRGB",
+                quoted(hexColor({shown[0] * shown[0], shown[1] * shown[1], shown[2] * shown[2]}))});
+            properties.push_back(floatProperty("m_fVignetteGradientLightStrength", strength->front() * 0.6f));
+        }
+    }
+
     // The .entity.json of @p entities, the first of which is the root, as a brick or template of HITMAN 3's.
     std::string entityJson(const std::string& factory, const std::string& blueprint,
         const std::vector<BrickEntity>& entities, const std::vector<std::string>& externalScenes,
@@ -736,7 +812,8 @@ namespace GlacierBrick {
     std::string uuid(const std::string& seed) {
         std::string hex = lower(pathHash(seed + "/a", GAME_HM3).substr(2) + pathHash(seed + "/b", GAME_HM3).substr(2) +
             pathHash(seed + "/c", GAME_HM3).substr(12));
-        hex[12] = '8';
+        // Simple Mod Framework's repository and contract schemas only take UUIDs of version 4.
+        hex[12] = '4';
         hex[16] = 'a';
         return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" +
             hex.substr(20, 12);
@@ -812,6 +889,57 @@ namespace GlacierBrick {
                 moduleBlueprint("zbodypartentity", GAME_HM3), {resourceProperty("m_pMeshResource", primPath)}}};
         const std::string stem = path.substr(0, path.rfind('.'));
         return entityJson(path, stem + ".pc_entityblueprint", entities, {}, "template");
+    }
+
+    std::string actJson(const GlacierActs::Paths& paths) {
+        Ids ids;
+        const std::string root = ids.take({}, "act:" + paths.templatePath);
+        const std::string behavior = ids.take({}, "actbehavior:" + paths.templatePath);
+        const std::string network = ids.take({}, "actnetwork:" + paths.templatePath);
+        const Property nothing = referencesProperty("m_aApproachPath", {}, false);
+        std::vector<BrickEntity> entities{
+            {root, "", "Act", moduleFactory("zentity", GAME_HM3), moduleBlueprint("zentity", GAME_HM3),
+                {transformProperty({}),
+                    {"m_AlignRotation", "ZActBehaviorEntity.ERotationAlignment", quoted("RA_LOOSE")}}},
+            {behavior, root, "ActBehavior", assemblyTemplate(ACT_BEHAVIOR_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(ACT_BEHAVIOR_TEMPLATE, "pc_entityblueprint"),
+                {transformProperty({}), referenceProperty("m_rAct", network), boolProperty("m_bAlignPosition", false),
+                    {"m_AlignRotation", "ZActBehaviorEntity.ERotationAlignment", quoted("RA_LOOSE")},
+                    floatProperty("m_fActTimeout", 5.0f),
+                    {"m_MovementType", "ZActBehaviorEntity.EMovementType", quoted("MT_WALK")}, nothing,
+                    {"m_eState", "ZActBehaviorEntity.EState", quoted("IDLE")},
+                    boolProperty("m_bIgnoreEndCollision", true),
+                    {"m_eidParent", "SEntityTemplateReference", "null", true}}},
+            {network, root, "ChildNetwork", assemblyTemplate(ACT_NETWORK_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(ACT_NETWORK_TEMPLATE, "pc_entityblueprint"),
+                {{"m_RuntimeNetworkResourceID", "ZRuntimeResourceID",
+                     R"({"id":)" + quoted(paths.network) + R"(,"type":"weak"})"},
+                    boolProperty("m_bEnableAmbientLookat", false),
+                    {"m_ePerceptionSensitivity", "EActorPerceptionSensitivity", quoted("APS_AMBIENT")}}}};
+        const auto pass = [&root](const char* event) {
+            return quoted(event) + ":{" + quoted(event) + ":[" + quoted(root) + "]}";
+        };
+        entities[1].extra =
+            R"(,"outputForwardings":{)" + pass("OnStart") + "," + pass("OnActTimeout") + "," + pass("OnReached") + "}";
+        std::string aliases;
+        const auto alias = [&aliases](const char* property, const std::string& entity) {
+            aliases += (aliases.empty() ? "" : ",") + quoted(property) + R"(:[{"originalProperty":)" +
+                quoted(property) + R"(,"originalEntity":)" + quoted(entity) + "}]";
+        };
+        for (const char* property : {"m_AlignRotation", "m_MovementType", "m_aApproachPath", "m_bAlignPosition",
+                 "m_bIgnoreEndCollision", "m_eState", "m_eidParent", "m_fActTimeout", "m_mTransform", "m_pActor"}) {
+            alias(property, behavior);
+        }
+        alias("m_ePerceptionSensitivity", network);
+        std::string interfaces;
+        for (const char* name :
+            {"IWaypoint", "ZSpatialEntity", "IBoolCondition", "ZActBehaviorEntity", "ZBehaviorEntityBase"}) {
+            interfaces += (interfaces.empty() ? "" : ",") + quoted(name) + ":" + quoted(behavior);
+        }
+        entities[0].extra = R"(,"inputForwardings":{"Start":{"Start":[)" + quoted(behavior) +
+            R"(]}},"propertyAliases":{)" + aliases + R"(},"exposedInterfaces":{)" + interfaces + "}";
+        return entityJson(assemblyTemplate(paths.templatePath, "pc_entitytype"),
+            assemblyTemplate(paths.templatePath, "pc_entityblueprint"), entities, {}, "template");
     }
 
     std::string outfitBrickPath(const std::string& brickName) {
@@ -1375,17 +1503,20 @@ namespace GlacierBrick {
         // The minimap and the menu's map: a map for each floor, of the floor's volume and the background's.
         if (scene.map && !isKnt) {
             const auto add = [&](const std::string& seed, const std::string& displayedName, const std::string& factory,
-                                 const std::string& blueprint, std::vector<Property> properties) {
+                                 const std::string& blueprint, std::vector<Property> properties,
+                                 const bool isSpatial = true) {
                 BrickEntity entity{ids.take({}, "map:" + seed), MAPS_FOLDER, displayedName, factory, blueprint};
-                properties.push_back(referenceProperty("m_eidParent", ROOT_ID, true));
+                if (isSpatial) {
+                    properties.push_back(referenceProperty("m_eidParent", ROOT_ID, true));
+                }
                 entity.properties = std::move(properties);
                 entities.push_back(std::move(entity));
                 return entities.back().id;
             };
             const auto addModule = [&](const std::string& className, const std::string& displayedName,
-                                       std::vector<Property> properties) {
+                                       std::vector<Property> properties, const bool isSpatial = true) {
                 return add(displayedName, displayedName, moduleFactory(className, scene.game),
-                    moduleBlueprint(className, scene.game), std::move(properties));
+                    moduleBlueprint(className, scene.game), std::move(properties), isSpatial);
             };
             const auto addVolume = [&](const std::string& displayedName, const GlacierMap::Box& box) {
                 Placement centre;
@@ -1393,32 +1524,46 @@ namespace GlacierBrick {
                 return addModule("zboxvolumeentity", displayedName,
                     {transformProperty(centre), vectorProperty("m_vGlobalSize", box.high - box.low)});
             };
-            const auto addLayer = [&](const std::string& layer, const GlacierMap::Box& box) {
+            const auto addSpace = [&](const std::string& layer, const GlacierMap::Box& box) {
                 const std::string volume = addVolume("VolumeBox_" + layer, box);
-                const std::string space = addModule("zuimapspaceconfig", "MapSpaceConfig_" + layer,
+                return addModule("zuimapspaceconfig", "MapSpaceConfig_" + layer,
                     {referencesProperty("m_aInclusions", {volume}), referencesProperty("m_aForceIncludes", {})});
-                return addModule(
-                    "zuimaplayerconfig", "MapLayerConfig_" + layer, {referencesProperty("m_aSpaces", {space})});
             };
-            const std::string background = addLayer("Background", scene.map->background);
+            const auto addLayer = [&](const std::string& layer, const std::string& space) {
+                return addModule(
+                    "zuimaplayerconfig", "MapLayerConfig_" + layer, {referencesProperty("m_aSpaces", {space}, false)});
+            };
+            // The lists of a map are set at once: it is made active as it starts, and would stay empty if they came
+            // later. The satellite map is what the floors' maps lie on. The game shows an empty minimap without it.
+            const std::string ground = addSpace("Background", scene.map->background);
+            addLayer("Background", ground);
+            const std::string satellite = addModule("zuimap", "Map_SAT",
+                {referencesProperty("m_aSpaceProviders", {ground}, false), textProperty("m_sExportMapName", "SAT")});
             std::vector<std::string> maps;
             for (const GlacierMap::Floor& floor : scene.map->floors) {
-                const std::string layer = addLayer(floor.layer, floor.box);
+                const std::string layer = addLayer(floor.layer, addSpace(floor.layer, floor.box));
                 const std::string factory = GlacierMap::controlFactory(floor);
                 const std::string control = add("control:" + floor.layer, floor.className,
                     assemblyTemplate(factory, "pc_entitytype"), assemblyTemplate(factory, "pc_entityblueprint"),
                     {resourceProperty("m_pMovieResource", scene.map->gfxf),
-                        textProperty("m_sClassName", floor.className)});
+                        textProperty("m_sClassName", floor.className)},
+                    false);
                 maps.push_back(addModule("zuimap", "Map_" + floor.layer,
-                    {referencesProperty("m_aSpaceProviders", {background, layer}),
+                    {referencesProperty("m_aSpaceProviders", {satellite, layer}, false),
                         textProperty("m_sExportMapName", floor.layer), referenceProperty("m_pSvgMap", control)}));
             }
             GlacierMap::Box cursor = scene.map->background;
             cursor.high.z = cursor.low.z + 2.0f;
             const std::string bounds = addVolume("VolumeBox_CursorSpace", cursor);
             addModule("zuimapconfig", "MapConfig",
-                {referencesProperty("m_aProviders", maps), referenceProperty("m_pNavigationalBoundsOverride", bounds),
-                    boolProperty("m_bSetAsActive", true)});
+                {referencesProperty("m_aProviders", maps, false),
+                    referenceProperty("m_pNavigationalBoundsOverride", bounds),
+                    referenceProperty("m_pSatelliteMap", satellite), boolProperty("m_bSetAsActive", true)},
+                false);
+            Placement north;
+            north.position = (scene.map->background.low + scene.map->background.high) * 0.5f;
+            add("north", "MapNorthIndicatorTracker", assemblyTemplate(NORTH_MARKER_TEMPLATE, "pc_entitytype"),
+                assemblyTemplate(NORTH_MARKER_TEMPLATE, "pc_entityblueprint"), {transformProperty(north)});
         }
 
         // The ground, outside.
@@ -1903,8 +2048,70 @@ namespace GlacierBrick {
                 referenceProperty("m_eidParent", ROOT_ID, true)};
             entity.extra = R"(,"subsets":{"AudioEmitters":[")" + std::string(ROOT_ID) + R"("],"Replicable":[")" +
                 std::string(ROOT_ID) + R"("]})";
+            const std::string npcId = entity.id;
             entities.push_back(std::move(entity));
             ++result.npcCount;
+
+            // What they do is a drama: a situation with a role that they have, and a screenplay that starts the first
+            // act. Each act starts the next one when its time is over.
+            const auto routine = std::ranges::find_if(scene.routines, [&npc](const GlacierActs::Routine& one) {
+                return !npc.id.empty() && lower(one.person) == lower(npc.id);
+            });
+            if (routine == scene.routines.end()) {
+                continue;
+            }
+            std::vector<std::pair<const GlacierActs::Stop*, std::string>> stops;
+            for (const GlacierActs::Stop& stop : routine->stops) {
+                std::string path = stop.templatePath;
+                if (const auto made = resources.acts.find(stop.source); path.empty() && made != resources.acts.end()) {
+                    path = made->second;
+                }
+                if (!path.empty()) {
+                    stops.emplace_back(&stop, path);
+                }
+            }
+            if (stops.empty()) {
+                continue;
+            }
+            const auto take = [&](const std::string& what) { return ids.take({}, what + ":" + npcId); };
+            const std::string situationId = take("situation");
+            const std::string roleId = take("role");
+            const std::string screenplayId = take("screenplay");
+            std::vector<std::string> actIds;
+            for (size_t act = 0; act < stops.size(); ++act) {
+                actIds.push_back(take("act" + std::to_string(act)));
+            }
+            const auto dramaEntity = [&](const std::string& id, const std::string& parent,
+                                         const std::string& entityName, const char* path,
+                                         std::vector<Property> properties, std::string extra) {
+                entities.push_back({id, parent, entityName, assemblyTemplate(path, "pc_entitytype"),
+                    assemblyTemplate(path, "pc_entityblueprint"), std::move(properties), std::move(extra)});
+            };
+            dramaEntity(situationId, NPCS_FOLDER, displayName(npc.actorName, npc.name) + " " + routine->name,
+                DRAMA_SITUATION_TEMPLATE,
+                {referenceProperty("m_rDrama", screenplayId), referencesProperty("m_aActors", {npcId}, false)},
+                R"(,"propertyAliases":{"m_aActors":[{"originalProperty":"m_aActors","originalEntity":)" +
+                    quoted(roleId) + "}]}");
+            dramaEntity(roleId, situationId, "Role", DRAMA_ROLE_TEMPLATE,
+                {referencesProperty("m_aActors", {npcId}, false)}, {});
+            dramaEntity(screenplayId, situationId, "Screenplay", DRAMA_SCREENPLAY_TEMPLATE,
+                {referencesProperty("Roles", {roleId})},
+                R"(,"events":{"OnStart":{"Start":[)" + quoted(std::as_const(actIds).front()) + "]}}");
+            for (size_t act = 0; act < stops.size(); ++act) {
+                const auto& [stop, path] = stops[act];
+                const bool isLast = stops.size() == 1 || stop->seconds < 0.0f;
+                dramaEntity(actIds[act], situationId, displayName(stop->name, "Act"), path.c_str(),
+                    {transformProperty(placementOf(stop->transform)),
+                        floatProperty("m_fActTimeout", isLast ? -1.0f : stop->seconds),
+                        boolProperty("m_bAlignPosition", true),
+                        {"m_AlignRotation", "ZActBehaviorEntity.ERotationAlignment",
+                            quoted(stop->alignRotation ? "RA_EXACT" : "RA_NONE")},
+                        referenceProperty("m_pActor", roleId, true), referenceProperty("m_eidParent", ROOT_ID, true)},
+                    isLast ? std::string()
+                           : R"(,"events":{"OnActTimeout":{"Start":[)" +
+                            quoted(std::as_const(actIds)[(act + 1) % actIds.size()]) + "]}}");
+            }
+            ++result.routineCount;
         }
         if (isKnt && !scene.npcs.empty()) {
             result.warnings.push_back(
@@ -1985,7 +2192,35 @@ namespace GlacierBrick {
             physicsWorld.properties = {referenceProperty("m_WorldBounds", worldBoundsId)};
             entities.push_back(std::move(physicsWorld));
 
-            // The light of the Custom Scenes blank slate: a clear sky, with the sun high in the south-west.
+            // The light of the Custom Scenes blank slate: a clear sky, with the sun high in the south-west. Hitman:
+            // Absolution's scenes have the colors of their own, but HITMAN 3's strengths.
+            const bool hasOwnLight = scene.postfilter || scene.globalLight;
+            const Json::Light* ownSun = hasOwnLight ? GlacierLighting::sunOf(scene.lights) : nullptr;
+            const float sunHeight = ownSun ? ownSun->transform.z.z : 1.0f; // the sine of its angle above the horizon
+            const auto ownColor = [&scene](const char* property, const char* otherwise) {
+                const auto values = scene.globalLight ? scene.globalLight->property(property) : std::nullopt;
+                if (!values || values->size() < 3) {
+                    return std::string(otherwise);
+                }
+                // Their light has more color than they have as they are shown.
+                const float brightest = std::max({(*values)[0], (*values)[1], (*values)[2], 0.001f});
+                const auto channel = [&](const size_t index) {
+                    return (*values)[index] / brightest * (*values)[index] / brightest;
+                };
+                return hexColor({channel(0), channel(1), channel(2)});
+            };
+            // Where people are, for whether the sun gets there.
+            std::vector<Json::Vec3> places{{start.position.x, start.position.y, start.position.z + 1.0f}};
+            for (const Npc& npc : scene.npcs) {
+                const Json::Vec3& at = npc.transform.t;
+                places.push_back({at.x, at.y, at.z + 1.0f});
+            }
+            const bool isSunny = !hasOwnLight || (ownSun && GlacierLighting::sunReaches(scene.lights, *ownSun, places));
+            // What the sky lights, from the front and from the back. These look like the same places do in Hitman:
+            // Absolution, which has cold shadows and bright lamps.
+            const float skyScale = !hasOwnLight ? 1.0f : ownSun == nullptr ? 0.8f : sunHeight < 0.3f ? 1.2f : 1.0f;
+            const float backScale = !hasOwnLight ? 1.0f : skyScale * 0.25f;
+            const float lampScale = hasOwnLight ? 8.0f : 1.0f;
             const std::string lightRoom = outsideRoom ? outsideRoom->id : std::string(ROOT_ID);
             BrickEntity atmosphere{ids.take({}, "atmosphere"), LIGHTING_FOLDER, "RenderAtmosphericScattering",
                 moduleFactory("zrenderatmosphericscatteringentity", scene.game),
@@ -1998,22 +2233,30 @@ namespace GlacierBrick {
             entities.push_back(std::move(atmosphere));
             BrickEntity globalLight{ids.take({}, "globallight"), LIGHTING_FOLDER, "GlobalLight",
                 moduleFactory("zgloballightentity", scene.game), moduleBlueprint("zgloballightentity", scene.game)};
-            globalLight.properties = {transformProperty({}), floatProperty("m_fGlobalLightFrontIntensity", 200.0f),
-                floatProperty("m_fGlobalLightBackIntensity", 100.0f),
-                {"m_GlobalLightFrontColor", "SColorRGB", quoted("#99dbff")},
-                {"m_GlobalLightBackColor", "SColorRGB", quoted("#e6f5fc")}, floatProperty("m_fGlobalLightPhong", 3.0f),
-                referenceProperty("m_eidParent", lightRoom)};
+            globalLight.properties = {transformProperty({}),
+                floatProperty("m_fGlobalLightFrontIntensity", 200.0f * skyScale),
+                floatProperty("m_fGlobalLightBackIntensity", 100.0f * backScale),
+                {"m_GlobalLightFrontColor", "SColorRGB", quoted(ownColor("m_AmbientColor", "#99dbff"))},
+                {"m_GlobalLightBackColor", "SColorRGB", quoted(ownColor("m_BackColor", "#e6f5fc"))},
+                floatProperty("m_fGlobalLightPhong", 3.0f), referenceProperty("m_eidParent", lightRoom)};
             entities.push_back(std::move(globalLight));
             BrickEntity sun{ids.take({}, "sun"), LIGHTING_FOLDER, "Light_Sun",
                 moduleFactory("zlightentity", scene.game), moduleBlueprint("zlightentity", scene.game)};
-            const Property sunTransform{"m_mTransform", "SMatrix43",
+            Property sunTransform{"m_mTransform", "SMatrix43",
                 R"({"rotation":{"x":55.27362,"y":6.20367,"z":-128.45647},"position":)" +
                     vector3((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f, high.z) + "}"};
+            if (ownSun) {
+                Placement place = placementOf(ownSun->transform);
+                place.position = {(low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f, high.z};
+                sunTransform = transformProperty(place);
+            }
+            const float sunPower = isSunny ? scene.sunPower : 0.0f;
             sun.properties = {sunTransform, {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
                 vectorProperty("m_vBoxSize", glm::max(high - low, glm::vec3(1000.0f))),
                 boolProperty("m_bCastCSMShadows", true), boolProperty("m_bCastShadows", true),
-                floatProperty("m_fDiffusePower", scene.sunPower), boolProperty("m_bVisible", true),
-                {"m_diffuseColor", "SColorRGB", quoted("#ffffff")}, referenceProperty("m_eidParent", lightRoom)};
+                floatProperty("m_fDiffusePower", sunPower), boolProperty("m_bVisible", sunPower > 0.0f),
+                {"m_diffuseColor", "SColorRGB", quoted(ownSun ? hexColor(ownSun->color) : "#ffffff")},
+                referenceProperty("m_eidParent", lightRoom)};
             entities.push_back(std::move(sun));
             if (scene.fillLight) {
                 // Directional lights without shadows.
@@ -2032,10 +2275,11 @@ namespace GlacierBrick {
                     entities.push_back(std::move(fill));
                 };
                 // What the sky lights of the outside, where the sun's shadows would be black otherwise.
-                addFill(
-                    lightRoom, "outside", "Light_SkyFill", R"({"x":55.27362,"y":0,"z":51.54353})", 80.0f, "#cfe4ff");
-                addFill(
-                    lightRoom, "outside", "Light_SkyBackFill", R"({"x":80,"y":0,"z":-128.45647})", 40.0f, "#cfe4ff");
+                const std::string skyColor = ownColor("m_AmbientColor", "#cfe4ff");
+                addFill(lightRoom, "outside", "Light_SkyFill", R"({"x":55.27362,"y":0,"z":51.54353})", 80.0f * skyScale,
+                    skyColor);
+                addFill(lightRoom, "outside", "Light_SkyBackFill", R"({"x":80,"y":0,"z":-128.45647})",
+                    40.0f * backScale, ownColor("m_BackColor", "#cfe4ff"));
                 for (const auto& [sceneRoomId, room] : rooms) {
                     if (room.id == lightRoom) {
                         continue;
@@ -2058,6 +2302,25 @@ namespace GlacierBrick {
                         room.id, sceneRoomId, "Light_BackFill", R"({"x":100,"y":0,"z":51.54353})", 50.0f, "#e6f0ff");
                 }
             }
+            // What comes in from the sky at a place, such as by a window or an alley.
+            for (size_t index = 0; hasOwnLight && index < scene.lights.size(); ++index) {
+                const Json::Light& light = scene.lights[index];
+                if (!GlacierLighting::isLocalLight(light, isSunny ? ownSun : nullptr)) {
+                    continue;
+                }
+                const float unit = ownSun ? scene.sunPower / ownSun->power : scene.sunPower / 6.0f;
+                BrickEntity local{ids.take(light.id, "skylight:" + std::to_string(index)), LIGHTING_FOLDER,
+                    displayName(light.name, "Light_Sky"), moduleFactory("zlightentity", scene.game),
+                    moduleBlueprint("zlightentity", scene.game)};
+                local.properties = {transformProperty(placementOf(light.transform)),
+                    {"m_eLightType", "ILightEntity.ELightType", quoted("LT_DIRECTIONAL")},
+                    vectorProperty("m_vBoxSize", glm::vec3(light.boxSize.x, light.boxSize.y, light.boxSize.z)),
+                    boolProperty("m_bCastCSMShadows", false), boolProperty("m_bCastShadows", false),
+                    floatProperty("m_fDiffusePower", std::min(light.power * unit, scene.sunPower)),
+                    boolProperty("m_bVisible", true), {"m_diffuseColor", "SColorRGB", quoted(hexColor(light.color))},
+                    referenceProperty("m_eidParent", lightRoom)};
+                entities.push_back(std::move(local));
+            }
             for (size_t index = 0; index < scene.lights.size(); ++index) {
                 const Json::Light& light = scene.lights[index];
                 const bool isSpot = light.lightType == "LT_SPOT" || light.lightType == "LT_SQUARESPOT";
@@ -2073,7 +2336,7 @@ namespace GlacierBrick {
                     entity.properties = {transformProperty(relativeTo(parent, world)),
                         {"m_eLightType", "ILightEntity.ELightType", quoted(light.lightType)},
                         {"m_diffuseColor", "SColorRGB", quoted(hexColor(light.color))},
-                        floatProperty("m_fDiffusePower", lampPower(light.power, light.range)),
+                        floatProperty("m_fDiffusePower", lampPower(light.power, light.range) * lampScale),
                         {"m_vNearAttenuation", "SVector2", R"({"x":0.01,"y":0.02})"},
                         {"m_vFarAttenuation", "SVector2",
                             R"({"x":)" + number(std::min(0.03f, light.range)) + R"(,"y":)" + number(light.range) + "}"},
@@ -2105,8 +2368,14 @@ namespace GlacierBrick {
                     }
                 }
             }
-            BrickEntity sky{ids.take({}, "sky"), LIGHTING_FOLDER, "Sky_Clear_B",
-                assemblyTemplate(SKY_TEMPLATE, "pc_entitytype"), assemblyTemplate(SKY_TEMPLATE, "pc_entityblueprint")};
+            const char* skyTemplate = SKY_TEMPLATE;
+            if (hasOwnLight) {
+                skyTemplate = ownSun == nullptr ? NIGHT_SKY_TEMPLATE
+                    : sunHeight < 0.3f          ? SUNSET_SKY_TEMPLATE
+                                                : SKY_TEMPLATE;
+            }
+            BrickEntity sky{ids.take({}, "sky"), LIGHTING_FOLDER, "Sky", assemblyTemplate(skyTemplate, "pc_entitytype"),
+                assemblyTemplate(skyTemplate, "pc_entityblueprint")};
             sky.properties = {
                 transformProperty({}), boolProperty("m_bVisible", true), referenceProperty("m_eidParent", lightRoom)};
             entities.push_back(std::move(sky));
@@ -2119,14 +2388,31 @@ namespace GlacierBrick {
                 boolProperty("m_bSSAOEnabled", true),
                 {"m_vHDRAdaptationLuminanceMinMax", "SVector2",
                     R"({"x":)" + number(scene.exposureLuminance) + R"(,"y":)" + number(scene.exposureLuminance) + "}"},
-                {"m_vHDRAdaptationMiddleGrayMinMax", "SVector2", R"({"x":0.5,"y":0.5})"},
+                {"m_vHDRAdaptationMiddleGrayMinMax", "SVector2",
+                    hasOwnLight ? R"({"x":0.7,"y":0.7})" : R"({"x":0.5,"y":0.5})"},
                 {"m_nParameterId", "int32", "0"}, resourceProperty("BillboardTexture", "002ECE146DEB1151"),
-                resourceProperty("ColorCorrectionTextureHDR", "00F3D677AE94EA21")};
+                resourceProperty("ColorCorrectionTextureHDR",
+                    resources.colorTable.empty() ? GlacierLighting::DEFAULT_TABLE : resources.colorTable)};
+            if (scene.postfilter) {
+                addOwnEffects(postfilter.properties, *scene.postfilter);
+            }
+            for (size_t index = 0; index < scene.fogBoxes.size(); ++index) {
+                const Json::FogBox& box = scene.fogBoxes[index];
+                BrickEntity fog{ids.take(box.id, "fogbox:" + std::to_string(index)), LIGHTING_FOLDER,
+                    displayName(box.name, "FogBox"), moduleFactory("zfogboxentity", scene.game),
+                    moduleBlueprint("zfogboxentity", scene.game)};
+                fog.properties = {transformProperty(placementOf(box.transform)),
+                    vectorProperty("m_vGlobalSize", box.size),
+                    vectorProperty("m_vFadeDistancePositive", box.fadePositive),
+                    vectorProperty("m_vFadeDistanceNegative", box.fadeNegative),
+                    boolProperty("m_bIsNegativeFogBox", box.isNegative), referenceProperty("m_eidParent", lightRoom)};
+                entities.push_back(std::move(fog));
+            }
             entities.push_back(std::move(postfilter));
             BrickEntity postfilterController{ids.take({}, "postfiltercontroller"), POSTFILTERS_FOLDER,
                 "FX_PF_PostfilterController", assemblyTemplate(POSTFILTER_CONTROLLER_TEMPLATE, "pc_entitytype"),
                 assemblyTemplate(POSTFILTER_CONTROLLER_TEMPLATE, "pc_entityblueprint")};
-            postfilterController.properties = {boolProperty("m_bColorCorrectionHDR", false)};
+            postfilterController.properties = {boolProperty("m_bColorCorrectionHDR", !resources.colorTable.empty())};
             entities.push_back(std::move(postfilterController));
         }
 

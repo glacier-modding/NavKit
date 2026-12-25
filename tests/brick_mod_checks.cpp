@@ -81,6 +81,11 @@ namespace BrickModChecks {
         return views;
     }
 
+    void readHitmanFiles(const std::filesystem::path& hitmanDirectory) {
+        initRpkg(hitmanDirectory, std::filesystem::path(NavKitSettings::getInstance().blenderPath),
+            std::filesystem::path(NavKitSettings::getInstance().outputFolder));
+    }
+
     BrickModExport::Exported exportMod(const std::filesystem::path& modDirectory, const std::string& name) {
         BrickModExport::getInstance().runBlender = runBlenderFromTest;
         BrickModExport::getInstance().choosePictures = choosePicturesFromTest;
@@ -118,6 +123,13 @@ namespace BrickModChecks {
             exported.npcs > 0) {
             require(exported.outfits > 0, "No one wears their own clothes.");
         }
+        std::cout << "[integration] " << exported.routines << " NPCs have a routine, with " << exported.acts
+                  << " animations of Absolution's, and the mod has "
+                  << (exported.hasOwnColors ? "the level's own colors.\n" : "HITMAN 3's colors.\n");
+        if (Rpkg::canExtract() && Rpkg::gameVersion == Rpkg::GAME_HM3 && !Scene::getInstance().behaviors.empty() &&
+            exported.npcs > 0) {
+            require(exported.routines > 0 && exported.acts > 0, "No one does what they do in Absolution.");
+        }
         require(exported.mapFloors > 0, "The mod has no map.");
         const auto usables = [](const auto& isOne) {
             return static_cast<size_t>(std::ranges::count_if(Scene::getInstance().usables, isOne));
@@ -148,6 +160,9 @@ namespace BrickModChecks {
         const std::optional<std::filesystem::path> modDirectory =
             BrickModExport::smfModDirectory(name, Scene::getInstance().game, Scene::GAME_HM3);
         require(modDirectory.has_value(), "There is no folder for the mod.");
+        // The mod is removed afterwards, so it must not be someone's own.
+        require(!std::filesystem::exists(*modDirectory),
+            "There already is a mod in " + modDirectory->string() + "; give another name with --mod-name.");
         const std::filesystem::path configFile = smfDirectory / "config.json";
         const std::vector<char> originalConfig = NavKit::Bulk::readBinaryFile(configFile);
         const std::filesystem::path deployLog =

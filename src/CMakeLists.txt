@@ -67,8 +67,10 @@ set(UTIL_SOURCES
         util/FileUtil.cpp
         util/FilteredListPicker.cpp
         util/FirstLightMaterials.cpp
+        util/GlacierActs.cpp
         util/GlacierBrick.cpp
         util/GlacierCampaign.cpp
+        util/GlacierLighting.cpp
         util/GlacierMap.cpp
         util/OutfitBricks.cpp
         util/GlacierMaterial.cpp
@@ -198,6 +200,7 @@ elseif (APPLE)
     set(NAVKIT_BUNDLE_RESOURCES
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/DroidSans.ttf"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/Glacier2Glb.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resource/AbsolutionAnimations.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/GfxMap.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/gfx_map_styles.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/resource/hash_list_filtered.txt"
@@ -239,6 +242,7 @@ set(RUNTIME_FILE_DEPENDENCIES
         "${NavKit_SOURCE_DIR}/src/resource/DroidSans.ttf"
         "${NavKit_SOURCE_DIR}/src/resource/NavKit.ini"
         "${NavKit_SOURCE_DIR}/src/resource/Glacier2Glb.py"
+        "${NavKit_SOURCE_DIR}/src/resource/AbsolutionAnimations.py"
         "${NavKit_SOURCE_DIR}/src/resource/GfxMap.py"
         "${NavKit_SOURCE_DIR}/src/resource/gfx_map_styles.json"
         "${NavKit_SOURCE_DIR}/src/resource/hash_list_filtered.txt"

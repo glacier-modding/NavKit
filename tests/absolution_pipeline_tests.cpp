@@ -64,6 +64,8 @@ namespace {
         bool extractOnly = false;
         /// Leave HITMAN running in the mod's scene, and restore Simple Mod Framework once it is closed.
         bool keepPlaying = false;
+        /// Whether to play the mod in hitman3Directory, rather than only write it with that install's files.
+        bool play = true;
     };
 
     std::filesystem::path makeRunDirectory(const std::filesystem::path& outputRoot) {
@@ -106,6 +108,9 @@ namespace {
                 arguments.extractOnly = true;
             } else if (readOption(argc, argv, index, "--hitman3", value)) {
                 arguments.hitman3Directory = std::filesystem::u8path(value);
+            } else if (readOption(argc, argv, index, "--play", value)) {
+                require(value == "true" || value == "false", "--play only accepts true or false.");
+                arguments.play = value == "true";
             } else if (readOption(argc, argv, index, "--mod-name", value)) {
                 arguments.modName = value;
             } else if (readOption(argc, argv, index, "--scene", value)) {
@@ -134,7 +139,8 @@ namespace {
         require(positionalArguments.size() <= 3,
             "Usage: NavKitAbsolutionIntegrationTests [Hitman: Absolution directory] [blender.exe] [output directory] "
             "[--scene assembly:/scenes/l01/l01_main.entity] [--extracted <earlier run folder>] "
-            "[--whole-mission true|false] [--textures true|false] [--lods 10000000] [--hitman3 <HITMAN 3 folder>] "
+            "[--whole-mission true|false] [--textures true|false] [--lods 10000000] [--hitman3 <HITMAN 3 folder> "
+            "[--play true|false]] "
             "[--keep-playing] [--extract-only] [--alocs] [--nmsh-only] [--cell-size 0.25] "
             "[--interactivemode true|false]");
 
@@ -235,7 +241,10 @@ namespace {
         Navp::getInstance().clear();
         Airg::getInstance().clear();
         const std::string& modName = arguments.modName;
-        if (arguments.hitman3Directory.empty()) {
+        if (arguments.hitman3Directory.empty() || !arguments.play) {
+            if (!arguments.hitman3Directory.empty()) {
+                BrickModChecks::readHitmanFiles(arguments.hitman3Directory);
+            }
             BrickModChecks::exportMod(outputDirectory / "mod", modName);
             size_t rooms = 0;
             size_t crowds = 0;

@@ -202,6 +202,11 @@ void Scene::loadRoomsAndVolumes(
     actors.clear();
     exits.clear();
     usables.clear();
+    behaviors.clear();
+    sequences.clear();
+    postfilters.clear();
+    globalLights.clear();
+    fogBoxes.clear();
     terrains.clear();
     backdrops.clear();
     decorations.clear();
@@ -310,6 +315,23 @@ void Scene::loadRoomsAndVolumes(
             usables = Json::Usables(usablesJson).usables;
             Logger::log(NK_INFO, "Loaded %zu closets, body containers and doors.", usables.size());
         }
+        section = "Hitman: Absolution's behaviors and lighting";
+        // Optional: only Hitman: Absolution's scenes have them, and scenes extracted before these fields existed don't.
+        const auto readList = [&jsonDocument](const char* field, auto& list) {
+            simdjson::ondemand::array listJson;
+            if (jsonDocument[field].get_array().get(listJson) != simdjson::SUCCESS) {
+                return;
+            }
+            for (auto itemJson : listJson) {
+                list.emplace_back().readJson(itemJson.get_object().value());
+            }
+            Logger::log(NK_INFO, "Loaded %zu %s.", list.size(), field);
+        };
+        readList("behaviors", behaviors);
+        readList("sequences", sequences);
+        readList("postfilters", postfilters);
+        readList("globalLights", globalLights);
+        readList("fogBoxes", fogBoxes);
         section = "Backdrops";
         Logger::log(NK_INFO, "Loading Backdrops.");
         // Optional: scenes extracted before this field existed don't have it.
@@ -664,6 +686,19 @@ bool Scene::saveScene(const std::string& fileName, const GlacierMap::Spaces* map
         separator = ",";
     }
 
+    const auto writeList = [&ss](const char* field, const auto& list) {
+        ss << "],\"" << field << "\":[";
+        for (size_t index = 0; index < list.size(); ++index) {
+            ss << (index == 0 ? "" : ",");
+            list[index].writeJson(ss);
+        }
+    };
+    writeList("behaviors", behaviors);
+    writeList("sequences", sequences);
+    writeList("postfilters", postfilters);
+    writeList("globalLights", globalLights);
+    writeList("fogBoxes", fogBoxes);
+
     ss << R"(],"backdrops":[)";
     separator = "";
     for (const auto& backdrop : backdrops) {
@@ -781,6 +816,11 @@ void Scene::clear() {
     actors.clear();
     exits.clear();
     usables.clear();
+    behaviors.clear();
+    sequences.clear();
+    postfilters.clear();
+    globalLights.clear();
+    fogBoxes.clear();
     terrains.clear();
     backdrops.clear();
     decorations.clear();

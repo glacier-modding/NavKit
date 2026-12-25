@@ -21,8 +21,10 @@
 #include "../../include/NavKit/util/ErrorHandler.h"
 #include "../../include/NavKit/util/FileUtil.h"
 #include "../../include/NavKit/util/FirstLightMaterials.h"
+#include "../../include/NavKit/util/GlacierActs.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
 #include "../../include/NavKit/util/GlacierCampaign.h"
+#include "../../include/NavKit/util/GlacierLighting.h"
 #include "../../include/NavKit/util/GlacierMap.h"
 #include "../../include/NavKit/util/GlacierMaterial.h"
 #include "../../include/NavKit/util/HitmanResources.h"
@@ -53,6 +55,14 @@ namespace {
         if (!out) {
             throw std::runtime_error("could not write '" + file.string() + "'");
         }
+    }
+
+    std::vector<uint8_t> readBytes(const std::filesystem::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) {
+            throw std::runtime_error("could not read '" + file.string() + "'");
+        }
+        return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     }
 
     std::string upper(std::string value) {
@@ -274,6 +284,158 @@ namespace {
             result.lightEffects.insert(AbsolutionPrim::resourceIdName(id));
         }
         return result;
+    }
+    // Writes the acts of @p routines that are Hitman: Absolution's own to @p content: for each a template, a network
+    // like one of HITMAN 3's, and its three clips, which AbsolutionAnimations.py makes in Blender. Returns the
+    // templates by GlacierActs::Stop::source.
+    std::map<std::string, std::string> writeActs(const std::vector<GlacierActs::Routine>& routines,
+        const std::filesystem::path& work, const std::filesystem::path& content, const BrickModExport& blender,
+        std::vector<std::string>& warnings) {
+        std::map<std::string, bool> sources; // whether each is a clip
+        for (const GlacierActs::Routine& routine : routines) {
+            for (const GlacierActs::Stop& stop : routine.stops) {
+                if (!stop.source.empty()) {
+                    sources.emplace(stop.source, stop.isClip);
+                }
+            }
+        }
+        if (sources.empty()) {
+            return {};
+        }
+        Logger::log(NK_INFO, "Converting the animations of %zu acts...", sources.size());
+        const std::filesystem::path sourceFolder = work / "source";
+        const std::filesystem::path targetFolder = work / "target";
+        std::filesystem::remove_all(work);
+        std::filesystem::create_directories(sourceFolder);
+        std::filesystem::create_directories(targetFolder);
+
+        Rpkg::extractResourcesFromRpkgs({GlacierActs::NETWORK}, "MRTN", sourceFolder);
+        std::vector<uint8_t> network = readBytes(sourceFolder / (std::string(GlacierActs::NETWORK) + ".MRTN"));
+        // The network's own ID, which is after its Morpheme header.
+        constexpr size_t idOffset = 0x70;
+        constexpr size_t idSize = 16;
+        if (network.size() < idOffset + idSize) {
+            throw std::runtime_error("HITMAN 3's network of acts could not be read");
+        }
+
+        const std::filesystem::path absolutionFolder =
+            std::filesystem::u8path(NavKitSettings::getInstance().absolutionFolder);
+        std::set<uint64_t> ids;
+        for (const auto& [source, isClip] : sources) {
+            if (const std::optional<uint64_t> id = AbsolutionPrim::parsePrimHash(source)) {
+                ids.insert(*id);
+            }
+        }
+        const auto networks = AbsolutionResources::findResources(absolutionFolder, ids);
+        ids.clear();
+        for (const auto& [id, location] : networks) {
+            ids.insert(id);
+            ids.insert(location.references.begin(), location.references.end());
+        }
+        const auto resources = AbsolutionResources::findResources(absolutionFolder, ids);
+        std::filesystem::path rig;
+        std::map<uint64_t, std::filesystem::path> files;
+        for (const auto& [id, location] : resources) {
+            if (location.type != "MRTN" && location.type != "MJBA" && location.type != "MRTR") {
+                continue;
+            }
+            const std::filesystem::path file =
+                sourceFolder / (AbsolutionPrim::resourceIdName(id) + "." + location.type);
+            const std::vector<uint8_t> data = AbsolutionResources::readResource(location);
+            HitmanResources::writeFile(file, data.data(), data.size());
+            files[id] = file;
+            if (location.type == "MRTR") {
+                rig = file;
+            }
+        }
+
+        // Only what comes out of Blender says what was converted, so an act that lacks a file goes there too.
+        std::string list;
+        for (const auto& [source, isClip] : sources) {
+            const std::optional<uint64_t> id = AbsolutionPrim::parsePrimHash(source);
+            if (!id || !files.contains(*id)) {
+                continue;
+            }
+            list += source + "|" + (isClip ? "" : files[*id].string());
+            if (isClip) {
+                list += "|" + files[*id].string();
+            } else {
+                for (const uint64_t reference : resources.at(*id).references) {
+                    if (const auto clip = files.find(reference);
+                        clip != files.end() && clip->second.extension() == ".MJBA") {
+                        list += "|" + clip->second.string();
+                    }
+                }
+            }
+            list += "\n";
+        }
+        if (rig.empty() || list.empty()) {
+            throw std::runtime_error("Hitman: Absolution's animations could not be read");
+        }
+        const std::filesystem::path listFile = work / "acts.txt";
+        writeText(listFile, list);
+        if (!blender.runBlenderWith({"-b", "--factory-startup", "--python-exit-code", "1", "-P",
+                                        FileUtil::getApplicationResourcePath("AbsolutionAnimations.py").string(), "--",
+                                        rig.string(), listFile.string(), targetFolder.string()},
+                work / "convert-acts.log")) {
+            throw std::runtime_error("Blender could not convert the animations; see the log");
+        }
+
+        std::map<std::string, std::string> acts;
+        for (const auto& [source, isClip] : sources) {
+            const GlacierActs::Paths paths = GlacierActs::pathsOf(source);
+            const std::array clips{
+                std::pair{"enter", &paths.enter}, std::pair{"loop", &paths.loop}, std::pair{"exit", &paths.exit}};
+            const auto converted = [&](const char* part) { return targetFolder / (source + "_" + part + ".MJBA"); };
+            if (!std::ranges::all_of(
+                    clips, [&](const auto& clip) { return std::filesystem::exists(converted(clip.first)); })) {
+                continue;
+            }
+            for (const auto& [part, path] : clips) {
+                const std::filesystem::path file =
+                    content / (GlacierBrick::pathHash(*path, GlacierBrick::GAME_HM3) + ".MJBA");
+                std::filesystem::copy_file(converted(part), file, std::filesystem::copy_options::overwrite_existing);
+                HitmanResources::writeMetadata(file, *path, "MJBA", {{GlacierActs::PEOPLES_RIG, "1F"}});
+            }
+            const std::string networkId = GlacierBrick::uuid(paths.network);
+            size_t digit = 0;
+            for (size_t index = 0; index < idSize; ++index) {
+                digit += networkId[digit] == '-' ? 1 : 0;
+                network[idOffset + index] = static_cast<uint8_t>(std::stoi(networkId.substr(digit, 2), nullptr, 16));
+                digit += 2;
+            }
+            const std::filesystem::path file =
+                content / (GlacierBrick::pathHash(paths.network, GlacierBrick::GAME_HM3) + ".MRTN");
+            HitmanResources::writeFile(file, network.data(), network.size());
+            HitmanResources::writeMetadata(file, paths.network, "MRTN", GlacierActs::networkReferences(paths));
+            writeText(content / ("act_" + source + ".entity.json"), GlacierBrick::actJson(paths));
+            acts[source] = paths.templatePath;
+        }
+        if (acts.size() < sources.size()) {
+            warnings.push_back(std::to_string(sources.size() - acts.size()) + " of the " +
+                std::to_string(sources.size()) +
+                " animations that people do things with could not be converted, so they don't do those.");
+        }
+        return acts;
+    }
+
+    // Writes HITMAN 3's color correction table with that of @p postfilter to @p content, and returns its path.
+    std::string writeColorTable(const Json::RenderSettings& postfilter, const std::filesystem::path& work,
+        const std::filesystem::path& content) {
+        std::filesystem::create_directories(work);
+        Rpkg::extractResourcesFromRpkgs({GlacierLighting::DEFAULT_TABLE}, "RAWT", work);
+        const std::vector<uint8_t> table = GlacierLighting::correctedTable(
+            readBytes(work / (std::string(GlacierLighting::DEFAULT_TABLE) + ".RAWT")), postfilter);
+        // Named after what it does, as it is the same in every mod that has it.
+        std::ostringstream settings;
+        postfilter.writeJson(settings);
+        const std::string path = GlacierBrick::convertedPath(
+            GlacierBrick::GAME_HMA, "colors", GlacierBrick::uuid(settings.str()), "texture", "pc_texture");
+        const std::filesystem::path file = content / (GlacierBrick::pathHash(path, GlacierBrick::GAME_HM3) + ".TEXT");
+        HitmanResources::writeFile(file, table.data(), table.size());
+        // It takes the place of its uncompressed image: 64 x 64 of four half floats.
+        HitmanResources::writeMetadata(file, path, "TEXT", {}, 64 * 64 * 8);
+        return path;
     }
 } // namespace
 
@@ -764,6 +926,23 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
         const Outfits outfits = writeOutfits(meshes, prims, targetGame, exported.directory, "resources");
         exported.outfits = outfits.dressed.size();
         exported.warnings.insert(exported.warnings.end(), outfits.warnings.begin(), outfits.warnings.end());
+
+        const Scene& scene = Scene::getInstance();
+        const std::filesystem::path work = workFolder(*sourceGame, targetGame, "resources");
+        std::vector<GlacierActs::Person> persons;
+        for (const Json::Actor& actor : scene.actors) {
+            persons.push_back({actor.id, actor.transform.t, actor.isGuard, isWomansName(actor.name)});
+        }
+        try {
+            writeActs(GlacierActs::routinesOf(persons, scene.behaviors, scene.sequences), work / "acts",
+                exported.directory, *this, exported.warnings);
+            if (!scene.postfilters.empty() && GlacierLighting::correctsColors(scene.postfilters.front())) {
+                writeColorTable(scene.postfilters.front(), work / "colors", exported.directory);
+            }
+        } catch (const std::exception& error) {
+            exported.warnings.push_back(
+                std::string("NavKit could not write the scene's animations and colors: ") + error.what() + ".");
+        }
     }
     const Collision collision =
         writeCollision(meshes, Scene::getInstance().usables, *sourceGame, targetGame, exported.directory, "resources");
@@ -1063,15 +1242,16 @@ size_t BrickModExport::addPictures(Exported& exported, const CampaignPictures::T
 }
 
 GlacierMap::Map BrickModExport::writeMap(const std::string& name, const std::string& sourceGame,
-    const std::string& targetGame, const std::filesystem::path& content) const {
+    const std::string& targetGame, const std::filesystem::path& content, const std::filesystem::path& glb) const {
     const std::optional<GlacierMap::Map> map =
         GlacierMap::mapOf(name, NavMeshTriangles::of(*Navp::getInstance().navMesh));
     if (!map) {
         throw std::runtime_error("The navmesh is empty.");
     }
     const GlacierMap::Spaces spaces = GlacierMap::spacesOf(*map);
-    const GfxMapSvg::Map drawing = Gfxf::renderMapLayers(
-        workFolder(sourceGame, targetGame, GlacierBrick::fileName(name)) / "map", &spaces, runBlender);
+    const GfxMapSvg::Map drawing =
+        Gfxf::renderMapLayers(workFolder(sourceGame, targetGame, GlacierBrick::fileName(name)) / "map", &spaces,
+            runBlender, SceneMesh::getInstance().loadedGlbFile.empty() ? glb : std::filesystem::path{});
     if (drawing.layers.size() != map->floors.size()) {
         throw std::runtime_error("Not each of its floors was drawn.");
     }
@@ -1192,15 +1372,6 @@ BrickModExport::Exported BrickModExport::exportMod(
 
     writeCrowdMaps(brick.crowds, targetGame, content, name, resources, exported);
 
-    Logger::log(NK_INFO, "Drawing the mod's map...");
-    try {
-        brick.map = writeMap(name, *sourceGame, targetGame, content);
-        exported.mapFloors = brick.map->floors.size();
-    } catch (const std::exception& error) {
-        exported.warnings.push_back(
-            std::string("NavKit could not draw the minimap, so the mod has none: ") + error.what());
-    }
-
     // The GLB of only what is in the include box has no floor outside it, and one of another scene has none anywhere.
     const Scene& scene = Scene::getInstance();
     const auto standsOnGlb = [](const auto& one) {
@@ -1243,6 +1414,52 @@ BrickModExport::Exported BrickModExport::exportMod(
     }
     exported.targets = people.targets.size();
     exported.npcs = brick.npcs.size();
+
+    // What the people do, and how the scene is lit. The mod is as good without either as it was before them.
+    if (*sourceGame == Scene::GAME_HMA) {
+        const std::filesystem::path work = workFolder(*sourceGame, targetGame, GlacierBrick::fileName(name));
+        std::vector<GlacierActs::Person> persons;
+        for (const GlacierBrick::Npc& npc : brick.npcs) {
+            const auto clothes = std::ranges::find(people.outfits, npc.outfit, &GlacierBrick::Outfit::repositoryId);
+            const bool isOwn = clothes != people.outfits.end();
+            persons.push_back({npc.id, npc.transform.t,
+                isOwn ? clothes->isGuard : npc.outfit == OutfitBricks::GUARD || npc.outfit == OutfitBricks::WOMAN_GUARD,
+                isOwn ? clothes->isWoman
+                      : npc.outfit == OutfitBricks::WOMANS_SUIT || npc.outfit == OutfitBricks::WOMAN_GUARD ||
+                        npc.outfit == OutfitBricks::WOMAN_CIVILIAN});
+        }
+        brick.routines = GlacierActs::routinesOf(persons, scene.behaviors, scene.sequences);
+        try {
+            resources.acts = writeActs(brick.routines, work / "acts", content, *this, exported.warnings);
+        } catch (const std::exception& error) {
+            exported.warnings.push_back(
+                std::string("NavKit could not bring over what the people do, so those who do something of Hitman: "
+                            "Absolution's own only stand: ") +
+                error.what() + ".");
+        }
+        exported.acts = resources.acts.size();
+        if (scene.behaviors.empty() && !brick.npcs.empty()) {
+            exported.warnings.emplace_back(
+                "The scene doesn't say what its people do, so they only stand. Extract it again with a NavKitSDKMod "
+                "later than v1.11.1 to have it.");
+        }
+        if (!scene.postfilters.empty()) {
+            brick.postfilter = scene.postfilters.front();
+        }
+        if (!scene.globalLights.empty()) {
+            brick.globalLight = scene.globalLights.front();
+        }
+        brick.fogBoxes = scene.fogBoxes;
+        if (brick.postfilter && GlacierLighting::correctsColors(*brick.postfilter)) {
+            try {
+                resources.colorTable = writeColorTable(*brick.postfilter, work / "colors", content);
+                exported.hasOwnColors = true;
+            } catch (const std::exception& error) {
+                exported.warnings.push_back(
+                    std::string("The mod doesn't have the level's color correction: ") + error.what() + ".");
+            }
+        }
+    }
 
     // HITMAN's NPCs need a grid to react to 47: the loaded one, the one of the scene's level, or a new one.
     if (targetGame == Scene::GAME_HM3) {
@@ -1295,12 +1512,23 @@ BrickModExport::Exported BrickModExport::exportMod(
         }
     }
 
+    // A scene is often exported without its GLB having been loaded, but then the pictures' one was built.
+    Logger::log(NK_INFO, "Drawing the mod's map...");
+    try {
+        brick.map = writeMap(name, *sourceGame, targetGame, content, exported.views ? exported.views->glb : "");
+        exported.mapFloors = brick.map->floors.size();
+    } catch (const std::exception& error) {
+        exported.warnings.push_back(
+            std::string("NavKit could not draw the minimap, so the mod has none: ") + error.what());
+    }
+
     const GlacierBrick::Result result = GlacierBrick::build(brick, resources, name);
     writeText(content / (GlacierBrick::fileName(name) + ".entity.json"), result.json);
     writeText(content / ("scene_" + GlacierBrick::fileName(name) + ".entity.json"), result.sceneJson);
     exported.meshCount = result.meshCount;
     exported.containers = result.containerCount;
     exported.doors = result.doorCount;
+    exported.routines = result.routineCount;
     exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
 
     Logger::log(NK_INFO, "Writing the mod's campaign and its Peacock plugin...");
@@ -1359,12 +1587,11 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
                 "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of "
                 "ground. It has %zu NPCs in %zu outfits of their own, and a campaign with %zu targets. "
                 "47 can use %zu closets and body containers and %zu doors, and its map has %zu floors. "
-                "Its scene is %s, in "
-                "partition %s.",
+                "%zu NPCs have a routine, with %zu animations of the scene's game. Its scene is %s, in partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
                 exported.textures, exported.alocsConverted, exported.groundTiles, exported.npcs, exported.outfits,
-                exported.targets, exported.containers, exported.doors, exported.mapFloors,
-                exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+                exported.targets, exported.containers, exported.doors, exported.mapFloors, exported.routines,
+                exported.acts, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework v3 and start its scene in " +

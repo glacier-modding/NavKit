@@ -15,6 +15,9 @@ namespace BrickModChecks {
     /// Runs Blender as BrickModExport::runBlender. Without a wxWidgets application, NavKit's CommandRunner can't.
     bool runBlenderFromTest(const std::vector<std::string>& arguments, const std::filesystem::path& logFile);
 
+    /// Has exportMod use HITMAN 3's packages, which the mod's people, animations and colors need.
+    void readHitmanFiles(const std::filesystem::path& hitmanDirectory);
+
     /// Exports the loaded scene as a HITMAN 3 mod to @p modDirectory, and checks that the mod has what its entities and
     /// resources name.
     BrickModExport::Exported exportMod(const std::filesystem::path& modDirectory, const std::string& name);

@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 import bpy
 import mathutils
@@ -17,6 +18,10 @@ spec = importlib.util.spec_from_file_location(
     "glacier", Path(__file__).resolve().parents[1] / "src/resource/Glacier2Glb.py")
 glacier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(glacier)
+spec = importlib.util.spec_from_file_location(
+    "animations", Path(__file__).resolve().parents[1] / "src/resource/AbsolutionAnimations.py")
+animations = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(animations)
 
 
 def read_glb_json(path):
@@ -414,8 +419,45 @@ class TerrainTests(unittest.TestCase):
         np.testing.assert_allclose(vertices.max(axis=0), tile.vertices.max(axis=0), atol=1e-3)
 
 
+class AnimationTests(unittest.TestCase):
+    @staticmethod
+    def clip(height, frames=30):
+        """Three bones, one of which turns, that walk a meter"""
+        turn = np.linspace(0, 1, frames)
+        rotations = np.zeros((frames, 3, 4))
+        rotations[..., 3] = 1
+        rotations[:, 2, 2], rotations[:, 2, 3] = np.sin(turn), np.cos(turn)
+        positions = np.zeros((frames, 3, 3))
+        positions[:, 1, 2] = height
+        trajectory = np.zeros((frames, 8))
+        trajectory[:, 3] = trajectory[:, 7] = 1
+        trajectory[:, 4] = turn
+        return animations.Clip(rotations, positions, trajectory)
+
+    def test_clip_is_written(self):
+        data = animations.write_clip(self.clip(1.0))
+        # The skeleton is the MJBA's only reference, and its length and speed come before the bones.
+        self.assertEqual(struct.unpack_from("<2q", data), (0, -1))
+        self.assertIn(struct.pack("<If", 30, animations.FPS), data)
+        trajectory = np.frombuffer(data[-30 * 8 * 4:], "<f4").reshape(30, 8)
+        np.testing.assert_allclose(trajectory[-1, 4], 1.0, atol=1e-6)
+
+    def test_clips_are_joined(self):
+        joined = animations.join([self.clip(1.0), self.clip(2.0)])
+        self.assertEqual(len(joined), 59)
+        # Each goes on from where the one before it ended, and blends into the next one's pose.
+        np.testing.assert_allclose(joined.trajectory[-1, 4], 2.0, atol=1e-6)
+        np.testing.assert_allclose(joined.positions[28:31, 1, 2], [1.875, 2.0, 2.0], atol=0.2)
+
+    def test_loop_stays_in_place(self):
+        with unittest.mock.patch.object(animations, "read_clip", return_value=self.clip(1.0)):
+            enter, loop, leave = animations.convert_act(None, [b""], None)
+        np.testing.assert_allclose(loop.trajectory[-1, 4:7], 0, atol=1e-6)
+        self.assertEqual((len(enter), len(loop), len(leave)), (10, 30, 10))
+
+
 suite = unittest.TestSuite()
-for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests, PersonTests, TerrainTests):
+for test_case in (CollectionHierarchyTests, InstanceBuildCullingTests, PersonTests, TerrainTests, AnimationTests):
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(test_case))
 if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
     raise RuntimeError("Blender collection regression tests failed")

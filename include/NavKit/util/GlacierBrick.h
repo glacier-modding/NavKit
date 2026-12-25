@@ -13,6 +13,7 @@
 #include <glm/glm.hpp>
 
 #include "../model/Json.h"
+#include "GlacierActs.h"
 #include "GlacierMap.h"
 
 /// A HITMAN 3 or 007 First Light scene as a Glacier brick: a QuickEntity .entity.json of subType "brick", such as
@@ -94,6 +95,13 @@ namespace GlacierBrick {
         /// The scene's own lights, to put the lamps and spotlights among them in a HITMAN 3 brick. Its sun, sky and
         /// reflections are the brick's own.
         std::vector<Json::Light> lights;
+        /// How Hitman: Absolution lights and draws the scene. With a postfilter, the brick has the scene's own sun, the
+        /// colors of its global light, its fog and its effects, instead of a clear noon.
+        std::optional<Json::RenderSettings> postfilter;
+        std::optional<Json::RenderSettings> globalLight;
+        std::vector<Json::FogBox> fogBoxes;
+        /// What the npcs do, in a HITMAN 3 brick. The others stand where they are put.
+        std::vector<GlacierActs::Routine> routines;
         /// The luminance a HITMAN 3 brick's exposure is fixed for: the lower, the brighter it is drawn.
         float exposureLuminance = 100.0f;
         float sunPower = 500.0f;
@@ -140,6 +148,11 @@ namespace GlacierBrick {
         std::set<std::string> riggedPrims;
         /// The IOI paths of the game's bricks that have the outfits of Scene::npcs.
         std::vector<std::string> outfitBricks;
+        /// The color correction table (TEXT) of a HITMAN 3 brick, as a hash or IOI path.
+        std::string colorTable;
+        /// The templates of the acts that NavKit made of Hitman: Absolution's, by GlacierActs::Stop::source. A stop
+        /// whose act is in neither game's is left out.
+        std::map<std::string, std::string> acts;
         /// The ground of the scene's terrains, in a HITMAN 3 brick.
         std::vector<GroundTile> ground;
     };
@@ -154,6 +167,7 @@ namespace GlacierBrick {
         size_t npcCount = 0;
         size_t containerCount = 0; // that bodies fit in, or 47
         size_t doorCount = 0; // that open
+        size_t routineCount = 0; // of the npcs
         /// The IOI paths of the game's own resources that the brick uses and that only some of the game's chunks have,
         /// which a mod with the brick has to bring into its own chunk: what its crowds of Hitman: Absolution's are made
         /// of.
@@ -187,6 +201,9 @@ namespace GlacierBrick {
     /// primPath, which is weighted to the bones of HITMAN 3's men or women.
     [[nodiscard]] std::string outfitJson(const std::string& path, const std::string& primPath, bool isWoman);
 
+    /// The .entity.json of the template at @p paths, of an act that plays its network.
+    [[nodiscard]] std::string actJson(const GlacierActs::Paths& paths);
+
     /// The IOI path of the brick of the outfits of @p brickName's people, and its .entity.json.
     [[nodiscard]] std::string outfitBrickPath(const std::string& brickName);
     [[nodiscard]] std::string outfitBrickJson(const std::string& brickName, const std::vector<Outfit>& outfits);
@@ -210,7 +227,7 @@ namespace GlacierBrick {
     [[nodiscard]] std::string repositoryEntries(
         const std::vector<Npc>& npcs, const std::map<std::string, std::string>& images = {});
 
-    /// A UUID, of version 8 (custom), that is always the same for @p seed.
+    /// A UUID, of version 4, as Simple Mod Framework wants them, that is always the same for @p seed.
     [[nodiscard]] std::string uuid(const std::string& seed);
 
     /// The brick of @p scene, named @p name, whose entities use @p resources.

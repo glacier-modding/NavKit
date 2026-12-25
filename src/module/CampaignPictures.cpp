@@ -510,8 +510,10 @@ CampaignPictures::Views CampaignPictures::chooseViews(const GlacierCampaign::Cam
     const bool isLoaded = sceneMesh.state.loaded && !sceneMesh.model.meshes.empty();
     Model built;
     const Model* model = &sceneMesh.model;
+    std::filesystem::path glb;
     if (Scene::getInstance().game == Scene::GAME_HMA) {
-        built.loadModelData(buildAbsolutionGlb(workDirectory, runBlender).string());
+        glb = buildAbsolutionGlb(workDirectory, runBlender);
+        built.loadModelData(glb.string());
         std::erase_if(built.meshes,
             [hidden = hiddenPrims(campaign)](const Mesh& mesh) { return hidden.contains(mesh.primHash); });
         model = &built;
@@ -537,6 +539,7 @@ CampaignPictures::Views CampaignPictures::chooseViews(const GlacierCampaign::Cam
             std::rethrow_exception(error);
         }
     });
+    views.glb = glb;
     return views;
 }
 

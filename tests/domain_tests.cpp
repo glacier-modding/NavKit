@@ -2,7 +2,9 @@
 #include "../include/NavKit/module/BrickExport.h"
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
+#include "../include/NavKit/util/GlacierActs.h"
 #include "../include/NavKit/util/GlacierBrick.h"
+#include "../include/NavKit/util/GlacierLighting.h"
 #include "../include/NavKit/util/GlacierCampaign.h"
 #include "../include/NavKit/util/OutfitBricks.h"
 #include "../include/NavKit/util/GlacierMaterial.h"
@@ -915,7 +917,7 @@ namespace {
     }
 
     void testCampaign() {
-        const std::regex uuid("[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}");
+        const std::regex uuid("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}");
         check(std::regex_match(GlacierBrick::uuid("a"), uuid) && GlacierBrick::uuid("a") == GlacierBrick::uuid("a") &&
                 GlacierBrick::uuid("a") != GlacierBrick::uuid("b"),
             "a UUID should be its seed's own");
@@ -1188,6 +1190,233 @@ namespace {
             "another mod's contract should have an ID of its own, and no objectives without targets");
     }
 
+    /// What the people of Hitman: Absolution's do, as routines and as the dramas of a brick.
+    void testAbsolutionRoutines() {
+        const std::string json =
+            R"([{"id":"b1","name":"Smoke","actor":"P1","isInitial":true,"conditions":[],)"
+            R"("waypoints":[{"name":"Act_MR_Stand_Smoke01","transform":{"x":{"x":1,"y":0,"z":0},"y":{"x":0,"y":1,"z":0},)"
+            R"("z":{"x":0,"y":0,"z":1},"t":{"x":1,"y":2,"z":3}},"delay":0.0,"alignRotation":true,"networks":["80000001"]},)"
+            R"({"name":"Look","transform":{"x":{"x":1,"y":0,"z":0},"y":{"x":0,"y":1,"z":0},"z":{"x":0,"y":0,"z":1},)"
+            R"("t":{"x":4,"y":2,"z":3}},"delay":5.0,"alignRotation":false,"networks":["80000002"]}]}])";
+        simdjson::ondemand::parser behaviorParser;
+        const simdjson::padded_string padded(json);
+        simdjson::ondemand::document document = behaviorParser.iterate(padded);
+        std::vector<Json::Behavior> behaviors(1);
+        for (auto item : document.get_array()) {
+            behaviors[0].readJson(item.get_object().value());
+        }
+        std::stringstream written;
+        behaviors[0].writeJson(written);
+        const simdjson::padded_string saved(written.str());
+        simdjson::ondemand::document savedDocument = behaviorParser.iterate(saved);
+        Json::Behavior again;
+        again.readJson(savedDocument.get_object().value());
+        check(again.waypoints.size() == 2 && again.waypoints[1].delay == 5.0f && !again.waypoints[1].alignRotation &&
+                again.waypoints[1].networks == std::vector<std::string>{"80000002"} && again.isInitial,
+            "a behavior should be read as it was written: " + written.str());
+
+        const std::vector<GlacierActs::Person> people{
+            {"p1", {0, 0, 0}, true, false}, {"p2", {0, 0, 0}, false, false}, {"p3", {}, true, false}};
+        const auto stand = [](const std::string& name, const std::string& actor, const std::string& condition) {
+            Json::Behavior behavior;
+            behavior.name = name;
+            behavior.actor = actor;
+            behavior.conditions = {condition};
+            behavior.waypoints.resize(1);
+            behavior.waypoints[0].delay = -1.0f;
+            behavior.waypoints[0].networks = {name};
+            behavior.waypoints[0].transform.t = {static_cast<float>(name.size()), 0.0f, 0.0f};
+            return behavior;
+        };
+        behaviors.push_back(stand("Walks", "P2", "Turn_A"));
+        behaviors.push_back(stand("Eats", "P2", "Turn_B"));
+        behaviors.push_back(stand("Flee", "P2", "Always"));
+        behaviors.push_back(stand("Rests", "P2", "Alarm_Raised"));
+        behaviors.back().waypoints[0].transform.t.x = 20.0f;
+        behaviors[1].isInitial = true;
+        const std::vector<GlacierActs::Routine> routines = GlacierActs::routinesOf(people, behaviors, {});
+        check(routines.size() == 2, "whoever does nothing should have no routine");
+        check(routines[0].stops.size() == 2 &&
+                routines[0].stops[0].templatePath.ends_with("act_mr_stand_smoke.entitytemplate]") &&
+                routines[0].stops[0].source.empty() && routines[0].stops[0].seconds == 1.0f &&
+                routines[0].stops[1].source == "80000002",
+            "a cigarette should be HITMAN 3's, and what needs nothing in the hand Absolution's");
+        check(routines[1].stops.size() == 2 && routines[1].stops[0].source == "Walks" &&
+                routines[1].stops[1].source == "Eats" && routines[1].stops[0].seconds == 30.0f,
+            "a target should do in turns what isn't a reaction, the first one first");
+
+        Json::Behavior vendor;
+        vendor.actor = "p3";
+        vendor.name = "Sells";
+        vendor.waypoints.resize(1);
+        vendor.waypoints[0].delay = -1.0f;
+        Json::Sequence stir;
+        stir.loopCount = -1;
+        stir.actors = {{"P3", {{"8000000A", 0.0f, 2.0f}, {"8000000B", 0.0f, 9.0f}}}};
+        const std::vector<GlacierActs::Routine> cooks = GlacierActs::routinesOf(people, {vendor}, {stir});
+        check(cooks.size() == 1 && cooks[0].stops[0].isClip && cooks[0].stops[0].source == "8000000B",
+            "a repeated sequence should be an act");
+        check(GlacierActs::routinesOf(people, {vendor}, {})[0].stops[0].templatePath.find("mr_guard_stand") !=
+                std::string::npos,
+            "a guard who has nothing to do should stand like one");
+
+        GlacierBrick::Scene scene;
+        for (const char* id : {"P1", "P2"}) {
+            GlacierBrick::Npc& npc = scene.npcs.emplace_back();
+            npc.id = id;
+            npc.name = id;
+            npc.repositoryId = GlacierBrick::uuid(id);
+            npc.outfit = OutfitBricks::CIVILIAN;
+            npc.transform.x = {1, 0, 0};
+            npc.transform.y = {0, 1, 0};
+            npc.transform.z = {0, 0, 1};
+        }
+        scene.routines = routines;
+        GlacierBrick::Resources resources;
+        resources.acts["80000002"] = GlacierActs::pathsOf("80000002").templatePath;
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        check(result.routineCount == 1, "a routine without any act that was converted should be left out");
+        simdjson::dom::parser parser;
+        simdjson::dom::element read;
+        check(parser.parse(result.json).get(read) == simdjson::SUCCESS, "the brick should be JSON");
+        std::map<std::string, std::pair<std::string, simdjson::dom::element>> byName;
+        for (const auto& [id, entity] : read["subEntities"].get_object()) {
+            byName.insert_or_assign(std::string(std::string_view(entity["name"])), std::pair{std::string(id), entity});
+        }
+        const auto& [smokeId, smoke] = byName.at("Act_MR_Stand_Smoke01");
+        const auto& [lookId, look] = byName.at("Look");
+        const auto next = [](const simdjson::dom::element& act) {
+            return std::string(std::string_view(act["events"]["OnActTimeout"]["Start"].at(0)));
+        };
+        check(next(smoke) == lookId && next(look) == smokeId, "each act should start the next, over and over");
+        check(std::string_view(byName.at("Screenplay").second["events"]["OnStart"]["Start"].at(0)) == smokeId &&
+                std::string_view(byName.at("Role").second["properties"]["m_aActors"]["value"].at(0)) ==
+                    byName.at("P1").first,
+            "the play should start the first act, with the person in its role");
+        check(std::string_view(look["properties"]["m_pActor"]["value"]) == byName.at("Role").first &&
+                std::string_view(look["properties"]["m_AlignRotation"]["value"]) == "RA_NONE",
+            "an act should be its role's");
+
+        const GlacierActs::Paths paths = GlacierActs::pathsOf("80000002");
+        check(parser.parse(GlacierBrick::actJson(paths)).get(read) == simdjson::SUCCESS &&
+                std::string_view(read["subType"]) == "template" &&
+                GlacierBrick::actJson(paths).find(paths.network) != std::string::npos &&
+                // SMF has no word for it when it doesn't know a field, and the act never starts then.
+                GlacierBrick::actJson(paths).find("\"inputForwardings\":{\"Start\"") != std::string::npos &&
+                GlacierBrick::actJson(paths).find("\"outputForwardings\":{\"OnStart\"") != std::string::npos,
+            "an act should be a template that plays its network");
+        check(GlacierActs::networkReferences(paths)[1].first == paths.enter,
+            "the network's second clip is how it starts");
+    }
+
+    /// Hitman: Absolution's lighting in a HITMAN 3 brick, and its color correction in one of HITMAN 3's tables.
+    void testAbsolutionLighting() {
+        const std::string json =
+            R"({"id":"a","name":"Postfilter","properties":{"m_bColorCorrectionEnabled":)"
+            R"({"type":"bool","data":true},"m_bFogEnabled":{"type":"bool","data":true},"m_fFogDensity":)"
+            R"({"type":"float32","data":0.25},"m_FogColor":{"type":"SColorRGB","data":{"r":1.0,"g":0.5,"b":0.0}},)"
+            R"("m_eHDRGlareType":{"type":"X","data":4}},"nearCurves":{"m_RedOfRed":[[0,0,0,0,0,0,1,0],[1,1,0,0,0,0,0,1]],)"
+            R"("m_GreenOfGreen":[[0,0,0,0,0,0,0.5,0],[1,0.5,0,0,0,0,0,0.5]],"m_BlueOfBlue":[[0,0,0,0,0,1,0,0],)"
+            R"([1,1,0,0,0,0,0,1]]},"farCurves":{}})";
+        simdjson::ondemand::parser parser;
+        const auto readSettings = [&parser](const std::string& text) {
+            const simdjson::padded_string padded(text);
+            simdjson::ondemand::document document = parser.iterate(padded);
+            Json::RenderSettings settings;
+            settings.readJson(document.get_object().value());
+            return settings;
+        };
+        const Json::RenderSettings sent = readSettings(json);
+        std::stringstream written;
+        sent.writeJson(written);
+        const Json::RenderSettings postfilter = readSettings(written.str());
+        check(postfilter.properties == sent.properties && postfilter.nearCurves == sent.nearCurves &&
+                postfilter.nearCurves.size() == 3 && postfilter.property("m_FogColor")->at(1) == 0.5f,
+            "a post filter should be read as it was written: " + written.str());
+        const Json::Vec3 color = GlacierLighting::corrected(postfilter, {0.5f, 0.5f, 0.5f});
+        check(
+            std::abs(color.x - 0.5f) < 1e-5f && std::abs(color.y - 0.25f) < 1e-5f && std::abs(color.z - 0.25f) < 1e-5f,
+            "each channel should follow its curve");
+
+        // A table of one color, half the light of each.
+        std::vector<uint8_t> image(64 * 64 * 8);
+        for (size_t at = 0; at < image.size(); at += 2) {
+            image[at + 1] = at % 8 == 6 ? 0x00 : 0x38;
+        }
+        const std::vector<uint8_t> compressed = GlacierTexture::compressLz4(image);
+        std::vector<uint8_t> table(152);
+        table[12] = table[14] = 64;
+        table[16] = 10;
+        table.insert(table.end(), compressed.begin(), compressed.end());
+        const std::vector<uint8_t> graded = GlacierLighting::correctedTable(table, postfilter);
+        const std::vector<uint8_t> result =
+            GlacierTexture::decompressLz4(graded.data() + 152, graded.size() - 152, image.size());
+        uint32_t size = 0;
+        std::memcpy(&size, graded.data() + 4, sizeof(size));
+        uint16_t red = 0;
+        std::memcpy(&red, result.data(), sizeof(red));
+        check(size == graded.size() && std::abs(red - 0x3800) <= 1 && result[3] < 0x38 && result[7] == 0,
+            "the table should keep its red and lose green");
+        bool failed = false;
+        try {
+            (void)GlacierLighting::correctedTable(std::vector<uint8_t>(200), postfilter);
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
+        check(failed, "a table of another layout should be refused");
+
+        const auto light = [](const char* id, const Json::Vec3& lightColor, const Json::Vec3& box, const float z) {
+            Json::Light one;
+            one.id = id;
+            one.name = id;
+            one.lightType = "LT_DIRECTIONAL";
+            one.color = lightColor;
+            one.power = 6.0f;
+            one.boxSize = box;
+            one.transform.x = {1, 0, 0};
+            one.transform.y = {0, z, -std::sqrt(1 - z * z)};
+            one.transform.z = {0, std::sqrt(1 - z * z), z};
+            return one;
+        };
+        std::vector<Json::Light> lights{light("Dark", {0, 0, 0}, {500, 500, 50}, 0.1f),
+            light("Sun_A", {1, 0.5f, 0.25f}, {110, 76, 96}, 0.1f), light("Sun_B", {1, 0.5f, 0.25f}, {90, 70, 96}, 0.1f),
+            light("Window", {0.2f, 0.4f, 1}, {2, 3, 4}, 0.9f)};
+        const Json::Light* sun = GlacierLighting::sunOf(lights);
+        check(sun == &lights[1] && !GlacierLighting::isLocalLight(lights[0], sun) &&
+                !GlacierLighting::isLocalLight(lights[2], sun) && GlacierLighting::isLocalLight(lights[3], sun),
+            "the light of the most of the scene should be its sun, and that of a window its own");
+        check(GlacierLighting::sunReaches(lights, *sun, {{500, 0, 0}, {54, 0, 0}}) &&
+                !GlacierLighting::sunReaches(lights, *sun, {{0, 0, -60}, {0, 200, 0}}),
+            "a sun should only reach what is in its box");
+
+        GlacierBrick::Scene scene;
+        scene.lights = lights;
+        scene.postfilter = postfilter;
+        Json::FogBox& fog = scene.fogBoxes.emplace_back();
+        fog.id = "f";
+        fog.name = "Mist";
+        fog.size = {10, 20, 30};
+        GlacierBrick::Resources resources;
+        resources.colorTable = "[assembly:/colors.texture].pc_texture";
+        const std::string brick = GlacierBrick::build(scene, resources, "Test").json;
+        for (const char* part : {"sky_sunset_b", "#ff8040", "eFilterCrossScreenSpectral", "colors.texture", "\"Mist\"",
+                 "\"Window\"", "\"m_fFogDensity\":{\"type\":\"float32\",\"value\":0.25"}) {
+            check(brick.find(part) != std::string::npos, std::string("the brick should have the scene's ") + part);
+        }
+        check(brick.find("\"Dark\"") == std::string::npos, "a black light should be left out");
+        check(brick.find("\"Sun_A\"") == std::string::npos, "a sun that reaches the ground should be the scene's");
+        for (Json::Light& light : scene.lights) {
+            light.transform.t.z += 200.0f;
+        }
+        const std::string street = GlacierBrick::build(scene, resources, "Test").json;
+        check(street.find("\"Sun_A\"") != std::string::npos && street.find("sky_sunset_b") != std::string::npos,
+            "a sun that is only up at the roofs should stay there");
+        const std::string noon = GlacierBrick::build({}, {}, "Test").json;
+        check(noon.find("sky_clear_b") != std::string::npos &&
+                noon.find(GlacierLighting::DEFAULT_TABLE) != std::string::npos,
+            "a scene without lighting of its own should have a clear noon");
+    }
+
     /// A closet, a crate, a dumpster and two doors of Hitman: Absolution's, and what a guard carries.
     void testGlacierBrickUsables() {
         const auto turned = [](const Json::Vec3& at) {
@@ -1370,11 +1599,26 @@ namespace {
             }
             return found;
         };
-        check(count("/zuimap.class].pc_entitytype") == 2 && count("/zuimapconfig.class].pc_entitytype") == 1 &&
+        check(count("/zuimap.class].pc_entitytype") == 3 && count("m_pSatelliteMap") == 1 &&
+                count("/zuimapconfig.class].pc_entitytype") == 1 &&
                 count("/zuimaplayerconfig.class].pc_entitytype") == 3 && count(map->gfxf) == 2,
             "the brick should show the map");
         simdjson::dom::parser parser;
-        check(parser.parse(brick).error() == simdjson::SUCCESS, "the brick should be JSON");
+        simdjson::dom::element read;
+        check(parser.parse(brick).get(read) == simdjson::SUCCESS, "the brick should be JSON");
+        size_t listCount = 0;
+        for (const auto& [id, entity] : read["subEntities"].get_object()) {
+            for (const char* name : {"m_aSpaces", "m_aSpaceProviders", "m_aProviders"}) {
+                simdjson::dom::element list;
+                if (entity["properties"][name].get(list) == simdjson::SUCCESS) {
+                    ++listCount;
+                    bool isLate = false;
+                    check(list["postInit"].get(isLate) != simdjson::SUCCESS || !isLate,
+                        "the map's lists should be there when it is made active, or the minimap stays empty");
+                }
+            }
+        }
+        check(listCount == 7, "the background, both floors, their maps and the map of all should have lists");
     }
 
     void testBrickNpcs() {
@@ -1482,6 +1726,8 @@ namespace {
         testCampaign();
         testBrickNpcs();
         testGlacierBrickUsables();
+        testAbsolutionRoutines();
+        testAbsolutionLighting();
         testGlacierMap();
         testOutfitBricks();
         const std::regex idPattern("^[a-zA-Z0-9]+\\.[A-Z0-9][a-zA-Z0-9]*$"); // SMF v3's

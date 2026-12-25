@@ -107,6 +107,12 @@ public:
     std::vector<Json::Actor> actors;
     std::vector<Json::Exit> exits; // of Hitman: Absolution
     std::vector<Json::Usable> usables; // of Hitman: Absolution
+    // What the people of Hitman: Absolution's scene do, and how it is lit and drawn.
+    std::vector<Json::Behavior> behaviors;
+    std::vector<Json::Sequence> sequences;
+    std::vector<Json::RenderSettings> postfilters;
+    std::vector<Json::RenderSettings> globalLights;
+    std::vector<Json::FogBox> fogBoxes;
     std::vector<Json::Terrain> terrains;
     // Large visible meshes that are no part of the collision, such as distant buildings and terrain.
     std::vector<Json::Mesh> backdrops;
