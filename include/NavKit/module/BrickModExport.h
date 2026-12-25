@@ -13,6 +13,7 @@
 #include "../model/Json.h"
 #include "../util/GlacierBrick.h"
 #include "../util/GlacierCampaign.h"
+#include "CampaignPictures.h"
 
 /// Exports the loaded scene, from its source game, as a Simple Mod Framework mod for a target game: a Glacier brick
 /// whose meshes show the source game's PRIMs converted to the target game's, with their materials and textures, the
@@ -65,9 +66,18 @@ public:
         size_t exits = 0; // of the level, rather than where 47 starts
         size_t npcs = 0; // the targets among them
         size_t outfits = 0; // the source game's characters made into ones, each a PRIM
-        size_t pictures = 0; // rendered for the campaign
         std::vector<std::string> warnings;
+        std::string description; // in the mod's manifest
+        /// The campaign, which has no pictures of its own until addPictures.
+        GlacierCampaign::Campaign campaign;
+        /// What its pictures are to show, or nothing when NavKit couldn't choose.
+        std::optional<CampaignPictures::Views> views;
     };
+
+    /// Takes the pictures of the campaign of @p exported with @p takeScreenshot, while the target game runs the mod's
+    /// scene, and adds them to the mod, which has to be deployed again to show them. Returns how many there are.
+    /// Throws, leaving the mod without any, when there are none.
+    static size_t addPictures(Exported& exported, const CampaignPictures::TakeScreenshot& takeScreenshot);
 
     /// Whether the loaded scene can be exported as a mod for @p targetGame: a scene NavKit can convert to it and a
     /// navmesh are loaded, the scene's game's files can be read, Blender is set, and nothing is being exported.
@@ -126,11 +136,9 @@ public:
     /// Runs Blender with runBlender, or NavKit's CommandRunner without it.
     bool runBlenderWith(const std::vector<std::string>& arguments, const std::filesystem::path& logFile) const;
 
-    /// Renders the pictures of @p campaign that it can from the loaded scene to @p folder, as <picture's name>.jpg, and
-    /// returns their names. Set by the NavKit program, which has a 3D view; without it a campaign has none of its own.
-    /// Called on the exporting thread.
-    std::function<std::set<std::string>(const GlacierCampaign::Campaign& campaign, const std::filesystem::path& folder)>
-        renderPictures;
+    /// Chooses what the pictures of @p campaign show, from the loaded scene. Set by the NavKit program, which has a 3D
+    /// view; without it a campaign gets no pictures of its own. Called on the exporting thread.
+    std::function<CampaignPictures::Views(const GlacierCampaign::Campaign& campaign)> choosePictures;
 
     /// Takes the targets of a Hitman: Absolution mission out of @p meshes, and 47 himself, and returns the people that
     /// HITMAN 3 has in the targets' places: those meshes of @p riggedPrims that are named a target. HITMAN 3 has no
@@ -223,9 +231,8 @@ private:
     [[nodiscard]] Outfits writeOutfits(const std::vector<Json::Mesh>& meshes, const PrimResources& prims,
         const std::string& targetGame, const std::filesystem::path& content, const std::string& workName) const;
 
-    /// Renders the pictures of @p campaign into the mod, and lists them in it.
-    void writePictures(
-        GlacierCampaign::Campaign& campaign, const std::filesystem::path& modDirectory, Exported& exported);
+    /// Writes the campaign and the manifest of the mod.
+    static void writeCampaign(const Exported& exported);
 
     struct Collision {
         /// The converted ALOCs' IOI paths, by the scene's ALOC hashes as they are written in the scene.

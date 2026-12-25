@@ -1,3 +1,4 @@
+#include "../include/NavKit/module/CampaignPictures.h"
 #include "../include/NavKit/module/BrickExport.h"
 #include "../include/NavKit/module/Scda.h"
 #include "../include/NavKit/util/ScatterData.h"
@@ -7119,21 +7120,87 @@ namespace {
         run(name, test);
     }
 
+    void testCampaignPictures() {
+        // The views are told apart by where the camera is.
+        const auto viewAt = [](const float x) { return CampaignPictures::View{{x, 0.0f, 0.0f}, {}, {}}; };
+        CampaignPictures::Views views;
+        views.scenery = {viewAt(0.0f), viewAt(1.0f), viewAt(2.0f)};
+        views.entrance = viewAt(1.0f);
+        views.targets = {viewAt(1.0f), viewAt(3.0f)};
+        const CampaignPictures::TakeScreenshot takeScreenshot = [](const CampaignPictures::View& view) {
+            if (view.eye.x > 2.5f) {
+                throw std::runtime_error("the target is gone");
+            }
+            CampaignPictures::Screenshot screenshot{320, 180, {}};
+            for (int y = 0; y < screenshot.height; ++y) {
+                for (int x = 0; x < screenshot.width; ++x) {
+                    // The first is dark, the second full of things and the third a bare wall.
+                    const int light = view.eye.x < 0.5f ? 9 : view.eye.x > 1.5f ? 128 : (x / 8 + y / 8) % 2 * 200 + 20;
+                    screenshot.pixels.insert(screenshot.pixels.end(), 3, static_cast<uint8_t>(light));
+                }
+            }
+            return screenshot;
+        };
+        GlacierCampaign::Campaign campaign;
+        campaign.targets.resize(2);
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "navkit-campaign-pictures-test";
+        std::filesystem::remove_all(folder);
+        const std::set<std::string> taken = CampaignPictures::take(campaign, views, folder, takeScreenshot);
+        check(taken.size() == GlacierCampaign::pictures(2).size() - 1 &&
+                !taken.contains(GlacierCampaign::targetPicture(1)),
+            "each picture should be taken but that of the target who is gone");
+        for (const GlacierCampaign::Picture& picture : GlacierCampaign::pictures(2)) {
+            const std::filesystem::path file = folder / (picture.name + ".jpg");
+            check(
+                std::filesystem::exists(file) == taken.contains(picture.name), "the pictures that it names are there");
+            if (!taken.contains(picture.name)) {
+                continue;
+            }
+            std::ifstream in(file, std::ios::binary);
+            const std::string jpeg((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const size_t frame = jpeg.find("\xFF\xC0");
+            check(frame != std::string::npos, "a picture should be a JPEG");
+            const auto sizeAt = [&](const size_t at) {
+                return static_cast<uint8_t>(jpeg[frame + at]) * 256 + static_cast<uint8_t>(jpeg[frame + at + 1]);
+            };
+            check(sizeAt(5) == picture.height && sizeAt(7) == picture.width, "a picture should have the game's size");
+        }
+        const std::vector<GlacierCampaign::Picture> pictures = GlacierCampaign::pictures(0);
+        check(std::filesystem::file_size(folder / (pictures[0].name + ".jpg")) >
+                2 * std::filesystem::file_size(folder / (pictures[1].name + ".jpg")),
+            "the view with the most to see should be the first picture");
+        bool failed = false;
+        try {
+            views = {{viewAt(3.0f)}, viewAt(3.0f), {}};
+            (void)CampaignPictures::take({}, views, folder, takeScreenshot);
+        } catch (const std::runtime_error& error) {
+            failed = std::string(error.what()) == "the target is gone";
+        }
+        check(failed, "it should say why there are no pictures");
+        std::filesystem::remove_all(folder);
+    }
+
     void testAbsolutionMissionMerge() {
         check(!AbsolutionMission::readStatus(R"({"type":"hitmanEntity"})"), "another message is no mission status");
         const auto status = AbsolutionMission::readStatus(
             R"({"msgId":3,"type":"missionParts","scene":"assembly:/a.entity","currentPart":1,"started":true,"parts":[)"
             R"({"part":0,"name":"Gates","sections":["a","b"],"seedPoints":[{"id":"1","name":"Jump"}]},)"
-            R"({"part":1,"name":"House","sections":["b","c"],"seedPoints":[]},)"
-            R"({"part":2,"name":"Again","sections":["c","b"],"seedPoints":[]},)"
-            R"({"part":3,"name":"End","sections":["c"],"seedPoints":[]}]})");
+            R"({"part":1,"name":"House","sections":["b","c"],"seedPoints":[{"id":"2","name":"Hall"}]},)"
+            R"({"part":2,"name":"Again","sections":["c","b"],"seedPoints":[{"id":"3","name":"Hall"}]},)"
+            R"({"part":3,"name":"End","sections":["b","c","d"],"seedPoints":[]}]})");
         check(status && status->scene == "assembly:/a.entity" && status->currentPart == 1 && status->started &&
                 status->parts.size() == 4 &&
                 status->parts[0].seedPoints == std::vector<std::string>{R"({"id":"1","name":"Jump"})"},
             "the mission status should be read");
         const std::vector<AbsolutionMission::Part> parts = AbsolutionMission::partsToExtract(status->parts);
         check(parts.size() == 2 && parts[0].name == "Gates" && parts[1].name == "House",
-            "a part with nothing that another lacks should be left out");
+            "a part with nothing that another lacks, or that can't start, should be left out");
+        std::vector<AbsolutionMission::Part> nowhere = status->parts;
+        for (AbsolutionMission::Part& part : nowhere) {
+            part.seedPoints.clear();
+        }
+        check(AbsolutionMission::partsToExtract(nowhere).size() == 2,
+            "a mission that says nowhere where 47 can stand should have its parts");
 
         const auto mesh = [](const std::string& prim, const int treeIndex, const std::string& x,
                               const std::string& flags = "") {
@@ -7318,6 +7385,7 @@ void runDomainTests() {
     run("Edited rpkg sources become generated", testEditedRpkgSourcesBecomeGenerated);
     run("Scene clear resets loading", testSceneClearResetsLoading);
     run("Absolution mission parts merge into one scene", testAbsolutionMissionMerge);
+    run("campaign pictures", testCampaignPictures);
     run("Rpkg display names", testRpkgDisplayNames);
     run("Project captures loaded sources", testProjectCapturesLoadedSources);
     run("Project save and open", testSaveAndOpenProject);

@@ -461,11 +461,13 @@ std::vector<AbsolutionMission::Part> AbsolutionMission::partsToExtract(const std
     for (const Part& part : parts) {
         sections.emplace_back(part.sections.begin(), part.sections.end());
     }
+    const bool anyPlaces = std::ranges::any_of(parts, [](const Part& part) { return !part.seedPoints.empty(); });
+    const auto canStart = [&](const Part& part) { return !anyPlaces || !part.seedPoints.empty(); };
     std::vector<Part> wanted;
     for (size_t i = 0; i < parts.size(); ++i) {
-        bool covered = false;
+        bool covered = !canStart(parts[i]);
         for (size_t other = 0; other < parts.size() && !covered; ++other) {
-            covered = other != i && std::ranges::includes(sections[other], sections[i]) &&
+            covered = other != i && canStart(parts[other]) && std::ranges::includes(sections[other], sections[i]) &&
                 (sections[other].size() > sections[i].size() || other < i);
         }
         if (!covered) {

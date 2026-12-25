@@ -48,9 +48,8 @@ namespace BrickModChecks {
         return result == CommandResult::Finished && exitCode == 0;
     }
 
-    // Renders the campaign's pictures as NavKit does, in a window that isn't shown.
-    std::set<std::string> renderPicturesFromTest(
-        const GlacierCampaign::Campaign& campaign, const std::filesystem::path& folder) {
+    // Chooses what the campaign's pictures show as NavKit does, in a window that isn't shown.
+    CampaignPictures::Views choosePicturesFromTest(const GlacierCampaign::Campaign& campaign) {
         SDL_SetMainReady();
         require(SDL_InitSubSystem(SDL_INIT_VIDEO) == 0, std::string("SDL could not start: ") + SDL_GetError());
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -68,23 +67,23 @@ namespace BrickModChecks {
         }
         const std::filesystem::path work =
             std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "campaign-pictures";
-        std::set<std::string> pictures;
+        CampaignPictures::Views views;
         std::string problem;
         try {
-            pictures = CampaignPictures::render(
-                campaign, folder, work, [](const std::function<void()>& draw) { draw(); }, runBlenderFromTest);
+            views = CampaignPictures::chooseViews(
+                campaign, work, [](const std::function<void()>& draw) { draw(); }, runBlenderFromTest);
         } catch (const std::exception& error) {
             problem = error.what();
         }
         SDL_GL_DeleteContext(context);
         SDL_DestroyWindow(window);
-        require(problem.empty(), "The campaign's pictures could not be rendered: " + problem);
-        return pictures;
+        require(problem.empty(), "The views of the campaign's pictures could not be chosen: " + problem);
+        return views;
     }
 
     BrickModExport::Exported exportMod(const std::filesystem::path& modDirectory, const std::string& name) {
         BrickModExport::getInstance().runBlender = runBlenderFromTest;
-        BrickModExport::getInstance().renderPictures = renderPicturesFromTest;
+        BrickModExport::getInstance().choosePictures = choosePicturesFromTest;
         std::cout << "[integration] Exporting the scene as a HITMAN 3 mod to " << modDirectory.string() << "...\n";
         const BrickModExport::Exported exported =
             BrickModExport::getInstance().exportMod(modDirectory, name, Scene::GAME_HM3);
@@ -112,7 +111,8 @@ namespace BrickModChecks {
         require(exported.alocsConverted > 0, "No collision was converted.");
         std::cout << "[integration] The mod has " << exported.rigs << " rigs, " << exported.npcs << " NPCs in "
                   << exported.outfits << " outfits of their own, " << exported.targets << " targets, " << exported.exits
-                  << " exits of the level and a campaign with " << exported.pictures << " pictures.\n";
+                  << " exits of the level and " << (exported.views ? exported.views->scenery.size() : 0)
+                  << " views for the campaign's pictures.\n";
         if (Rpkg::canExtract() && Rpkg::gameVersion == Rpkg::GAME_HM3 && Scene::getInstance().game == Scene::GAME_HMA &&
             exported.npcs > 0) {
             require(exported.outfits > 0, "No one wears their own clothes.");
@@ -122,7 +122,9 @@ namespace BrickModChecks {
                 std::ranges::any_of(std::filesystem::directory_iterator(content),
                     [](const std::filesystem::directory_entry& entry) { return entry.path().extension() == ".AIRG"; }),
             "The mod has NPCs but no AIRG.");
-        require(exported.pictures > 0, "The campaign has no pictures.");
+        require(
+            exported.views && !exported.views->scenery.empty() && exported.views->targets.size() == exported.targets,
+            "NavKit chose no views for the campaign's pictures.");
         require(Scene::getInstance().terrains.empty() || exported.groundTiles > 0, "The terrain was not converted.");
         return exported;
     }
@@ -154,11 +156,15 @@ namespace BrickModChecks {
             }
         };
         try {
-            const BrickModExport::Exported exported = exportMod(*modDirectory, name);
+            BrickModExport::Exported exported = exportMod(*modDirectory, name);
             deployed = true;
             std::cout << "[integration] Deploying the mod with Simple Mod Framework v3 and starting its scene...\n";
-            deploySmfModAndStartScene(hitmanDirectory, smfDirectory, exported.modId, exported.modName,
-                exported.sceneLoadPath, deployLog, std::chrono::minutes(15));
+            deployExportedModAndStartScene(
+                hitmanDirectory, smfDirectory, exported, deployLog, std::chrono::minutes(15));
+            const size_t wanted = GlacierCampaign::pictures(exported.targets).size();
+            std::cout << "[integration] The campaign has " << exported.campaign.pictures.size() << " of " << wanted
+                      << " pictures, taken in the game.\n";
+            require(exported.campaign.pictures.size() == wanted, "Not all of the campaign's pictures were taken.");
             const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
             // The scene fades in, and 47 takes control, a moment after he exists.
             sleepUnlessCancelled(std::chrono::seconds(8));

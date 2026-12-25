@@ -180,13 +180,12 @@ int SDL_main(const int argc, char** argv) {
                 player->join();
             }
             Gui::getInstance().showLog = true;
-            player.emplace([exported] {
+            player.emplace([exported = BrickModExport::Exported(exported)]() mutable {
                 try {
                     const std::filesystem::path hitman =
                         std::filesystem::u8path(NavKitSettings::getInstance().hitmanFolder);
-                    NavKit::LivePipeline::deploySmfModAndStartScene(hitman,
-                        NavKitSettings::getInstance().smfV3Directory(), exported.modId, exported.modName,
-                        exported.sceneLoadPath,
+                    NavKit::LivePipeline::deployExportedModAndStartScene(hitman,
+                        NavKitSettings::getInstance().smfV3Directory(), exported,
                         std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) / "brick-mods" /
                             "Deploy.log",
                         std::chrono::minutes(10));
@@ -195,12 +194,11 @@ int SDL_main(const int argc, char** argv) {
                 }
             });
         };
-        // The campaign's pictures are drawn between two frames, as the OpenGL context is this thread's.
-        BrickModExport::getInstance().renderPictures = [](const GlacierCampaign::Campaign& campaign,
-                                                           const std::filesystem::path& folder) {
+        // The views are tried out between two frames, as the OpenGL context is this thread's.
+        BrickModExport::getInstance().choosePictures = [](const GlacierCampaign::Campaign& campaign) {
             const std::filesystem::path work = std::filesystem::u8path(NavKitSettings::getInstance().outputFolder) /
                 "brick-mods" / "campaign-pictures";
-            return CampaignPictures::render(campaign, folder, work, runOnRenderThread,
+            return CampaignPictures::chooseViews(campaign, work, runOnRenderThread,
                 [](const std::vector<std::string>& arguments, const std::filesystem::path& logFile) {
                     return BrickModExport::getInstance().runBlenderWith(arguments, logFile);
                 });

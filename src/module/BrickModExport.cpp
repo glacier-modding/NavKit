@@ -1004,23 +1004,26 @@ BrickModExport::People BrickModExport::takePeople(std::vector<Json::Mesh>& meshe
     return people;
 }
 
-void BrickModExport::writePictures(
-    GlacierCampaign::Campaign& campaign, const std::filesystem::path& modDirectory, Exported& exported) {
-    std::filesystem::remove_all(modDirectory / GlacierCampaign::pictureFolder(campaign));
-    if (!renderPictures) {
-        exported.warnings.emplace_back("NavKit has no 3D view here, so the campaign shows one of the game's pictures.");
-        return;
+void BrickModExport::writeCampaign(const Exported& exported) {
+    for (const auto& [path, text] : GlacierCampaign::files(exported.campaign)) {
+        const std::filesystem::path file = exported.modDirectory / path;
+        std::filesystem::create_directories(file.parent_path());
+        writeText(file, text);
     }
-    Logger::log(NK_INFO, "Rendering the campaign's pictures...");
-    const std::filesystem::path folder = modDirectory / GlacierCampaign::pictureFolder(campaign);
-    std::filesystem::create_directories(folder);
-    try {
-        campaign.pictures = renderPictures(campaign, folder);
-    } catch (const std::exception& error) {
-        exported.warnings.push_back(std::string("The campaign's pictures could not be rendered: ") + error.what() +
-            ". It shows one of the game's instead.");
+    writeText(exported.modDirectory / "manifest.json",
+        GlacierBrick::smfManifestJson(
+            exported.modId, exported.modName, exported.description, GlacierCampaign::manifestData(exported.campaign)));
+}
+
+size_t BrickModExport::addPictures(Exported& exported, const CampaignPictures::TakeScreenshot& takeScreenshot) {
+    if (!exported.views) {
+        throw std::runtime_error("NavKit has not chosen what they show");
     }
-    exported.pictures = campaign.pictures.size();
+    const std::filesystem::path folder = exported.modDirectory / GlacierCampaign::pictureFolder(exported.campaign);
+    std::filesystem::remove_all(folder);
+    exported.campaign.pictures = CampaignPictures::take(exported.campaign, *exported.views, folder, takeScreenshot);
+    writeCampaign(exported);
+    return exported.campaign.pictures.size();
 }
 
 BrickModExport::Exported BrickModExport::exportMod(
@@ -1193,7 +1196,17 @@ BrickModExport::Exported BrickModExport::exportMod(
     }
     campaign.hiddenPrims = resources.hiddenPrims;
     brick.mission = GlacierCampaign::mission(campaign);
-    writePictures(campaign, modDirectory, exported);
+    // The pictures are taken in the game, once it runs the mod.
+    std::filesystem::remove_all(modDirectory / GlacierCampaign::pictureFolder(campaign));
+    if (choosePictures) {
+        Logger::log(NK_INFO, "Choosing what the campaign's pictures show...");
+        try {
+            exported.views = choosePictures(campaign);
+        } catch (const std::exception& error) {
+            exported.warnings.push_back(std::string("NavKit could not choose what the campaign's pictures show: ") +
+                error.what() + ". It shows one of the game's instead.");
+        }
+    }
 
     const GlacierBrick::Result result = GlacierBrick::build(brick, resources, name);
     writeText(content / (GlacierBrick::fileName(name) + ".entity.json"), result.json);
@@ -1202,17 +1215,12 @@ BrickModExport::Exported BrickModExport::exportMod(
     exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
 
     Logger::log(NK_INFO, "Writing the mod's campaign and its Peacock plugin...");
-    for (const auto& [path, text] : GlacierCampaign::files(campaign)) {
-        const std::filesystem::path file = modDirectory / path;
-        std::filesystem::create_directories(file.parent_path());
-        writeText(file, text);
-    }
-    writeText(modDirectory / "manifest.json",
-        GlacierBrick::smfManifestJson(exported.modId, exported.modName,
-            sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " + sourceName +
-                (*sourceGame == Scene::GAME_KNT ? "'s meshes, textures, ground and static collision."
-                                                : "'s meshes, textures and static collision."),
-            GlacierCampaign::manifestData(campaign)));
+    exported.description = sourceName + "'s " + name + ", exported from NavKit as a " + targetName + " brick, with " +
+        sourceName +
+        (*sourceGame == Scene::GAME_KNT ? "'s meshes, textures, ground and static collision."
+                                        : "'s meshes, textures and static collision.");
+    exported.campaign = std::move(campaign);
+    writeCampaign(exported);
     return exported;
 }
 
@@ -1260,19 +1268,22 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
             }
             Logger::log(NK_INFO,
                 "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of "
-                "ground. It has %zu NPCs in %zu outfits of their own, and a campaign with %zu targets and %zu "
-                "pictures. Its scene is %s, in "
+                "ground. It has %zu NPCs in %zu outfits of their own, and a campaign with %zu targets. "
+                "Its scene is %s, in "
                 "partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
                 exported.textures, exported.alocsConverted, exported.groundTiles, exported.npcs, exported.outfits,
-                exported.targets, exported.pictures, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+                exported.targets, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework v3 and start its scene in " +
                                 targetName +
                                 "?\n\nThis enables the mod in Simple Mod Framework, deploys every enabled mod, and "
                                 "starts " +
-                                targetName + " with the NavKitSDKMod's auto_load_scene set to the mod's scene.",
+                                targetName + " with the NavKitSDKMod's auto_load_scene set to the mod's scene." +
+                                (exported.views ? " It does so twice: first to take the pictures of the mod's "
+                                                  "campaign in the game, then to play with them in the mod."
+                                                : ""),
                             targetName + " mod exported", wxYES_NO | wxICON_QUESTION, getMainFrame()) == wxYES) {
                         deployAndPlay(exported);
                     }

@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../module/BrickModExport.h"
 #include "../util/GfxMapSvg.h"
 
 /// The live-game steps shared by the end-to-end integration test and the demo mod generator: launching HITMAN on a
@@ -112,6 +113,10 @@ namespace NavKit::LivePipeline {
     /// Brings HITMAN's window to the front and holds @p virtualKey down in it for @p duration.
     void holdKeyInHitman(
         const std::filesystem::path& hitmanDirectory, unsigned short virtualKey, std::chrono::milliseconds duration);
+
+    /// Takes the pictures of the campaign of the mod @p exported in HITMAN, which runs its scene with a NavKitSDKMod
+    /// connection, and adds them to the mod. Returns how many. Throws when there are none.
+    size_t takeCampaignPictures(const std::filesystem::path& hitmanDirectory, BrickModExport::Exported& exported);
 #endif
 
     /// Follows NavKitSDKMod's messages while HITMAN launches with auto_load_scene set to a scene, to tell when that
@@ -156,6 +161,12 @@ namespace NavKit::LivePipeline {
     void deploySmfModAndStartScene(const std::filesystem::path& hitmanDirectory,
         const std::filesystem::path& smfDirectory, const std::string& modId, const std::string& modName,
         const std::string& sceneLoadPath, const std::filesystem::path& deployLog, std::chrono::minutes startTimeout);
+
+    /// Does so for the mod @p exported, takes the pictures of its campaign in its scene, and does so again, with them
+    /// in the mod. When they can't be taken, HITMAN is left running and the campaign shows one of the game's.
+    void deployExportedModAndStartScene(const std::filesystem::path& hitmanDirectory,
+        const std::filesystem::path& smfDirectory, BrickModExport::Exported& exported,
+        const std::filesystem::path& deployLog, std::chrono::minutes startTimeout);
 
     bool isHitmanRunning(const std::filesystem::path& hitmanDirectory);
 

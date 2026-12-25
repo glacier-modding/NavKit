@@ -35,7 +35,8 @@ namespace AbsolutionMission {
     [[nodiscard]] std::optional<Status> readStatus(const std::string& message);
 
     /// The parts of @p parts to extract for the whole mission, in order: all but those whose sections another part all
-    /// has too, such as a checkpoint at the very end.
+    /// has too, and those where 47 has nowhere to stand, such as a checkpoint at the very end, which the game shows the
+    /// mission's score at and never starts.
     [[nodiscard]] std::vector<Part> partsToExtract(const std::vector<Part>& parts);
 
     struct Merged {

@@ -38,11 +38,13 @@ namespace {
     constexpr float FAR_PLANE = 3000.0f;
     constexpr int DIRECTIONS = 8;
     constexpr int NAVMESH_PLACES = 16;
+    constexpr size_t SCENERY_VIEWS = 10;
     // The views are tried out in this size.
     constexpr int SMALL_WIDTH = 120;
     constexpr int SMALL_HEIGHT = 78;
 
-    struct View {
+    // As the renderer has it: in its coordinates, with y up.
+    struct RenderView {
         glm::vec3 eye{0.0f};
         glm::vec3 target{0.0f, 0.0f, -1.0f};
         float score = std::numeric_limits<float>::lowest();
@@ -54,13 +56,6 @@ namespace {
         std::vector<uint8_t> pixels; // RGB, from the bottom row
         std::vector<float> distances; // in metres along the view, FAR_PLANE where there is nothing
     };
-
-    bool hasTextures(const Model& model) {
-        return std::ranges::any_of(model.meshes, [](const Mesh& mesh) {
-            return std::ranges::any_of(
-                mesh.textures, [](const Texture& texture) { return texture.type == "texture_diffuse"; });
-        });
-    }
 
     // A framebuffer of its own, so that neither the window nor what covers it is in the pictures.
     class Canvas {
@@ -137,10 +132,10 @@ namespace {
         }
 
         /// @p gain is how many times as bright as Rendered view the picture is.
-        Image render(const View& view, const Canvas& canvas, const bool withShadows, const bool withDistances,
+        Image render(const RenderView& view, const Canvas& canvas, const bool withShadows, const bool withDistances,
             const float gain = 4.0f) {
             canvas.use();
-            const glm::mat4 projection = glm::perspective(glm::radians(50.0f),
+            const glm::mat4 projection = glm::perspective(glm::radians(CampaignPictures::FIELD_OF_VIEW),
                 static_cast<float>(canvas.width) / static_cast<float>(canvas.height), NEAR_PLANE, FAR_PLANE);
             const glm::mat4 camera = glm::lookAt(view.eye, view.target, glm::vec3(0.0f, 1.0f, 0.0f));
             glClearColor(sky.r, sky.g, sky.b, 1.0f);
@@ -239,40 +234,18 @@ namespace {
             2.0f * std::max(0.0f, mean - 0.75f);
     }
 
-    // The gain that a view needs for what is in it, other than the sky, to be of middling brightness on average.
-    float gainOf(PictureRenderer& renderer, const Canvas& canvas, const View& view) {
-        constexpr float wanted = 0.36f;
-        constexpr float most = 256.0f;
-        float gain = 1.0f;
-        for (; gain < most; gain *= 1.5f) {
-            const Image image = renderer.render(view, canvas, true, true, gain);
-            float sum = 0.0f;
-            float count = 1.0f;
-            for (size_t index = 0; index < image.distances.size(); ++index) {
-                if (image.distances[index] < FAR_PLANE) {
-                    sum += lightOf(image, index);
-                    count += 1.0f;
-                }
-            }
-            if (sum / count >= wanted) {
-                break;
-            }
-        }
-        return gain;
-    }
-
     glm::vec3 directionOf(const float yaw, const float pitch) {
         return {std::cos(yaw) * std::cos(pitch), std::sin(pitch), std::sin(yaw) * std::cos(pitch)};
     }
 
     // The views around @p place, a point on the ground, from @p height above it and @p behind it, such as behind 47,
     // who stands where he starts.
-    std::vector<View> viewsFrom(PictureRenderer& renderer, const Canvas& canvas, const glm::vec3& place,
+    std::vector<RenderView> viewsFrom(PictureRenderer& renderer, const Canvas& canvas, const glm::vec3& place,
         const float height, const float behind = 0.0f) {
-        std::vector<View> views;
+        std::vector<RenderView> views;
         for (int index = 0; index < DIRECTIONS; ++index) {
             const float yaw = glm::radians(360.0f) * static_cast<float>(index) / DIRECTIONS;
-            View view;
+            RenderView view;
             view.eye = place + glm::vec3(0.0f, height, 0.0f) - directionOf(yaw, 0.0f) * behind;
             view.target = view.eye + directionOf(yaw, glm::radians(height > EYE_HEIGHT ? -15.0f : -3.0f));
             view.score = scoreOf(renderer.render(view, canvas, false, true));
@@ -281,18 +254,19 @@ namespace {
         return views;
     }
 
-    View best(const std::vector<View>& views) {
-        return *std::ranges::max_element(views, {}, &View::score);
+    RenderView best(const std::vector<RenderView>& views) {
+        return *std::ranges::max_element(views, {}, &RenderView::score);
     }
 
     // The view of someone who stands at @p place, all of them, from where nothing is in between.
-    View portrait(PictureRenderer& renderer, const Canvas& canvas, const glm::vec3& place, const glm::vec3& front) {
+    RenderView portrait(
+        PictureRenderer& renderer, const Canvas& canvas, const glm::vec3& place, const glm::vec3& front) {
         const glm::vec3 chest = place + glm::vec3(0.0f, 1.15f, 0.0f);
-        std::vector<View> views;
+        std::vector<RenderView> views;
         for (const float away : {2.6f, 1.8f}) {
             for (int index = 0; index < DIRECTIONS * 2; ++index) {
                 const float yaw = glm::radians(180.0f) * static_cast<float>(index) / DIRECTIONS;
-                View view;
+                RenderView view;
                 view.target = chest;
                 view.eye = chest + directionOf(yaw, glm::radians(8.0f)) * away;
                 const Image image = renderer.render(view, canvas, false, true);
@@ -307,25 +281,73 @@ namespace {
         return best(views);
     }
 
-    // Half the size of @p image, which smooths its edges, from the top row.
-    std::vector<uint8_t> smoothed(const Image& image) {
-        const int width = image.width / 2;
-        const int height = image.height / 2;
+    CampaignPictures::View inGame(const RenderView& view, const std::string& actor = {}) {
+        const auto toGame = [](const glm::vec3& point) { return Json::Vec3{point.x, -point.z, point.y}; };
+        return {toGame(view.eye), toGame(view.target), actor};
+    }
+
+    // The middle of @p screenshot in the shape of @p width by @p height, resized to that. Each pixel is the mean of
+    // what it covers.
+    std::vector<uint8_t> cropped(const CampaignPictures::Screenshot& screenshot, const int width, const int height) {
+        const double scale =
+            std::min(static_cast<double>(screenshot.width) / width, static_cast<double>(screenshot.height) / height);
+        const double left = (screenshot.width - width * scale) / 2.0;
+        const double top = (screenshot.height - height * scale) / 2.0;
+        const auto span = [scale](const double start, const int index, const int size) {
+            const int first = std::clamp(static_cast<int>(start + index * scale), 0, size - 1);
+            const int last = std::clamp(static_cast<int>(std::ceil(start + (index + 1) * scale)), first + 1, size);
+            return std::pair(first, last);
+        };
         std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 3);
         for (int y = 0; y < height; ++y) {
+            const auto [firstRow, lastRow] = span(top, y, screenshot.height);
             for (int x = 0; x < width; ++x) {
-                for (int channel = 0; channel < 3; ++channel) {
-                    const auto at = [&](const int row, const int column) {
-                        return static_cast<int>(
-                            image.pixels[(static_cast<size_t>(row) * image.width + column) * 3 + channel]);
-                    };
-                    const int row = (height - 1 - y) * 2;
-                    pixels[(static_cast<size_t>(y) * width + x) * 3 + channel] = static_cast<uint8_t>(
-                        (at(row, x * 2) + at(row, x * 2 + 1) + at(row + 1, x * 2) + at(row + 1, x * 2 + 1) + 2) / 4);
+                const auto [firstColumn, lastColumn] = span(left, x, screenshot.width);
+                std::array<int, 3> sums{};
+                for (int row = firstRow; row < lastRow; ++row) {
+                    for (int column = firstColumn; column < lastColumn; ++column) {
+                        const size_t at = (static_cast<size_t>(row) * screenshot.width + column) * 3;
+                        for (size_t channel = 0; channel < 3; ++channel) {
+                            sums[channel] += screenshot.pixels[at + channel];
+                        }
+                    }
+                }
+                const int count = (lastRow - firstRow) * (lastColumn - firstColumn);
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    pixels[(static_cast<size_t>(y) * width + x) * 3 + channel] =
+                        static_cast<uint8_t>((sums[channel] + count / 2) / count);
                 }
             }
         }
         return pixels;
+    }
+
+    // How much there is to see in a screenshot: many shades and edges, rather than the dark or one plain wall.
+    float scoreOf(const CampaignPictures::Screenshot& screenshot) {
+        constexpr int width = 96;
+        constexpr int height = 64;
+        const std::vector<uint8_t> small = cropped(screenshot, width, height);
+        const auto lightAt = [&small](const int x, const int y) {
+            const size_t at = (static_cast<size_t>(y) * width + x) * 3;
+            return (0.3f * small[at] + 0.59f * small[at + 1] + 0.11f * small[at + 2]) / 255.0f;
+        };
+        float sum = 0.0f;
+        float squares = 0.0f;
+        float edges = 0.0f;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const float light = lightAt(x, y);
+                sum += light;
+                squares += light * light;
+                edges += (x > 0 ? std::abs(light - lightAt(x - 1, y)) : 0.0f) +
+                    (y > 0 ? std::abs(light - lightAt(x, y - 1)) : 0.0f);
+            }
+        }
+        constexpr float count = width * height;
+        const float mean = sum / count;
+        const float contrast = std::sqrt(std::max(0.0f, squares / count - mean * mean));
+        return 2.0f * contrast + 3.0f * edges / count - 3.0f * std::max(0.0f, 0.2f - mean) -
+            2.0f * std::max(0.0f, mean - 0.75f);
     }
 
     void writeJpeg(
@@ -436,60 +458,54 @@ namespace {
         return places;
     }
 
-    std::set<std::string> renderAll(
-        const GlacierCampaign::Campaign& campaign, const Model& model, const std::filesystem::path& folder) {
+    CampaignPictures::Views viewsOf(const GlacierCampaign::Campaign& campaign, const Model& model) {
         PictureRenderer renderer(model);
         const Canvas small(SMALL_WIDTH, SMALL_HEIGHT);
         const std::vector<glm::vec3> places = placesOf(campaign);
-        std::vector<View> views;
+        std::vector<RenderView> views;
         for (const glm::vec3& place : places) {
             for (const float height : {EYE_HEIGHT, HIGH_EYE}) {
-                const std::vector<View> around =
+                const std::vector<RenderView> around =
                     viewsFrom(renderer, small, place, height, place == places.front() ? BEHIND_47 : 0.0f);
                 views.insert(views.end(), around.begin(), around.end());
             }
         }
-        std::ranges::sort(views, std::greater{}, &View::score);
+        std::ranges::sort(views, std::greater{}, &RenderView::score);
         if (std::ranges::all_of(renderer.render(views.front(), small, false, true).distances,
                 [](const float distance) { return distance >= FAR_PLANE; })) {
             throw std::runtime_error("there is nothing to see where 47 starts or on the navmesh");
         }
         // The best ones that each show something else.
-        std::vector<View> chosen;
-        for (const View& view : views) {
-            if (std::ranges::none_of(chosen, [&view](const View& other) {
+        std::vector<RenderView> chosen;
+        for (const RenderView& view : views) {
+            if (std::ranges::none_of(chosen, [&view](const RenderView& other) {
                     return glm::distance(view.eye, other.eye) < 10.0f &&
                         glm::dot(view.target - view.eye, other.target - other.eye) > 0.5f;
                 })) {
                 chosen.push_back(view);
             }
         }
-        size_t next = 0;
-        std::set<std::string> written;
-        for (const GlacierCampaign::Picture& picture : GlacierCampaign::pictures(campaign.targets.size())) {
-            View view;
-            if (picture.name == GlacierCampaign::ENTRANCE_PICTURE) {
-                view = best(viewsFrom(renderer, small, places.front(), EYE_HEIGHT, BEHIND_47));
-            } else if (picture.name.starts_with("target_")) {
-                const size_t index = std::stoul(picture.name.substr(7)) - 1;
-                // People face along their negative Y axis.
-                view = portrait(
-                    renderer, small, places[1 + index], -SceneLighting::toRender(campaign.targets[index].transform.y));
-            } else {
-                view = chosen[next++ % chosen.size()];
+        CampaignPictures::Views result;
+        for (const RenderView& view : chosen) {
+            if (result.scenery.size() == SCENERY_VIEWS) {
+                break;
             }
-            const Canvas canvas(picture.width * 2, picture.height * 2);
-            const Image image = renderer.render(view, canvas, true, false, gainOf(renderer, small, view));
-            writeJpeg(folder / (picture.name + ".jpg"), smoothed(image), picture.width, picture.height);
-            written.insert(picture.name);
+            result.scenery.push_back(inGame(view));
         }
-        return written;
+        result.entrance = inGame(best(viewsFrom(renderer, small, places.front(), EYE_HEIGHT, BEHIND_47)));
+        for (size_t index = 0; index < campaign.targets.size(); ++index) {
+            const GlacierBrick::Npc& target = campaign.targets[index];
+            // People face along their negative Y axis.
+            result.targets.push_back(
+                inGame(portrait(renderer, small, places[1 + index], -SceneLighting::toRender(target.transform.y)),
+                    target.actorName));
+        }
+        return result;
     }
 } // namespace
 
-std::set<std::string> CampaignPictures::render(const GlacierCampaign::Campaign& campaign,
-    const std::filesystem::path& folder, const std::filesystem::path& workDirectory,
-    const OnRenderThread& onRenderThread, const RunBlender& runBlender) {
+CampaignPictures::Views CampaignPictures::chooseViews(const GlacierCampaign::Campaign& campaign,
+    const std::filesystem::path& workDirectory, const OnRenderThread& onRenderThread, const RunBlender& runBlender) {
     const SceneMesh& sceneMesh = SceneMesh::getInstance();
     const bool isLoaded = sceneMesh.state.loaded && !sceneMesh.model.meshes.empty();
     Model built;
@@ -502,19 +518,15 @@ std::set<std::string> CampaignPictures::render(const GlacierCampaign::Campaign& 
     } else if (!isLoaded) {
         throw std::runtime_error("no scene mesh is loaded; build the GLB from the scene's PRIMs, with textures, and "
                                  "export the mod again");
-    } else if (!hasTextures(sceneMesh.model)) {
-        Logger::log(NK_WARN,
-            "The loaded scene mesh has no textures, so the campaign's pictures have none. Build the GLB from the "
-            "scene's PRIMs, with textures, and export the mod again for better ones.");
     }
-    std::set<std::string> written;
+    Views views;
     onRenderThread([&] {
         if (model == &built) {
             built.initGl();
         }
         std::exception_ptr error;
         try {
-            written = renderAll(campaign, *model, folder);
+            views = viewsOf(campaign, *model);
         } catch (...) {
             error = std::current_exception();
         }
@@ -525,5 +537,64 @@ std::set<std::string> CampaignPictures::render(const GlacierCampaign::Campaign& 
             std::rethrow_exception(error);
         }
     });
+    return views;
+}
+
+std::set<std::string> CampaignPictures::take(const GlacierCampaign::Campaign& campaign, const Views& views,
+    const std::filesystem::path& folder, const TakeScreenshot& takeScreenshot) {
+    std::string problem = "there is nothing to take pictures of";
+    const auto tryToTake = [&](const View& view) -> std::optional<Screenshot> {
+        try {
+            Screenshot screenshot = takeScreenshot(view);
+            if (screenshot.width > 0 && screenshot.height > 0 &&
+                screenshot.pixels.size() == static_cast<size_t>(screenshot.width) * screenshot.height * 3) {
+                return screenshot;
+            }
+            problem = "the game's window shows nothing";
+        } catch (const std::exception& error) {
+            problem = error.what();
+        }
+        return std::nullopt;
+    };
+    std::vector<std::pair<float, Screenshot>> scenery;
+    for (const View& view : views.scenery) {
+        if (std::optional<Screenshot> screenshot = tryToTake(view)) {
+            const float score = scoreOf(*screenshot);
+            scenery.emplace_back(score, std::move(*screenshot));
+        }
+    }
+    // The views come with the best first, by how deep they are too, which a screenshot doesn't tell. Those that the
+    // game shows little in go last.
+    float most = 0.0f;
+    for (const auto& [score, screenshot] : scenery) {
+        most = std::max(most, score);
+    }
+    std::ranges::stable_partition(scenery, [most](const auto& picture) { return picture.first >= most * 0.5f; });
+    std::set<std::string> written;
+    size_t next = 0;
+    std::filesystem::create_directories(folder);
+    for (const GlacierCampaign::Picture& picture : GlacierCampaign::pictures(campaign.targets.size())) {
+        std::optional<Screenshot> own;
+        if (picture.name == GlacierCampaign::ENTRANCE_PICTURE) {
+            own = tryToTake(views.entrance);
+        } else if (picture.name.starts_with("target_")) {
+            if (const size_t index = std::stoul(picture.name.substr(7)) - 1; index < views.targets.size()) {
+                own = tryToTake(views.targets[index]);
+            }
+            if (!own) {
+                continue; // The place is no picture of a person.
+            }
+        }
+        if (!own && scenery.empty()) {
+            continue;
+        }
+        const Screenshot& screenshot = own ? *own : scenery[next++ % scenery.size()].second;
+        writeJpeg(folder / (picture.name + ".jpg"), cropped(screenshot, picture.width, picture.height), picture.width,
+            picture.height);
+        written.insert(picture.name);
+    }
+    if (written.empty()) {
+        throw std::runtime_error(problem);
+    }
     return written;
 }

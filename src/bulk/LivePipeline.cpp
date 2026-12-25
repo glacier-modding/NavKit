@@ -712,6 +712,34 @@ namespace NavKit::LivePipeline {
         Logger::log(NK_INFO, "HITMAN 3 is running %s.", sceneLoadPath.c_str());
     }
 
+    void deployExportedModAndStartScene(const std::filesystem::path& hitmanDirectory,
+        const std::filesystem::path& smfDirectory, BrickModExport::Exported& exported,
+        const std::filesystem::path& deployLog, const std::chrono::minutes startTimeout) {
+        const auto deployAndStart = [&] {
+            deploySmfModAndStartScene(hitmanDirectory, smfDirectory, exported.modId, exported.modName,
+                exported.sceneLoadPath, deployLog, startTimeout);
+        };
+        deployAndStart();
+        if (!exported.views) {
+            return;
+        }
+#ifdef _WIN32
+        try {
+            Logger::log(NK_INFO, "Taking the pictures of the mod's campaign in HITMAN 3...");
+            const size_t pictures = takeCampaignPictures(hitmanDirectory, exported);
+            Logger::log(NK_INFO, "Took %zu pictures. Deploying the mod again, with them...", pictures);
+        } catch (const Cancelled&) {
+            throw;
+        } catch (const std::exception& error) {
+            Logger::log(NK_WARN,
+                "The pictures of the mod's campaign could not be taken: %s It shows one of the game's instead.",
+                error.what());
+            return;
+        }
+        deployAndStart();
+#endif
+    }
+
     ScopedAutoLoadScene::ScopedAutoLoadScene(const std::filesystem::path& modsIni, const std::string& scenePath) :
         modsIni(modsIni) {
         originalSettings = updateAutoLoadScene(modsIni, {"auto_load_scene = " + scenePath});
@@ -908,20 +936,131 @@ namespace NavKit::LivePipeline {
         }
     } // namespace
 
+    namespace {
+        HWND hitmanWindow(const std::filesystem::path& hitmanDirectory) {
+            GameWindowSearch search{findHitmanProcesses(hitmanDirectory / "Retail" / "HITMAN3.exe")};
+            require(!search.processIds.empty(), "HITMAN is not running.");
+            EnumWindows(findGameWindow, reinterpret_cast<LPARAM>(&search));
+            require(search.window != nullptr, "Could not find HITMAN's window.");
+            return search.window;
+        }
+
+        void bringToFront(const HWND window) {
+            // Windows only lets the process that last had input bring a window to the front, and a key press counts.
+            if (GetForegroundWindow() != window) {
+                sendKey(VK_MENU, true);
+                sendKey(VK_MENU, false);
+                SetForegroundWindow(window);
+                sleepUnlessCancelled(std::chrono::milliseconds(500));
+            }
+        }
+
+        // What @p window draws, also where another one covers it.
+        CampaignPictures::Screenshot screenshotOf(const HWND window) {
+            RECT area{};
+            require(!IsIconic(window) && GetClientRect(window, &area) && area.right > 0 && area.bottom > 0,
+                "HITMAN's window is minimised.");
+            CampaignPictures::Screenshot screenshot{area.right, area.bottom, {}};
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(info.bmiHeader);
+            info.bmiHeader.biWidth = screenshot.width;
+            info.bmiHeader.biHeight = -screenshot.height; // from the top row
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            const HDC screen = GetDC(nullptr);
+            const HDC context = CreateCompatibleDC(screen);
+            void* bits = nullptr;
+            const HBITMAP bitmap = CreateDIBSection(context, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            const HGDIOBJ previous = bitmap != nullptr ? SelectObject(context, bitmap) : nullptr;
+            constexpr UINT renderFullContent = 2; // PW_RENDERFULLCONTENT, for what Direct3D draws
+            const bool taken =
+                bitmap != nullptr && PrintWindow(window, context, PW_CLIENTONLY | renderFullContent) != FALSE;
+            if (taken) {
+                GdiFlush();
+                const auto* source = static_cast<const uint8_t*>(bits);
+                const size_t count = static_cast<size_t>(screenshot.width) * screenshot.height;
+                screenshot.pixels.resize(count * 3);
+                for (size_t pixel = 0; pixel < count; ++pixel) {
+                    for (size_t channel = 0; channel < 3; ++channel) {
+                        screenshot.pixels[pixel * 3 + channel] = source[pixel * 4 + 2 - channel];
+                    }
+                }
+            }
+            if (bitmap != nullptr) {
+                SelectObject(context, previous);
+                DeleteObject(bitmap);
+            }
+            DeleteDC(context);
+            ReleaseDC(nullptr, screen);
+            require(taken, "Windows could not take a picture of HITMAN's window.");
+            require(std::ranges::any_of(screenshot.pixels, [](const uint8_t value) { return value > 8; }),
+                "HITMAN's window is black.");
+            return screenshot;
+        }
+
+        // Sends @p request, about the camera, and waits until the game has done it.
+        void requestCameraView(const std::string& request) {
+            const GameConnection& gameConnection = GameConnection::getInstance();
+            const std::string connectionLost = "The NavKitSDKMod connection closed; HITMAN may have crashed.";
+            require(gameConnection.sendMessage(request) == 0, connectionLost);
+            const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            std::string problem;
+            bool done = false;
+            while (!done && std::chrono::steady_clock::now() < deadline) {
+                throwIfCancelled();
+                const int pollResult =
+                    gameConnection.pollMessages(std::chrono::milliseconds(200), [&](const std::string& message) {
+                        simdjson::ondemand::parser parser;
+                        const simdjson::padded_string json(message);
+                        simdjson::ondemand::document document;
+                        std::string_view type;
+                        if (parser.iterate(json).get(document) != simdjson::SUCCESS ||
+                            document["type"].get_string().get(type) != simdjson::SUCCESS) {
+                            return;
+                        }
+                        done = done || type == "cameraView" || type == "error";
+                        if (std::string_view text;
+                            type == "error" && document["message"].get_string().get(text) == simdjson::SUCCESS) {
+                            problem = text;
+                        }
+                    });
+                require(pollResult == 0, connectionLost);
+            }
+            require(problem.empty(),
+                "NavKitSDKMod could not show a view: " + problem + " It needs a version later than v1.11.1.");
+            require(done, "NavKitSDKMod did not show a view in time.");
+        }
+    } // namespace
+
+    size_t takeCampaignPictures(const std::filesystem::path& hitmanDirectory, BrickModExport::Exported& exported) {
+        const HWND window = hitmanWindow(hitmanDirectory);
+        bringToFront(window);
+        // The scene fades in.
+        sleepUnlessCancelled(std::chrono::seconds(8));
+        const auto point = [](const Json::Vec3& at) {
+            return R"({"x":)" + std::to_string(at.x) + R"(,"y":)" + std::to_string(at.y) + R"(,"z":)" +
+                std::to_string(at.z) + "}";
+        };
+        const size_t taken = BrickModExport::addPictures(exported, [&](const CampaignPictures::View& view) {
+            std::ostringstream actor;
+            actor << '"' << Json::escaped(view.actor) << '"';
+            requestCameraView(R"({"type":"showCameraView","eye":)" + point(view.eye) + R"(,"target":)" +
+                point(view.target) + R"(,"fov":)" + std::to_string(CampaignPictures::FIELD_OF_VIEW) + R"(,"actor":)" +
+                actor.str() + "}");
+            // The game loads the textures of what comes into view, and its exposure adapts.
+            sleepUnlessCancelled(std::chrono::milliseconds(2500));
+            return screenshotOf(window);
+        });
+        requestCameraView(R"({"type":"resetCameraView"})");
+        return taken;
+    }
+
     void holdKeyInHitman(const std::filesystem::path& hitmanDirectory, const unsigned short virtualKey,
         const std::chrono::milliseconds duration) {
-        GameWindowSearch search{findHitmanProcesses(hitmanDirectory / "Retail" / "HITMAN3.exe")};
-        require(!search.processIds.empty(), "HITMAN is not running.");
-        EnumWindows(findGameWindow, reinterpret_cast<LPARAM>(&search));
-        require(search.window != nullptr, "Could not find HITMAN's window.");
-        // Windows only lets the process that last had input bring a window to the front, and a key press counts.
-        if (GetForegroundWindow() != search.window) {
-            sendKey(VK_MENU, true);
-            sendKey(VK_MENU, false);
-            SetForegroundWindow(search.window);
-            sleepUnlessCancelled(std::chrono::milliseconds(500));
-        }
-        require(GetForegroundWindow() == search.window, "Could not bring HITMAN's window to the front.");
+        const HWND window = hitmanWindow(hitmanDirectory);
+        bringToFront(window);
+        require(GetForegroundWindow() == window, "Could not bring HITMAN's window to the front.");
         sendKey(virtualKey, true);
         sleepUnlessCancelled(duration);
         sendKey(virtualKey, false);
