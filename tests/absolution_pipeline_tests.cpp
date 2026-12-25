@@ -225,7 +225,7 @@ namespace {
             std::cout << "[integration] Passed. Artifacts are in " << outputDirectory.string() << '\n';
             return;
         }
-        constexpr const char* modName = "NavKitIntegrationAbsolution";
+        constexpr const char* modName = "Absolution";
         if (arguments.hitman3Directory.empty()) {
             BrickModChecks::exportMod(outputDirectory / "mod", modName);
             size_t rooms = 0;

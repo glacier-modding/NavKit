@@ -289,7 +289,7 @@ namespace GlacierCampaign {
         for (const GlacierBrick::Npc& target : campaign.targets) {
             who += (who.empty() ? "" : " and ") + target.actorName;
         }
-        const std::vector<std::pair<std::string, std::string>> texts{{"UI_" + mapKey + "_CAMPAIGN", campaign.modName},
+        const std::vector<std::pair<std::string, std::string>> texts{{"UI_" + mapKey + "_CAMPAIGN", campaign.name},
             {"UI_" + mapKey + "_TITLE", campaign.name},
             {"UI_" + mapKey + "_DESC",
                 (who.empty() ? "Look around " + campaign.name : "Eliminate " + who + " in " + campaign.name) +

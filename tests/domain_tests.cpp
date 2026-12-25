@@ -1082,7 +1082,8 @@ namespace {
         check(parser.parse(manifest).get(read) == simdjson::SUCCESS &&
                 std::string_view(read["data"]["peacockPlugins"].at(0)) == "NavKit.HMATest.plugin.js" &&
                 std::string_view(read["data"]["blobFolders"].at(0)) == "blobs" &&
-                std::string_view(read["data"]["localisation"]["UI_NAVKIT_HMA_TEST_TITLE"]["english"]) == "Test",
+                std::string_view(read["data"]["localisation"]["UI_NAVKIT_HMA_TEST_TITLE"]["english"]) == "Test" &&
+                std::string_view(read["data"]["localisation"]["UI_NAVKIT_HMA_TEST_CAMPAIGN"]["english"]) == "Test",
             "the manifest should have the campaign's plugin, pictures and texts: " + manifest);
         campaign.modId = "NavKit.HMAOther";
         campaign.targets.clear();
