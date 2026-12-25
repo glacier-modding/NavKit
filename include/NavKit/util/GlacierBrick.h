@@ -13,6 +13,7 @@
 #include <glm/glm.hpp>
 
 #include "../model/Json.h"
+#include "GlacierMap.h"
 
 /// A HITMAN 3 or 007 First Light scene as a Glacier brick: a QuickEntity .entity.json of subType "brick", such as
 /// Simple Mod Framework builds, laid out in the folders of the Custom Scenes empty scenario brick.
@@ -77,6 +78,10 @@ namespace GlacierBrick {
         std::vector<Json::VoxelSpace> voxelSpaces;
         std::vector<Json::Scatter> scatters;
         std::vector<Npc> npcs; // of a HITMAN 3 brick
+        /// What 47 can use of Hitman: Absolution's: a container is a set piece of HITMAN 3's in its place, so its own
+        /// meshes don't belong in meshes, and a door is one of HITMAN 3's with the meshes of its leaves.
+        std::vector<Json::Usable> usables;
+        std::optional<GlacierMap::Map> map; // of a HITMAN 3 brick
         std::optional<Mission> mission; // of a HITMAN 3 brick; without it 47 can't leave
         /// Where 47 starts in a HITMAN 3 brick. Without it, 47 starts at the first PF seed point, which the navmesh
         /// grows from, so it is somewhere he can walk.
@@ -126,6 +131,8 @@ namespace GlacierBrick {
         /// The HITMAN 3 ALOCs that NavKit converted from the scene's own, as IOI paths, by the scene's ALOC hash. A
         /// mesh that shows a converted PRIM has collision when its ALOC was converted.
         std::map<std::string, std::string> alocs;
+        /// The ALOCs of the leaves of doors, which move, as IOI paths, by the scene's PRIM hash.
+        std::map<std::string, std::string> movingAlocs;
         /// The PRIMs, by their hash in the scene, that are not to be seen.
         std::set<std::string> hiddenPrims;
         /// The PRIMs, by their hash in the scene, that are weighted to a bone rig, such as characters. HITMAN 3 draws
@@ -145,6 +152,8 @@ namespace GlacierBrick {
         size_t entityCount = 0;
         size_t meshCount = 0;
         size_t npcCount = 0;
+        size_t containerCount = 0; // that bodies fit in, or 47
+        size_t doorCount = 0; // that open
         /// The IOI paths of the game's own resources that the brick uses and that only some of the game's chunks have,
         /// which a mod with the brick has to bring into its own chunk: what its crowds of Hitman: Absolution's are made
         /// of.
@@ -159,6 +168,17 @@ namespace GlacierBrick {
 
     /// Where 47 starts in the brick of @p scene, when it says so.
     [[nodiscard]] std::optional<Json::PfSeedPoint> heroStart(const Scene& scene);
+
+    /// Whether HITMAN 3 has a set piece for @p usable, which takes the place of its meshes.
+    [[nodiscard]] bool isContainer(const Json::Usable& usable);
+
+    /// Whether @p usable is a door that NavKit makes one of HITMAN 3's of: a closed one, whose leaves the scene has.
+    [[nodiscard]] bool isWorkingDoor(const Json::Usable& usable);
+
+    /// The index in @p meshes of the one that leaf @p leaf, 1 or 2, of @p door turns with, which is at its hinge, or
+    /// nothing when none is.
+    [[nodiscard]] std::optional<size_t> leafMesh(
+        const std::vector<Json::Mesh>& meshes, const Json::Usable& door, int leaf);
 
     /// The IOI path of the TEMP of the outfit that NavKit makes of @p sourceGame's character PRIM @p primHash.
     [[nodiscard]] std::string outfitPath(const std::string& sourceGame, const std::string& primHash);

@@ -191,6 +191,13 @@ void Json::Mesh::readJson(simdjson::ondemand::object json) {
     bool flag = true;
     hasCollision = json["hasCollision"].get_bool().get(flag) != simdjson::SUCCESS || flag;
     isVisible = json["visible"].get_bool().get(flag) != simdjson::SUCCESS || flag;
+    isCarried = json["carried"].get_bool().get(flag) == simdjson::SUCCESS && flag;
+    if (int64_t number; json["usable"].get_int64().get(number) == simdjson::SUCCESS) {
+        usable = number;
+    }
+    if (int64_t number; json["leaf"].get_int64().get(number) == simdjson::SUCCESS) {
+        leaf = static_cast<int>(number);
+    }
     std::string_view value;
     factory = json["factory"].get_string().get(value) == simdjson::SUCCESS ? std::string(value) : std::string();
     blueprint = json["blueprint"].get_string().get(value) == simdjson::SUCCESS ? std::string(value) : std::string();
@@ -207,6 +214,15 @@ void Json::Mesh::writeJson(std::ostream& f) const {
     }
     if (!isVisible) {
         f << R"(,"visible":false)";
+    }
+    if (isCarried) {
+        f << R"(,"carried":true)";
+    }
+    if (usable >= 0) {
+        f << R"(,"usable":)" << usable;
+    }
+    if (leaf > 0) {
+        f << R"(,"leaf":)" << leaf;
     }
     if (!factory.empty() && !blueprint.empty()) {
         f << R"(,"factory":")" << escaped(factory) << R"(","blueprint":")" << escaped(blueprint) << '"';
@@ -1426,6 +1442,67 @@ Json::Exits::Exits(simdjson::ondemand::array exitsJson) {
         Exit exit;
         exit.readJson(exitJsonResult.get_object().value());
         exits.push_back(exit);
+    }
+}
+
+namespace {
+    constexpr std::array USABLE_TYPES = {"closet", "bodyContainer", "door"};
+
+    int64_t numberOr(simdjson::ondemand::object& json, const char* field, const int64_t fallback) {
+        int64_t value = 0;
+        return json[field].get_int64().get(value) == simdjson::SUCCESS ? value : fallback;
+    }
+} // namespace
+
+void Json::Usable::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    readObject(json, "transform", transform);
+    treeIndex = numberOr(json, "treeIndex", -1);
+    if (std::string_view value; json["type"].get_string().get(value) == simdjson::SUCCESS) {
+        if (const auto found = std::ranges::find(USABLE_TYPES, value); found != USABLE_TYPES.end()) {
+            type = static_cast<Type>(found - USABLE_TYPES.begin());
+        }
+    }
+    if (simdjson::ondemand::object lidJson; json["lid"].get_object().get(lidJson) == simdjson::SUCCESS) {
+        lid.emplace();
+        lid->readJson(lidJson);
+    }
+    if (double value; json["angle"].get_double().get(value) == simdjson::SUCCESS) {
+        angle = static_cast<float>(value);
+    }
+    openDirection = static_cast<int>(numberOr(json, "openDirection", 0));
+    initialState = static_cast<int>(numberOr(json, "initialState", 0));
+    if (simdjson::ondemand::array leavesJson; json["leaves"].get_array().get(leavesJson) == simdjson::SUCCESS) {
+        for (auto leafJson : leavesJson) {
+            leaves.emplace_back().readJson(leafJson.get_object().value());
+        }
+    }
+}
+
+void Json::Usable::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    f << R"("treeIndex":)" << treeIndex << R"(,"type":")" << USABLE_TYPES[static_cast<size_t>(type)] << R"(",)";
+    transform.writeJson(f);
+    if (lid) {
+        f << ",";
+        lid->writeJson(f, "lid");
+    }
+    if (type == Type::Door) {
+        f << R"(,"angle":)" << angle << R"(,"openDirection":)" << openDirection << R"(,"initialState":)" << initialState
+          << R"(,"leaves":[)";
+        for (size_t i = 0; i < leaves.size(); ++i) {
+            f << (i == 0 ? "" : ",") << R"({"x":)" << leaves[i].x << R"(,"y":)" << leaves[i].y << R"(,"z":)"
+              << leaves[i].z << "}";
+        }
+        f << "]";
+    }
+    f << "}";
+}
+
+Json::Usables::Usables(simdjson::ondemand::array usablesJson) {
+    for (auto usableJson : usablesJson) {
+        usables.emplace_back().readJson(usableJson.get_object().value());
     }
 }
 

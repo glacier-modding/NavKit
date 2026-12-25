@@ -37,7 +37,7 @@ namespace BrickModChecks {
         for (const std::string& argument : arguments) {
             // The script is read from the source folder, as the tests have no copy beside them.
             const std::filesystem::path path = std::filesystem::u8path(argument);
-            wideArguments.push_back(path.filename() == "Glacier2Glb.py" ? resourceFile("Glacier2Glb.py").wstring()
+            wideArguments.push_back(path.extension() == ".py" ? resourceFile(path.filename().string()).wstring()
                     : path.filename() == "alocgen" ? std::filesystem::u8path(NAVKIT_TEST_ALOCGEN_DIR).wstring()
                                                    : path.wstring());
         }
@@ -111,12 +111,20 @@ namespace BrickModChecks {
         require(exported.alocsConverted > 0, "No collision was converted.");
         std::cout << "[integration] The mod has " << exported.rigs << " rigs, " << exported.npcs << " NPCs in "
                   << exported.outfits << " outfits of their own, " << exported.targets << " targets, " << exported.exits
-                  << " exits of the level and " << (exported.views ? exported.views->scenery.size() : 0)
-                  << " views for the campaign's pictures.\n";
+                  << " exits of the level, " << exported.containers << " closets and body containers, "
+                  << exported.doors << " doors, a map of " << exported.mapFloors << " floors and "
+                  << (exported.views ? exported.views->scenery.size() : 0) << " views for the campaign's pictures.\n";
         if (Rpkg::canExtract() && Rpkg::gameVersion == Rpkg::GAME_HM3 && Scene::getInstance().game == Scene::GAME_HMA &&
             exported.npcs > 0) {
             require(exported.outfits > 0, "No one wears their own clothes.");
         }
+        require(exported.mapFloors > 0, "The mod has no map.");
+        const auto usables = [](const auto& isOne) {
+            return static_cast<size_t>(std::ranges::count_if(Scene::getInstance().usables, isOne));
+        };
+        require(exported.containers == usables(GlacierBrick::isContainer) &&
+                exported.doors == usables(GlacierBrick::isWorkingDoor),
+            "47 can't use all of the level's closets, body containers and doors.");
         // Without a grid, HITMAN 3 crashes when its NPCs react to 47.
         require(exported.npcs == 0 ||
                 std::ranges::any_of(std::filesystem::directory_iterator(content),

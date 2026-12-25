@@ -1,7 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <vector>
+
+#include <glm/glm.hpp>
 
 namespace NavPower {
     class NavMesh;
@@ -20,6 +24,13 @@ namespace NavPower {
 namespace NavMeshTriangles {
     constexpr char magic[4] = {'N', 'K', 'T', 'R'};
     constexpr uint32_t version = 1;
+
+    struct Triangle {
+        std::array<glm::vec3, 3> corners;
+        bool isStairs = false;
+    };
+
+    [[nodiscard]] std::vector<Triangle> of(NavPower::NavMesh& navMesh);
 
     /// Writes the nav mesh's triangles to path. Throws std::runtime_error when the file cannot be written.
     void write(NavPower::NavMesh& navMesh, const std::filesystem::path& path);

@@ -168,6 +168,12 @@ namespace Json {
         bool hasCollision = true;
         // Whether the game draws the mesh, as NavKitSDKMod says of Hitman: Absolution's ("visible").
         bool isVisible = true;
+        // Whether someone in Hitman: Absolution's scene has it on them or in hand, such as a holstered gun ("carried").
+        bool isCarried = false;
+        // The Usable of Hitman: Absolution's scene that the mesh is a part of, by its treeIndex, or -1 ("usable").
+        int64_t usable = -1;
+        // For a part of a door that moves with it: 1 or 2, the leaf it is of ("leaf").
+        int leaf = 0;
         // The TEMP and TBLU that the mesh's entity is made from, which a Glacier brick names as its factory and
         // blueprint. Scenes extracted with NavKitSDKMod before v1.4.0 don't have them.
         std::string factory;
@@ -796,6 +802,35 @@ namespace Json {
         explicit Exits(simdjson::ondemand::array exitsJson);
 
         std::vector<Exit> exits{};
+    };
+
+    // What 47 can use in Hitman: Absolution's scene besides items: a closet he can hide in, a container for bodies, or
+    // a door. The meshes it is made of name it by its treeIndex, its place in the scene's entity tree.
+    class Usable : public CrowdEntityIdentity {
+    public:
+        enum class Type { Closet, BodyContainer, Door };
+
+        Transform transform{};
+        int64_t treeIndex = -1;
+        Type type = Type::BodyContainer;
+        std::optional<Vec3> lid; // the hinge of a container's lid or a closet's door, which is on its front or back
+        std::vector<Vec3> leaves; // the hinges of a door's one or two leaves
+        float angle = 90.0f; // how far a door opens, in degrees
+        int openDirection = 0; // IHM5Door.EOpenDir
+        int initialState = 0; // IHM5Door.EInitialState, 0 for a closed door
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class Usables {
+    public:
+        Usables() = default;
+
+        explicit Usables(simdjson::ondemand::array usablesJson);
+
+        std::vector<Usable> usables{};
     };
 
     // A ZTerrainEntity of 007 First Light: a landscape that is no mesh but a grid of heights, centred on the entity.

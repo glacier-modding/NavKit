@@ -3,6 +3,7 @@
 #include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/BrickExport.h"
 #include "../../include/NavKit/module/Crmd.h"
+#include "../../include/NavKit/module/Gfxf.h"
 #include "../../include/NavKit/module/Gui.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/Menu.h"
@@ -22,8 +23,10 @@
 #include "../../include/NavKit/util/FirstLightMaterials.h"
 #include "../../include/NavKit/util/GlacierBrick.h"
 #include "../../include/NavKit/util/GlacierCampaign.h"
+#include "../../include/NavKit/util/GlacierMap.h"
 #include "../../include/NavKit/util/GlacierMaterial.h"
 #include "../../include/NavKit/util/HitmanResources.h"
+#include "../../include/NavKit/util/NavMeshTriangles.h"
 #include "../../include/NavKit/util/OutfitBricks.h"
 #include "../../include/NavKit/util/TerrainData.h"
 #include "../../include/NavKit/util/Threading.h"
@@ -544,16 +547,24 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
 }
 
 BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json::Mesh>& meshes,
-    const std::string& sourceGame, const std::string& targetGame, const std::filesystem::path& content,
-    const std::string& workName) {
+    const std::vector<Json::Usable>& usables, const std::string& sourceGame, const std::string& targetGame,
+    const std::filesystem::path& content, const std::string& workName) {
     Collision collision;
     std::set<std::string> hashes;
+    std::set<std::string> movingPrims;
+    for (const Json::Usable& door : usables) {
+        for (int leaf = 1; GlacierBrick::isWorkingDoor(door) && leaf <= static_cast<int>(door.leaves.size()); ++leaf) {
+            if (const std::optional<size_t> mesh = GlacierBrick::leafMesh(meshes, door, leaf)) {
+                movingPrims.insert(upper(meshes[*mesh].primHash));
+            }
+        }
+    }
     for (const Json::Mesh& mesh : meshes) {
         if (SceneMesh::hasAloc(mesh)) {
             hashes.insert(upper(mesh.alocHash));
         }
     }
-    if (hashes.empty()) {
+    if (hashes.empty() && movingPrims.empty()) {
         return collision;
     }
     // An Absolution mesh's collision is the shape of its PRIM, which writePrimResources extracted.
@@ -573,6 +584,11 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
     for (const std::string& hash : hashes) {
         if (const std::filesystem::path file = source / (hash + "." + type); std::filesystem::exists(file)) {
             list << file.string() << '\n';
+        }
+    }
+    for (const std::string& hash : movingPrims) {
+        if (const std::filesystem::path file = source / (hash + ".PRIM"); std::filesystem::exists(file)) {
+            list << "moving " << file.string() << '\n';
         }
     }
     const std::filesystem::path listFile = work / "alocs.txt";
@@ -599,12 +615,18 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
         if (tag == "FAILED") {
             failures.push_back(rest);
         } else if (tag == "CONVERTED") {
-            const std::string hash = upper(std::filesystem::path(rest).stem().string());
+            constexpr std::string_view movingSuffix = "_MOVING";
+            std::string hash = upper(std::filesystem::path(rest).stem().string());
             const std::string path = GlacierBrick::convertedPath(sourceGame, "alocs", hash, "aloc", "pc_aloc");
             const std::filesystem::path file = content / (GlacierBrick::pathHash(path, targetGame) + ".ALOC");
             std::filesystem::copy_file(target / rest, file, std::filesystem::copy_options::overwrite_existing);
             HitmanResources::writeMetadata(file, path, "ALOC");
-            collision.paths[hash] = path;
+            if (hash.ends_with(movingSuffix)) {
+                hash.erase(hash.size() - movingSuffix.size());
+                collision.movingPaths[hash] = path;
+            } else {
+                collision.paths[hash] = path;
+            }
             ++collision.converted;
         }
     }
@@ -617,6 +639,10 @@ BrickModExport::Collision BrickModExport::writeCollision(const std::vector<Json:
         if (const auto found = collision.paths.find(upper(mesh.alocHash));
             found != collision.paths.end() && mesh.alocHash != found->first) {
             collision.paths.emplace(mesh.alocHash, found->second);
+        }
+        if (const auto found = collision.movingPaths.find(upper(mesh.primHash));
+            found != collision.movingPaths.end() && mesh.primHash != found->first) {
+            collision.movingPaths.emplace(mesh.primHash, found->second);
         }
     }
     return collision;
@@ -727,8 +753,8 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
     exported.directory = std::filesystem::is_regular_file(directory / "manifest.json")
         ? contentFolder(directory, targetGame)
         : directory;
-    const std::vector<Json::Mesh> meshes =
-        meshesToExport(Scene::getInstance().meshes, Scene::getInstance().actors, *sourceGame);
+    const std::vector<Json::Mesh> meshes = meshesToExport(
+        Scene::getInstance().meshes, Scene::getInstance().actors, *sourceGame, Scene::getInstance().usables);
     const PrimResources prims = writePrimResources(meshes, *sourceGame, targetGame, exported.directory, "resources");
     exported.primsConverted = prims.converted;
     exported.primsNotConverted = prims.notConverted;
@@ -739,7 +765,8 @@ BrickModExport::ExportedResources BrickModExport::exportResources(
         exported.outfits = outfits.dressed.size();
         exported.warnings.insert(exported.warnings.end(), outfits.warnings.begin(), outfits.warnings.end());
     }
-    const Collision collision = writeCollision(meshes, *sourceGame, targetGame, exported.directory, "resources");
+    const Collision collision =
+        writeCollision(meshes, Scene::getInstance().usables, *sourceGame, targetGame, exported.directory, "resources");
     exported.alocsConverted = collision.converted;
     exported.warnings.insert(exported.warnings.end(), collision.warnings.begin(), collision.warnings.end());
     const Ground ground =
@@ -778,8 +805,8 @@ void BrickModExport::writeCrowdMaps(std::vector<Json::Crowd>& crowds, const std:
     exported.crowds = crowds.size();
 }
 
-std::vector<Json::Mesh> BrickModExport::meshesToExport(
-    std::vector<Json::Mesh> meshes, const std::vector<Json::Actor>& actors, const std::string& sourceGame) {
+std::vector<Json::Mesh> BrickModExport::meshesToExport(std::vector<Json::Mesh> meshes,
+    const std::vector<Json::Actor>& actors, const std::string& sourceGame, const std::vector<Json::Usable>& usables) {
     if (sourceGame != Scene::GAME_HMA) {
         return meshes;
     }
@@ -787,8 +814,16 @@ std::vector<Json::Mesh> BrickModExport::meshesToExport(
     for (const Json::Actor& actor : actors) {
         people.insert(upper(actor.id));
     }
+    std::set<int64_t> containers;
+    for (const Json::Usable& usable : usables) {
+        if (GlacierBrick::isContainer(usable)) {
+            containers.insert(usable.treeIndex);
+        }
+    }
     std::erase_if(meshes, [&](const Json::Mesh& mesh) {
-        return !mesh.isVisible && !mesh.hasCollision && !people.contains(upper(mesh.entity.id));
+        return ((!mesh.isVisible && !mesh.hasCollision) || mesh.isCarried ||
+                   (mesh.usable >= 0 && containers.contains(mesh.usable))) &&
+            !people.contains(upper(mesh.entity.id));
     });
     for (Json::Mesh& mesh : meshes) {
         mesh.alocHash = mesh.hasCollision ? mesh.primHash : "";
@@ -993,7 +1028,8 @@ BrickModExport::People BrickModExport::takePeople(std::vector<Json::Mesh>& meshe
             npc.outfit = isWoman ? OutfitBricks::WOMAN_CIVILIAN : OutfitBricks::CIVILIAN;
             npc.variation = index % OutfitBricks::CIVILIAN_VARIATIONS;
         }
-        dress(npc, actor.isGuard);
+        // A target is a civilian, whatever Hitman: Absolution has them as: a guard would shoot at 47.
+        dress(npc, actor.isGuard && !isTarget);
         (isTarget ? people.targets : people.others).push_back(std::move(npc));
     }
     // An actor's mesh is of the actor's own entity. 47 is no actor.
@@ -1026,6 +1062,41 @@ size_t BrickModExport::addPictures(Exported& exported, const CampaignPictures::T
     return exported.campaign.pictures.size();
 }
 
+GlacierMap::Map BrickModExport::writeMap(const std::string& name, const std::string& sourceGame,
+    const std::string& targetGame, const std::filesystem::path& content) const {
+    const std::optional<GlacierMap::Map> map =
+        GlacierMap::mapOf(name, NavMeshTriangles::of(*Navp::getInstance().navMesh));
+    if (!map) {
+        throw std::runtime_error("The navmesh is empty.");
+    }
+    const GlacierMap::Spaces spaces = GlacierMap::spacesOf(*map);
+    const GfxMapSvg::Map drawing = Gfxf::renderMapLayers(
+        workFolder(sourceGame, targetGame, GlacierBrick::fileName(name)) / "map", &spaces, runBlender);
+    if (drawing.layers.size() != map->floors.size()) {
+        throw std::runtime_error("Not each of its floors was drawn.");
+    }
+    Gfxf::GfxLayout layout;
+    layout.package = map->package;
+    for (const GlacierMap::Floor& floor : map->floors) {
+        layout.layerNames.push_back(floor.layer);
+        layout.layerOffsets.emplace_back(); // each is as wide as the background
+    }
+    const std::vector<unsigned char> gfx =
+        Gfxf::buildMapGfx(drawing, GfxMapStyle::palette(Gfxf::getInstance().mapStyle), layout);
+    const std::filesystem::path gfxf = content / (GlacierBrick::pathHash(map->gfxf, targetGame) + ".GFXF");
+    if (!Gfxf::packGfxToGfxfFile(gfx, gfxf.string())) {
+        throw std::runtime_error("Its GFXF could not be written.");
+    }
+    HitmanResources::writeMetadata(gfxf, map->gfxf, "GFXF");
+    for (const GlacierMap::Resource& resource : GlacierMap::resourcesOf(*map)) {
+        const std::filesystem::path file =
+            content / (GlacierBrick::pathHash(resource.path, targetGame) + "." + resource.type);
+        HitmanResources::writeFile(file, resource.data.data(), resource.data.size());
+        HitmanResources::writeMetadata(file, resource.path, resource.type, resource.references, 0xFFFFFFFF);
+    }
+    return *map;
+}
+
 BrickModExport::Exported BrickModExport::exportMod(
     const std::filesystem::path& modDirectory, const std::string& name, const std::string& targetGame) {
     const std::optional<std::string> sourceGame = convertibleScene(targetGame);
@@ -1053,7 +1124,13 @@ BrickModExport::Exported BrickModExport::exportMod(
     // target game can't, so they are left out. Hitman: Absolution's crowds are ones of the target game's people.
     GlacierBrick::Scene brick = BrickExport::brickScene(Scene::getInstance());
     brick.game = targetGame;
-    brick.meshes = meshesToExport(brick.meshes, Scene::getInstance().actors, *sourceGame);
+    brick.usables = Scene::getInstance().usables;
+    brick.meshes = meshesToExport(brick.meshes, Scene::getInstance().actors, *sourceGame, brick.usables);
+    if (*sourceGame == Scene::GAME_HMA && brick.usables.empty()) {
+        exported.warnings.emplace_back(
+            "The scene has no closets, body containers or doors that 47 can use. If its level has them, extract it "
+            "again with a NavKitSDKMod later than v1.11.1, which also leaves out what people carry.");
+    }
     brick.lights = Scene::getInstance().lights;
     brick.turnGates = *sourceGame == Scene::GAME_KNT;
     // The textures of both games are darker than HITMAN's.
@@ -1095,8 +1172,9 @@ BrickModExport::Exported BrickModExport::exportMod(
     exported.textures = prims.textures;
     exported.warnings.insert(exported.warnings.end(), prims.warnings.begin(), prims.warnings.end());
     const Collision collision =
-        writeCollision(brick.meshes, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
+        writeCollision(brick.meshes, brick.usables, *sourceGame, targetGame, content, GlacierBrick::fileName(name));
     resources.alocs = collision.paths;
+    resources.movingAlocs = collision.movingPaths;
     exported.alocsConverted = collision.converted;
     exported.warnings.insert(exported.warnings.end(), collision.warnings.begin(), collision.warnings.end());
     Ground ground =
@@ -1113,6 +1191,15 @@ BrickModExport::Exported BrickModExport::exportMod(
     resources.navp = navpPath;
 
     writeCrowdMaps(brick.crowds, targetGame, content, name, resources, exported);
+
+    Logger::log(NK_INFO, "Drawing the mod's map...");
+    try {
+        brick.map = writeMap(name, *sourceGame, targetGame, content);
+        exported.mapFloors = brick.map->floors.size();
+    } catch (const std::exception& error) {
+        exported.warnings.push_back(
+            std::string("NavKit could not draw the minimap, so the mod has none: ") + error.what());
+    }
 
     // The GLB of only what is in the include box has no floor outside it, and one of another scene has none anywhere.
     const Scene& scene = Scene::getInstance();
@@ -1212,6 +1299,8 @@ BrickModExport::Exported BrickModExport::exportMod(
     writeText(content / (GlacierBrick::fileName(name) + ".entity.json"), result.json);
     writeText(content / ("scene_" + GlacierBrick::fileName(name) + ".entity.json"), result.sceneJson);
     exported.meshCount = result.meshCount;
+    exported.containers = result.containerCount;
+    exported.doors = result.doorCount;
     exported.warnings.insert(exported.warnings.end(), result.warnings.begin(), result.warnings.end());
 
     Logger::log(NK_INFO, "Writing the mod's campaign and its Peacock plugin...");
@@ -1269,11 +1358,13 @@ void BrickModExport::handleExportClicked(const std::string& targetGame) {
             Logger::log(NK_INFO,
                 "Exported %s mod %s with %zu meshes, %zu converted PRIMs, %zu textures, %zu ALOCs and %zu tiles of "
                 "ground. It has %zu NPCs in %zu outfits of their own, and a campaign with %zu targets. "
+                "47 can use %zu closets and body containers and %zu doors, and its map has %zu floors. "
                 "Its scene is %s, in "
                 "partition %s.",
                 targetName.c_str(), exported.modId.c_str(), exported.meshCount, exported.primsConverted,
                 exported.textures, exported.alocsConverted, exported.groundTiles, exported.npcs, exported.outfits,
-                exported.targets, exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
+                exported.targets, exported.containers, exported.doors, exported.mapFloors,
+                exported.sceneLoadPath.c_str(), partition(targetGame).c_str());
             if (deployAndPlay && wxTheApp != nullptr) {
                 wxTheApp->CallAfter([this, exported, targetName] {
                     if (wxMessageBox("Deploy the mod with Simple Mod Framework v3 and start its scene in " +

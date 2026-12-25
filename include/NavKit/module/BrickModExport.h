@@ -64,6 +64,9 @@ public:
         size_t rigs = 0; // bone rigs of weighted PRIMs
         size_t targets = 0;
         size_t exits = 0; // of the level, rather than where 47 starts
+        size_t containers = 0; // that bodies fit in, or 47
+        size_t doors = 0; // that open
+        size_t mapFloors = 0; // of the minimap and the menu's map; none when it couldn't be drawn
         size_t npcs = 0; // the targets among them
         size_t outfits = 0; // the source game's characters made into ones, each a PRIM
         std::vector<std::string> warnings;
@@ -156,9 +159,12 @@ public:
 
     /// The @p meshes of @p sourceGame's scene that go into a mod. HITMAN 3 does not read Absolution's ALOCs, so the
     /// collision of its meshes is made from their PRIMs, which are named as their ALOCs here. Those that are neither
-    /// seen nor solid are left out, but not the @p actors': Absolution hides people whom 47 is far from.
-    [[nodiscard]] static std::vector<Json::Mesh> meshesToExport(
-        std::vector<Json::Mesh> meshes, const std::vector<Json::Actor>& actors, const std::string& sourceGame);
+    /// seen nor solid are left out, but not the @p actors': Absolution hides people whom 47 is far from. So are those
+    /// of what people carry, which would float where they stand, and of the containers among @p usables, which the
+    /// brick has HITMAN 3's of.
+    [[nodiscard]] static std::vector<Json::Mesh> meshesToExport(std::vector<Json::Mesh> meshes,
+        const std::vector<Json::Actor>& actors, const std::string& sourceGame,
+        const std::vector<Json::Usable>& usables = {});
 
     /// Whether there is something to stand on at a place in the mod.
     using HasFloor = std::function<bool(const Json::Vec3& foot)>;
@@ -237,6 +243,8 @@ private:
     struct Collision {
         /// The converted ALOCs' IOI paths, by the scene's ALOC hashes as they are written in the scene.
         std::map<std::string, std::string> paths;
+        /// Those of the leaves of doors, by the scene's PRIM hashes.
+        std::map<std::string, std::string> movingPaths;
         size_t converted = 0;
         std::vector<std::string> warnings;
     };
@@ -257,9 +265,15 @@ private:
 
     /// Extracts the ALOCs of @p meshes from @p sourceGame's packages, converts the static ones to @p targetGame's and
     /// writes them with their .meta.json to @p content. Makes Hitman: Absolution's of the PRIMs that writePrimResources
-    /// extracted.
-    Collision writeCollision(const std::vector<Json::Mesh>& meshes, const std::string& sourceGame,
-        const std::string& targetGame, const std::filesystem::path& content, const std::string& workName);
+    /// extracted, and those of the leaves of the doors among @p usables, which move.
+    Collision writeCollision(const std::vector<Json::Mesh>& meshes, const std::vector<Json::Usable>& usables,
+        const std::string& sourceGame, const std::string& targetGame, const std::filesystem::path& content,
+        const std::string& workName);
+
+    /// Draws the map of the loaded scene, navmesh and GLB for brick @p name, with a layer for each floor of the
+    /// navmesh, and writes its GFXF and the resources that show it to @p content. Throws when it can't be drawn.
+    [[nodiscard]] GlacierMap::Map writeMap(const std::string& name, const std::string& sourceGame,
+        const std::string& targetGame, const std::filesystem::path& content) const;
 
     /// Extracts the PRIMs of @p meshes from @p sourceGame's files, converts them to @p targetGame's in a work folder
     /// named @p workName in the output folder, and writes them with their .meta.json to @p content.

@@ -1474,6 +1474,7 @@ namespace NavKit::LivePipeline {
             require(adapter.loadInputGeom(generatedGlb.string()), "Recast could not load the Blender-generated GLB.");
             adapter.handleMeshChanged();
             SceneMesh::getInstance().state.loaded = true;
+            SceneMesh::getInstance().loadedGlbFile = generatedGlb.string();
         }
     } // namespace
 

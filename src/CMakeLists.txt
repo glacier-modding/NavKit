@@ -69,6 +69,7 @@ set(UTIL_SOURCES
         util/FirstLightMaterials.cpp
         util/GlacierBrick.cpp
         util/GlacierCampaign.cpp
+        util/GlacierMap.cpp
         util/OutfitBricks.cpp
         util/GlacierMaterial.cpp
         util/GlacierTexture.cpp

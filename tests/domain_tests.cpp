@@ -995,16 +995,18 @@ namespace {
 
         // Those whose own mesh is an outfit wear it. A guard and a civilian with one mesh wear two that show it.
         const std::string clothes = GlacierBrick::outfitPath("HMA", everyone[3].primHash);
+        Json::Actor guard = vendor;
+        guard.isGuard = true;
         std::vector<Json::Mesh> twins = inRoom(everyone);
         twins[0].primHash = twins[3].primHash;
         const BrickModExport::People dressed =
-            BrickModExport::takePeople(twins, rigged, {boss, vendor}, {{everyone[3].primHash, {clothes, true}}});
+            BrickModExport::takePeople(twins, rigged, {boss, guard}, {{everyone[3].primHash, {clothes, true}}});
         check(dressed.outfits.size() == 2 && dressed.targets.size() == 1 && dressed.others.size() == 1 &&
-                dressed.targets[0].outfit == dressed.outfits[0].repositoryId && dressed.outfits[0].isGuard &&
-                dressed.others[0].outfit == dressed.outfits[1].repositoryId && !dressed.outfits[1].isGuard &&
+                dressed.targets[0].outfit == dressed.outfits[0].repositoryId && !dressed.outfits[0].isGuard &&
+                dressed.others[0].outfit == dressed.outfits[1].repositoryId && dressed.outfits[1].isGuard &&
                 dressed.others[0].variation == 0 && dressed.outfits[1].isWoman &&
                 dressed.outfits[1].templatePath == clothes && std::regex_match(dressed.outfits[0].repositoryId, uuid),
-            "a person should wear the outfit made of their own mesh");
+            "a person should wear the outfit made of their own mesh, and a target who was a guard a civilian's");
         simdjson::dom::parser outfitParser;
         simdjson::dom::element outfitRead;
         const std::string outfit = GlacierBrick::outfitJson(clothes, "[assembly:/a.prim].pc_prim", true);
@@ -1029,7 +1031,7 @@ namespace {
                 kits += std::ranges::count(
                     dressed.outfits, std::string(std::string_view(kit)), &GlacierBrick::Outfit::repositoryId);
                 // Without a weapon to arrest 47 with, a guard crashes the game.
-                const bool isGuard = std::string_view(kit) == dressed.outfits[0].repositoryId;
+                const bool isGuard = std::string_view(kit) == dressed.outfits[1].repositoryId;
                 simdjson::dom::array weapons;
                 const bool isArmed =
                     entity["properties"]["m_AvailableWeaponKeys"]["value"].get(weapons) == simdjson::SUCCESS &&
@@ -1037,6 +1039,9 @@ namespace {
                 check(isArmed == isGuard &&
                         entity["properties"]["m_eOutfitType"].error() != simdjson::SUCCESS == !isGuard,
                     "guards, and only they, should be armed: " + simdjson::minify(entity));
+                // All of them are 0 by default, so nothing would hurt who wears it.
+                check(simdjson::minify(entity).find(R"("m_DamageMultipliers")") != std::string::npos,
+                    "people should be hurt by what hits them: " + simdjson::minify(entity));
             }
         }
         check(kits == 2, "the kits should have the IDs that the NPCs wear: " + wardrobe);
@@ -1183,6 +1188,195 @@ namespace {
             "another mod's contract should have an ID of its own, and no objectives without targets");
     }
 
+    /// A closet, a crate, a dumpster and two doors of Hitman: Absolution's, and what a guard carries.
+    void testGlacierBrickUsables() {
+        const auto turned = [](const Json::Vec3& at) {
+            Json::Transform transform;
+            transform.x = {1.0f, 0.0f, 0.0f};
+            transform.y = {0.0f, 1.0f, 0.0f};
+            transform.z = {0.0f, 0.0f, 1.0f};
+            transform.t = at;
+            return transform;
+        };
+        std::vector<Json::Usable> usables(5);
+        const char* names[] = {
+            "Metal_Closet_A", "BodyDumpster_Crate", "Dumpster_A01", "HM5SingleDoor", "HM5DoubleDoor"};
+        using Type = Json::Usable::Type;
+        const Type types[] = {Type::Closet, Type::BodyContainer, Type::BodyContainer, Type::Door, Type::Door};
+        for (size_t index = 0; index < usables.size(); ++index) {
+            Json::Usable& usable = usables[index];
+            usable.id = "900000000000000" + std::to_string(index);
+            usable.name = names[index];
+            usable.type = types[index];
+            usable.treeIndex = static_cast<int64_t>(10 + index);
+            usable.transform = turned({10.0f * static_cast<float>(index), 0.0f, 1.2f});
+        }
+        usables[0].lid = Json::Vec3{0.0f, -0.37f, 1.2f};
+        usables[1].lid = Json::Vec3{10.0f, -0.45f, 2.0f};
+        usables[2].lid = Json::Vec3{20.0f, 0.43f, 2.0f};
+        usables[3].leaves = {{30.51f, 0.0f, 0.04f}};
+        usables[3].angle = 100.0f;
+        usables[4].leaves = {{38.968f, 0.0f, 0.04f}, {41.032f, 0.0f, 0.04f}};
+
+        std::string json;
+        for (const Json::Usable& usable : usables) {
+            std::stringstream written;
+            usable.writeJson(written);
+            json += (json.empty() ? "[" : ",") + written.str();
+        }
+        simdjson::ondemand::parser usableParser;
+        const simdjson::padded_string padded(json + "]");
+        simdjson::ondemand::document document = usableParser.iterate(padded);
+        const std::vector<Json::Usable> again = Json::Usables(document.get_array().value()).usables;
+        check(again.size() == 5 && again[0].type == Type::Closet && again[2].lid && again[2].lid->y == 0.43f &&
+                again[3].angle == 100.0f && again[4].leaves.size() == 2 && again[4].treeIndex == 14 &&
+                again[4].transform.t.x == 40.0f,
+            "what 47 can use should be read as it was written: " + json);
+
+        std::vector<Json::Mesh> meshes;
+        const auto add = [&meshes](
+                             const std::string& prim, const int64_t usable, const int leaf, const Json::Vec3& at) {
+            Json::Mesh& mesh = meshes.emplace_back();
+            mesh.primHash = prim;
+            mesh.entity.id = "800000000000000" + std::to_string(meshes.size());
+            mesh.entity.name = "Mesh_" + prim;
+            mesh.entity.position = at;
+            mesh.entity.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+            mesh.usable = usable;
+            mesh.leaf = leaf;
+        };
+        add("WALL", -1, 0, {0.0f, 5.0f, 0.0f});
+        add("CLOSET", 10, 0, {0.0f, 0.0f, 0.0f});
+        add("DUMPSTER", 12, 0, {20.0f, 0.0f, 0.0f});
+        add("SIGN", 13, 1, {30.0f, 0.05f, 1.5f});
+        add("LEAF", 13, 1, {30.51f, 0.0f, 0.04f});
+        add("LEAF", 14, 1, {38.968f, 0.0f, 0.04f});
+        add("LEAF", 14, 2, {41.032f, 0.0f, 0.04f});
+        add("PISTOL", -1, 0, {3.0f, 3.0f, 1.0f});
+        meshes.back().isCarried = true;
+        const std::vector<Json::Mesh> left = BrickModExport::meshesToExport(meshes, {}, Scene::GAME_HMA, again);
+        check(left.size() == 5 && left[0].primHash == "WALL" && left[1].primHash == "SIGN",
+            "what people carry and the containers' meshes should be left out");
+        check(BrickModExport::meshesToExport(meshes, {}, Scene::GAME_HMA).size() == 7,
+            "a container that isn't known should keep its meshes");
+        check(GlacierBrick::leafMesh(left, again[3], 1) == 2 && GlacierBrick::leafMesh(left, again[4], 2) == 4,
+            "a leaf should turn with the mesh at its hinge");
+
+        GlacierBrick::Scene scene;
+        scene.meshes = left;
+        scene.usables = again;
+        GlacierBrick::Resources resources;
+        for (const char* prim : {"WALL", "SIGN", "LEAF"}) {
+            resources.prims[prim] = std::string("[assembly:/") + prim + ".prim].pc_prim";
+        }
+        resources.movingAlocs["LEAF"] = "[assembly:/leaf_moving.aloc].pc_aloc";
+        const GlacierBrick::Result result = GlacierBrick::build(scene, resources, "Test");
+        check(result.containerCount == 3 && result.doorCount == 2, "each should be in the brick");
+        simdjson::dom::parser parser;
+        simdjson::dom::element read;
+        check(parser.parse(result.json).get(read) == simdjson::SUCCESS, "the brick should be JSON");
+        std::map<std::string, simdjson::dom::element> byName;
+        std::vector<std::string> leaves;
+        for (const auto& [id, entity] : read["subEntities"].get_object()) {
+            byName.insert_or_assign(std::string(std::string_view(entity["name"])), entity);
+            if (std::string_view(entity["factory"]).find("zdynamicphysicsaspect") != std::string_view::npos) {
+                leaves.emplace_back(id);
+                check(bool(entity["properties"]["m_bKinematic"]["value"]), "a leaf should be moved by its door");
+            }
+        }
+        check(leaves.size() == 3, "each leaf should move");
+        const auto factory = [&byName](const char* entity) {
+            return std::string(std::string_view(byName.at(entity)["factory"]));
+        };
+        check(factory(names[0]).find("closet_locker") != std::string::npos &&
+                factory(names[1]).find("storagecrate") != std::string::npos &&
+                factory(names[2]).find("metaldumpster") != std::string::npos &&
+                factory(names[3]).find("singledoor") != std::string::npos &&
+                factory(names[4]).find("doubledoor") != std::string::npos,
+            "each should be the game's own");
+        const auto turn = [&byName](const char* entity) {
+            return std::abs(double(byName.at(entity)["properties"]["m_mTransform"]["value"]["rotation"]["z"]));
+        };
+        check(turn(names[1]) < 0.01 && std::abs(turn(names[2]) - 180.0) < 0.01,
+            "a container should open on the side that the scene's does");
+        const simdjson::dom::element single = byName.at(names[3])["properties"];
+        check(std::abs(double(single["m_mTransform"]["value"]["position"]["z"])) < 0.01 &&
+                double(single["m_fRotAngle"]["value"]) == 100.0 &&
+                std::ranges::find(leaves, std::string(std::string_view(single["m_rDoorFrame1"]["value"]))) !=
+                    leaves.end(),
+            "a door should stand on the floor and turn its leaf: " + simdjson::minify(single));
+        check(std::string_view(byName.at("Mesh_SIGN")["properties"]["m_eidParent"]["value"]) ==
+                std::string_view(single["m_rDoorFrame1"]["value"]),
+            "what is on a leaf should turn with it");
+        const simdjson::dom::element both = byName.at(names[4])["properties"];
+        const auto leafX = [&](const char* frame) {
+            return double(read["subEntities"][std::string_view(both[frame]["value"])]["properties"]["m_mTransform"]
+                              ["value"]["position"]["x"]);
+        };
+        check(leafX("m_rDoorFrame1") > 41.0 && leafX("m_rDoorFrame2") < 39.0,
+            "the first leaf of a double door should be the one on its +x side");
+    }
+
+    void testGlacierMap() {
+        std::vector<NavMeshTriangles::Triangle> triangles;
+        const auto addFloor = [&triangles](const float z, const float side) {
+            triangles.push_back({{glm::vec3(0, 0, z), glm::vec3(side, 0, z), glm::vec3(side, side, z)}, false});
+            triangles.push_back({{glm::vec3(0, 0, z), glm::vec3(side, side, z), glm::vec3(0, side, z)}, false});
+        };
+        check(!GlacierMap::mapOf("Test", triangles), "without a navmesh there should be no map");
+        addFloor(0.0f, 50.0f);
+        addFloor(0.9f, 5.0f); // a stage
+        addFloor(4.0f, 30.0f);
+        addFloor(8.0f, 2.0f); // a ledge
+        triangles.push_back({{glm::vec3(0, 0, 0), glm::vec3(9, 0, 2), glm::vec3(9, 90, 2)}, true});
+        const std::optional<GlacierMap::Map> map = GlacierMap::mapOf("My Test", triangles);
+        check(map && map->floors.size() == 2 && map->floors[0].layer == "SLICE_00" &&
+                map->floors[1].className == "navkit_my_test.SLICE_01",
+            "the map should have a layer for each floor");
+        const auto& [ground, upstairs] = std::pair(map->floors[0].box, map->floors[1].box);
+        check(ground.low.z < 0.0f && ground.high.z > 1.5f && ground.high.z == upstairs.low.z && upstairs.low.z < 4.0f &&
+                upstairs.high.z > 8.0f && map->background.high.z < ground.low.z && ground.low.x == upstairs.low.x &&
+                map->background.low.x == ground.low.x && ground.low.x < 0.0f && ground.high.y > 90.0f,
+            "the floors should be on top of each other");
+        const GlacierMap::Spaces spaces = GlacierMap::spacesOf(*map);
+        check(spaces.configs.size() == 3 && spaces.volumeBoxes.size() == 3 && spaces.controls.size() == 2 &&
+                GfxMapLayerSwf::isBackgroundMapSpaceName(spaces.configs[0].name) &&
+                !GfxMapLayerSwf::isBackgroundMapSpaceName(spaces.configs[1].name),
+            "the map should be drawn of a background and its floors");
+        const std::vector<GlacierMap::Resource> resources = GlacierMap::resourcesOf(*map);
+        std::string blueprint;
+        for (const unsigned char byte : resources.at(1).data) {
+            constexpr const char* digits = "0123456789abcdef";
+            blueprint += {digits[byte >> 4], digits[byte & 15]};
+        }
+        // As the game's own are.
+        check(blueprint ==
+                "42494e31000801000000003e00000000ffffffffffffffffffffffffffffffffffffffffffffffff3400000000000000"
+                "3e000000000000003e000000000000000a00000000000000000100000000eda5eb121c0000000600000000000000"
+                "0800000010000000180000002000000028000000",
+            "a layer should have the blueprint of a control: " + blueprint);
+        check(resources.size() == 8 && resources[0].type == "UICT" && resources[0].data.empty() &&
+                resources[1].type == "UICB" && resources[2].type == "ASET" &&
+                resources[2].references[0].first == resources[0].path,
+            "each layer should have the resources of its entity");
+
+        GlacierBrick::Scene scene;
+        scene.map = map;
+        const std::string brick = GlacierBrick::build(scene, {}, "My Test").json;
+        const auto count = [&brick](const std::string& text) {
+            size_t found = 0;
+            for (size_t at = brick.find(text); at != std::string::npos; at = brick.find(text, at + 1)) {
+                ++found;
+            }
+            return found;
+        };
+        check(count("/zuimap.class].pc_entitytype") == 2 && count("/zuimapconfig.class].pc_entitytype") == 1 &&
+                count("/zuimaplayerconfig.class].pc_entitytype") == 3 && count(map->gfxf) == 2,
+            "the brick should show the map");
+        simdjson::dom::parser parser;
+        check(parser.parse(brick).error() == simdjson::SUCCESS, "the brick should be JSON");
+    }
+
     void testBrickNpcs() {
         Json::Actor hero;
         hero.actorName = "Agent 47";
@@ -1287,6 +1481,8 @@ namespace {
             "the manifest should be SMF v3's: " + manifest);
         testCampaign();
         testBrickNpcs();
+        testGlacierBrickUsables();
+        testGlacierMap();
         testOutfitBricks();
         const std::regex idPattern("^[a-zA-Z0-9]+\\.[A-Z0-9][a-zA-Z0-9]*$"); // SMF v3's
         for (const char* name : {"museum", "My Museum-2", "47's flat"}) {

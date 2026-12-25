@@ -4554,6 +4554,9 @@ class CollisionWriter:
     TRIANGLE_MESH = 2
     STATIC = 1
     STATIC_LAYER = 1  # STATIC_COLLIDABLES_ONLY
+    CONVEX_MESH = 1
+    RIGID_BODY = 2
+    DYNAMIC_LAYER = 2  # DYNAMIC_COLLIDABLES_ONLY
 
     class Settings(ctypes.Structure):
         _fields_ = [("data_type", ctypes.c_uint32), ("collider_type", ctypes.c_uint32)]
@@ -4580,7 +4583,27 @@ class CollisionWriter:
                                             ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint64)
         library.AddTriangleMesh(points.size, points.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(indices),
                                 indices.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)), self.STATIC_LAYER)
-        library.Write(os.fsencode(path))
+        self.save(path)
+
+    def write_moving_box(self, vertices, path):
+        """Writes the box around @p vertices as the collision of something that moves, as HITMAN 3's doors have it."""
+        low, high = np.min(vertices, axis=0), np.max(vertices, axis=0)
+        corners = np.ascontiguousarray([[(low, high)[corner >> axis & 1][axis] for axis in range(3)]
+                                        for corner in range(8)], dtype=np.float32)
+        sides = np.ascontiguousarray([(0, 2, 1), (1, 2, 3), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4), (2, 6, 3),
+                                      (3, 6, 7), (0, 4, 2), (2, 4, 6), (1, 3, 5), (3, 7, 5)], dtype=np.uint32)
+        library = self.library
+        library.NewPhysics.restype = None
+        library.NewPhysics()
+        library.SetCollisionSettings(ctypes.byref(self.Settings(self.CONVEX_MESH, self.RIGID_BODY)))
+        library.AddConvexMesh.argtypes = (ctypes.c_uint32, ctypes.POINTER(ctypes.c_float), ctypes.c_uint32,
+                                          ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint64)
+        library.AddConvexMesh(corners.size, corners.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(sides),
+                              sides.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)), self.DYNAMIC_LAYER)
+        self.save(path)
+
+    def save(self, path):
+        self.library.Write(os.fsencode(path))
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             raise OSError("alocgen did not write it")
 
@@ -4734,7 +4757,8 @@ def prim_collision(path):
 
 def convert_alocs(list_path, output_dir, alocgen_dir):
     """Writes the shape of each static 007 First Light ALOC, or Hitman: Absolution PRIM, in the file at list_path, one
-    path a line, as a HITMAN 3 ALOC of the same name to output_dir. Writes a line for each, once all are done, to
+    path a line, as a HITMAN 3 ALOC of the same name to output_dir. A PRIM after "moving " is of something that moves,
+    such as a door, whose ALOC is a box named "<name>_moving". Writes a line for each, once all are done, to
     navkit_converted_alocs.txt: "CONVERTED <file name>", "NOT_STATIC <file name>" or "FAILED <reason>"."""
     with open(list_path, encoding="utf-8") as file:
         paths = [line.strip() for line in file if line.strip()]
@@ -4749,14 +4773,19 @@ def convert_alocs(list_path, output_dir, alocgen_dir):
         writer = None
         lines.append("FAILED The meshes have no collision, as alocgen can't be used: " + str(error))
     for path in paths if writer is not None else []:
+        is_moving = path.startswith("moving ")
+        path = path.removeprefix("moving ")
         base, extension = os.path.splitext(os.path.basename(path))
-        name = base + ".ALOC"
+        name = base + ("_moving" if is_moving else "") + ".ALOC"
         try:
             shape = prim_collision(path) if extension.upper() == ".PRIM" else static_collision(path)
             if shape is None:
                 lines.append("NOT_STATIC " + name)
                 continue
-            writer.write(*shape, os.path.join(output_dir, name))
+            if is_moving:
+                writer.write_moving_box(shape[0], os.path.join(output_dir, name))
+            else:
+                writer.write(*shape, os.path.join(output_dir, name))
             lines.append("CONVERTED " + name)
         except Exception as error:
             lines.append("FAILED %s: %s" % (name, str(error).replace("\n", " ")))

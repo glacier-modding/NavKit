@@ -247,7 +247,21 @@ namespace {
 
     long executeFfdec(const std::vector<wxString>& arguments) {
         if (wxTheApp == nullptr) {
+#ifdef _WIN32
+            // Without NavKit's window, as in its tests, there are no events to wait for.
+            std::vector<std::wstring> quoted;
+            for (const wxString& argument : arguments) {
+                quoted.push_back(L"\"" + argument.ToStdWstring() + L"\"");
+            }
+            std::vector<const wchar_t*> argv;
+            for (const std::wstring& argument : quoted) {
+                argv.push_back(argument.c_str());
+            }
+            argv.push_back(nullptr);
+            return static_cast<long>(_wspawnvp(_P_WAIT, arguments.front().ToStdWstring().c_str(), argv.data()));
+#else
             return -1;
+#endif
         }
 
         struct ProcessState {
@@ -1315,7 +1329,8 @@ void Gfxf::extractMapResources(
     extract(surfacePrims, "PRIM", "roads, fields and water");
 }
 
-GfxMapSvg::Map Gfxf::renderMapLayers(const std::filesystem::path& outputDirectory) {
+GfxMapSvg::Map Gfxf::renderMapLayers(
+    const std::filesystem::path& outputDirectory, const GlacierMap::Spaces* spaces, const RunBlender& runBlender) {
     std::filesystem::create_directories(outputDirectory);
     const std::filesystem::path sceneFile = outputDirectory / "outputForGfx.nav.json";
     const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navtris";
@@ -1324,34 +1339,49 @@ GfxMapSvg::Map Gfxf::renderMapLayers(const std::filesystem::path& outputDirector
         throw std::runtime_error("The GLB the map is built from is missing: " + pathToUtf8(glbFile));
     }
     // The map shows the Navp and scene as they are now, saved or not.
-    if (!Scene::getInstance().saveScene(pathToUtf8(sceneFile))) {
+    if (!Scene::getInstance().saveScene(pathToUtf8(sceneFile), spaces)) {
         throw std::runtime_error("Could not save the scene for the map: " + pathToUtf8(sceneFile));
     }
     NavMeshTriangles::write(*Navp::getInstance().navMesh, navpFile);
 
     const NavKitSettings& settings = NavKitSettings::getInstance();
-    std::string command = "\"" + settings.blenderPath + "\" -b --factory-startup --python-exit-code 1 -P \"" +
-        FileUtil::getApplicationResourcePath("GfxMap.py").string() + "\" --";
+    std::vector<std::string> arguments{"-b", "--factory-startup", "--python-exit-code", "1", "-P",
+        FileUtil::getApplicationResourcePath("GfxMap.py").string(), "--"};
     extractMapResources(std::filesystem::u8path(settings.hitmanFolder), outputDirectory);
     for (const std::filesystem::path& path : {sceneFile, navpFile, glbFile, outputDirectory / MAP_RESOURCES_FOLDER_NAME,
              outputDirectory / MAP_RESOURCES_FOLDER_NAME / MAP_STYLE_FILE_NAME}) {
-        command += " \"" + pathToUtf8(path) + "\"";
+        arguments.push_back(pathToUtf8(path));
     }
     Logger::log(NK_INFO, "GFX build: drawing the map layers from the scene, Navp and GLB...");
     bool failed = false;
     // GfxMap.py prints the layers rather than writing files.
     GfxMapSvg::Reader reader;
     std::string readError;
-    CommandRunner::getInstance().runCommandReadingLines(
-        command, [] {}, [&failed] { failed = true; },
-        [&reader, &readError](const std::string& line) {
-            try {
-                return reader.read(line);
-            } catch (const std::exception& error) {
-                readError = error.what();
-                return true;
+    const auto readLine = [&reader, &readError](const std::string& line) {
+        try {
+            return reader.read(line);
+        } catch (const std::exception& error) {
+            readError = error.what();
+            return true;
+        }
+    };
+    if (runBlender) {
+        const std::filesystem::path log = outputDirectory / "blender_map.log";
+        failed = !runBlender(arguments, log);
+        std::ifstream input(log, std::ios::binary);
+        for (std::string line; std::getline(input, line);) {
+            if (line.ends_with('\r')) {
+                line.pop_back();
             }
-        });
+            readLine(line);
+        }
+    } else {
+        std::string command = "\"" + settings.blenderPath + "\"";
+        for (const std::string& argument : arguments) {
+            command += argument.starts_with("-") || argument == "1" ? " " + argument : " \"" + argument + "\"";
+        }
+        CommandRunner::getInstance().runCommandReadingLines(command, [] {}, [&failed] { failed = true; }, readLine);
+    }
     if (!readError.empty()) {
         throw std::runtime_error(readError);
     }

@@ -118,6 +118,7 @@ namespace {
     constexpr const char* LEVEL_VOLUMES_FOLDER = "abcd02f53140fce7";
     constexpr const char* NPCS_FOLDER = "abcde92f2c09c134";
     constexpr const char* EXITS_FOLDER = "abcd56b67c5c3bc1";
+    constexpr const char* SETPIECES_FOLDER = "abcd4b7b3e7bd675";
     constexpr const char* MAPS_FOLDER = "abcdb8a050d68c57";
     constexpr const char* HERO_FOLDER = "abcd2834d407e232";
     constexpr const char* STARTING_LOCATIONS_FOLDER = "abcd7f3d8a81df6a";
@@ -193,6 +194,30 @@ namespace {
                                                "zstaticphysicsaspect.class].entitytype,[modules:/"
                                                "zcollisionresourceshapeaspect.class].entitytype)";
 
+    // A geometry entity that moves by itself, such as a door, with its own PRIM and ALOC: in super (chunk0).
+    constexpr const char* MOVING_GEOMETRY = "[assembly:/templates/aspectdummy.aspect](["
+                                            "modules:/zgeomentity.class].entitytype,[modules:/"
+                                            "zdynamicphysicsaspect.class].entitytype,[modules:/"
+                                            "zcollisionresourceshapeaspect.class].entitytype)";
+
+    // The game's own containers, with all that 47 needs to use them.
+    constexpr const char* CLOSET_TEMPLATE = "[assembly:/_pro/design/setpieces/setpieces_containers.template?/"
+                                            "setpiece_container_body_closet_locker_a.entitytemplate]";
+    constexpr const char* CRATE_TEMPLATE = "[assembly:/_pro/design/setpieces/setpieces_containers.template?/"
+                                           "setpiece_container_body_storagecrate.entitytemplate]";
+    constexpr const char* DUMPSTER_TEMPLATE = "[assembly:/_pro/design/setpieces/setpieces_containers.template?/"
+                                              "setpiece_container_body_metaldumpster.entitytemplate]";
+
+    // What makes a door of a door's leaves, with the sounds of a metal one.
+    constexpr const char* SINGLE_DOOR_TEMPLATE =
+        "[assembly:/_pro/design/gamecore/accesshelpers.template?/access_helper_singledoor.entitytemplate]("
+        "sounddoorinteraction+[assembly:/templates/sound/sound_doortemplates.template?/"
+        "sound_doorinteraction_template_metal_thick.entitytemplate].entitytype)";
+    constexpr const char* DOUBLE_DOOR_TEMPLATE =
+        "[assembly:/_pro/design/gamecore/accesshelpers.template?/access_helper_doubledoor.entitytemplate]("
+        "sounddoorinteraction+[assembly:/templates/sound/sound_doortemplates.template?/"
+        "sound_doorinteraction_template_metal_thick.entitytemplate].entitytype)";
+
     constexpr const char* AGENT47_TEMPLATE =
         "[assembly:/_pro/characters/templates/hero/agent47/agent47.template?/agent47_default.entitytemplate]";
     constexpr const char* HERO_SPAWN_TEMPLATE = "[assembly:/_pro/design/levelflow.template?/herospawn.entitytemplate]";
@@ -266,6 +291,12 @@ namespace {
         return std::clamp((men * CROWD_CHARACTER_COUNT + count / 2) / count,
             CROWD_CHARACTER_COUNT - std::size(CROWD_WOMEN), std::size(CROWD_MEN));
     }
+
+    constexpr const char* DAMAGE_MULTIPLIERS =
+        R"({"m_fHeadDamageMultiplier":3,"m_fFaceDamageMultiplier":3,"m_fArmDamageMultiplier":1,)"
+        R"("m_fLArmDamageScalar":0,"m_fRArmDamageScalar":0,"m_fHandDamageMultiplier":0.5,"m_fLHandDamageScalar":0,)"
+        R"("m_fRHandDamageScalar":0,"m_fLegDamageMultiplier":0.6,"m_fLLegDamageScalar":0,"m_fRLegDamageScalar":0,)"
+        R"("m_fTorsoDamageMultiplier":1,"m_bApplyLeftRightScalars":false})";
 
     // The ZVoxelSpaceEntity's own factory and blueprint, whose IOI paths are not known.
     constexpr const char* VOXEL_SPACE_FACTORY = "0052E5B3D8FA929F";
@@ -842,7 +873,9 @@ namespace GlacierBrick {
                 {"m_pParentOutfit", "SEntityTemplateReference",
                     R"({"ref":)" + quoted(baseOutfit) + R"(,"externalScene":)" + quoted(GLOBAL_DATA_BRICK) + "}"},
                 // The mesh has a head and hands, so 47 can't wear it.
-                boolProperty("m_bHeroDisguiseAvailable", false)};
+                boolProperty("m_bHeroDisguiseAvailable", false), boolProperty("m_bIsFemale", outfit.isWoman),
+                // Those of the game's own outfits. Without them nothing hurts who wears it, as they are all 0.
+                {"m_DamageMultipliers", "SBodyPartDamageMultipliers", DAMAGE_MULTIPLIERS}};
             if (outfit.isGuard) {
                 const std::string pistol = module("pistol", kit, "Pistol", "zitemrepositorykeyentity",
                     {guidProperty("m_RepositoryId", GUARD_PISTOL)});
@@ -927,6 +960,34 @@ namespace GlacierBrick {
         everywhere.groupSize = others;
         crowd.groupBoxes.insert(crowd.groupBoxes.begin(), std::move(everywhere));
         return crowd;
+    }
+
+    bool isContainer(const Json::Usable& usable) {
+        return usable.type != Json::Usable::Type::Door;
+    }
+
+    bool isWorkingDoor(const Json::Usable& usable) {
+        return usable.type == Json::Usable::Type::Door && usable.initialState == 0 && !usable.leaves.empty() &&
+            usable.leaves.size() <= 2;
+    }
+
+    std::optional<size_t> leafMesh(const std::vector<Json::Mesh>& meshes, const Json::Usable& door, const int leaf) {
+        const Json::Vec3& hinge = door.leaves.at(static_cast<size_t>(leaf) - 1);
+        std::optional<size_t> found;
+        float nearest = 0.05f;
+        for (size_t index = 0; index < meshes.size(); ++index) {
+            const Json::Mesh& mesh = meshes[index];
+            if (mesh.usable != door.treeIndex || mesh.leaf != leaf) {
+                continue;
+            }
+            const Json::Vec3& at = mesh.entity.position;
+            const float distance = std::hypot(at.x - hinge.x, at.y - hinge.y, at.z - hinge.z);
+            if (distance < nearest) {
+                nearest = distance;
+                found = index;
+            }
+        }
+        return found;
     }
 
     std::string metadataJson(const std::string& ioiPath, const std::string& resourceType,
@@ -1103,8 +1164,53 @@ namespace GlacierBrick {
         size_t meshesWithoutTemplate = 0;
         size_t meshesWithoutPrim = 0;
         std::set<std::string> meshesSeen;
+        // The leaves of the doors: the entity that turns, with what else is on the leaf below it.
+        struct Leaf {
+            std::string id;
+            Placement placement;
+            std::optional<size_t> mesh;
+        };
+        std::map<std::pair<int64_t, int>, Leaf> leaves; // by the treeIndex of the door and the number of the leaf
+        const std::string usablesParent = outsideRoom ? outsideRoom->id : std::string(ROOT_ID);
+        const auto inOutside = [&outsideRoom](const Placement& world) {
+            return outsideRoom ? relativeTo(outsideRoom->placement, world) : world;
+        };
+        for (const Json::Usable& door : scene.usables) {
+            if (isKnt || !convertedMeshes || !isWorkingDoor(door)) {
+                continue;
+            }
+            for (int number = 1; number <= static_cast<int>(door.leaves.size()); ++number) {
+                Leaf leaf;
+                leaf.mesh = leafMesh(scene.meshes, door, number);
+                if (leaf.mesh &&
+                    (!resources.movingAlocs.contains(scene.meshes[*leaf.mesh].primHash) ||
+                        !resources.prims.contains(scene.meshes[*leaf.mesh].primHash))) {
+                    leaf.mesh.reset();
+                }
+                const std::string seed = "leaf:" + door.id + ":" + std::to_string(number);
+                if (leaf.mesh) {
+                    const Json::Entity& entity = scene.meshes[*leaf.mesh].entity;
+                    leaf.id = ids.take(entity.id, seed);
+                    leaf.placement = placementOf(entity.position, entity.rotation);
+                } else {
+                    leaf.id = ids.take({}, seed);
+                    leaf.placement = placementOf(door.transform);
+                    const Json::Vec3& hinge = door.leaves[number - 1];
+                    leaf.placement.position = {hinge.x, hinge.y, hinge.z};
+                    BrickEntity frame{leaf.id, SETPIECES_FOLDER, "Door leaf",
+                        moduleFactory("zspatialentity", scene.game), moduleBlueprint("zspatialentity", scene.game)};
+                    frame.properties = {
+                        transformProperty(inOutside(leaf.placement)), referenceProperty("m_eidParent", usablesParent)};
+                    entities.push_back(std::move(frame));
+                }
+                leaves.emplace(std::pair{door.treeIndex, number}, std::move(leaf));
+            }
+        }
         for (size_t index = 0; index < scene.meshes.size(); ++index) {
             const Json::Mesh& mesh = scene.meshes[index];
+            const auto foundLeaf = mesh.leaf > 0 ? leaves.find({mesh.usable, mesh.leaf}) : leaves.end();
+            const Leaf* leaf = foundLeaf != leaves.end() ? &foundLeaf->second : nullptr;
+            const bool isLeaf = leaf != nullptr && leaf->mesh == index;
             if (isSensorMesh(mesh.entity.name)) {
                 continue;
             }
@@ -1120,10 +1226,15 @@ namespace GlacierBrick {
                     continue;
                 }
                 convertedPrim = &found->second;
-                if (const auto aloc = resources.alocs.find(mesh.alocHash); aloc != resources.alocs.end() && !isRigged) {
+                if (isLeaf) {
+                    convertedAloc = &resources.movingAlocs.at(mesh.primHash);
+                } else if (const auto aloc = resources.alocs.find(mesh.alocHash);
+                    aloc != resources.alocs.end() && !isRigged && leaf == nullptr) {
                     convertedAloc = &aloc->second;
                 }
-                const char* geometry = convertedAloc ? COLLISION_GEOMETRY : GEOMETRY_TEMPLATE;
+                const char* geometry = isLeaf ? MOVING_GEOMETRY
+                    : convertedAloc           ? COLLISION_GEOMETRY
+                                              : GEOMETRY_TEMPLATE;
                 factory = assemblyTemplate(geometry, "pc_entitytype");
                 blueprint = assemblyTemplate(geometry, "pc_entityblueprint");
                 if (isRigged) {
@@ -1152,16 +1263,25 @@ namespace GlacierBrick {
             }
             const BrickRoom* room = ownRoom != nullptr ? ownRoom : outsideRoom ? &*outsideRoom : nullptr;
             const bool inRoom = room != nullptr;
-            BrickEntity entity{ids.take(mesh.entity.id, "mesh:" + std::to_string(index)),
+            BrickEntity entity{isLeaf ? leaf->id : ids.take(mesh.entity.id, "mesh:" + std::to_string(index)),
                 ownRoom != nullptr ? room->geometryFolder : OUTSIDE_FOLDER,
                 displayName(mesh.entity.name, "Mesh " + std::to_string(index + 1)), factory, blueprint};
-            entity.properties.push_back(transformProperty(inRoom ? relativeTo(room->placement, world) : world));
+            entity.properties.push_back(
+                transformProperty(leaf != nullptr && !isLeaf ? relativeTo(leaf->placement, world)
+                        : inRoom                             ? relativeTo(room->placement, world)
+                                                             : world));
             if (convertedPrim) {
                 entity.properties.push_back(resourceProperty("m_ResourceID", *convertedPrim));
             }
             if (convertedAloc) {
                 entity.properties.push_back(resourceProperty("m_CollisionResourceID", *convertedAloc));
-                entity.properties.push_back(boolProperty("m_bRemovePhysics", false));
+                if (isLeaf) {
+                    entity.properties.push_back(boolProperty("m_bKinematic", true));
+                    entity.properties.push_back(
+                        textProperty("m_eRoomBehaviour", "ROOM_STATIC", "ZSpatialEntity.ERoomBehaviour"));
+                } else {
+                    entity.properties.push_back(boolProperty("m_bRemovePhysics", false));
+                }
             }
             if (!mesh.isVisible ||
                 (convertedPrim && (resources.hiddenPrims.contains(mesh.primHash) || isHelperMesh(mesh.entity.name)))) {
@@ -1173,9 +1293,132 @@ namespace GlacierBrick {
                     std::abs(scale.z - 1.0f) > 1e-5f)) {
                 entity.properties.push_back(vectorProperty("m_PrimitiveScale", scale));
             }
-            entity.properties.push_back(referenceProperty("m_eidParent", inRoom ? room->id : ROOT_ID));
+            entity.properties.push_back(referenceProperty("m_eidParent",
+                leaf != nullptr && !isLeaf ? leaf->id
+                    : inRoom               ? room->id
+                                           : std::string(ROOT_ID)));
             entities.push_back(std::move(entity));
             ++result.meshCount;
+        }
+
+        // What 47 can use: the game's own containers, in place of the scene's, and doors.
+        for (const Json::Usable& usable : scene.usables) {
+            if (isKnt) {
+                break;
+            }
+            Placement placement = placementOf(usable.transform);
+            const auto across = [&placement](const Json::Vec3& point) {
+                return glm::transpose(placement.rotation) * (glm::vec3(point.x, point.y, point.z) - placement.position);
+            };
+            if (isContainer(usable)) {
+                // HITMAN 3's containers open on their -y side.
+                if (usable.lid && across(*usable.lid).y > 0.0f) {
+                    placement.rotation[0] = -placement.rotation[0];
+                    placement.rotation[1] = -placement.rotation[1];
+                }
+                const char* containerTemplate = usable.type == Json::Usable::Type::Closet ? CLOSET_TEMPLATE
+                    : lower(usable.name).find("crate") != std::string::npos               ? CRATE_TEMPLATE
+                                                                                          : DUMPSTER_TEMPLATE;
+                BrickEntity container{ids.take(usable.id, "container:" + usable.id), SETPIECES_FOLDER,
+                    displayName(usable.name, "Container"), assemblyTemplate(containerTemplate, "pc_entitytype"),
+                    assemblyTemplate(containerTemplate, "pc_entityblueprint")};
+                container.properties = {transformProperty(inOutside(placement)),
+                    guidProperty("m_sId", uuid("navkit/hma/container/" + usable.id)),
+                    referenceProperty("m_eidParent", usablesParent)};
+                entities.push_back(std::move(container));
+                ++result.containerCount;
+                continue;
+            }
+            if (!leaves.contains({usable.treeIndex, 1})) {
+                continue;
+            }
+            // Hitman: Absolution has a door's middle, and HITMAN 3 the floor below it.
+            const glm::vec3 hinge = across(usable.leaves.front());
+            placement.position += placement.rotation[2] * (hinge.z - 0.04f);
+            const bool isDouble = usable.leaves.size() == 2;
+            // The first of two leaves is the one on the +x side.
+            std::vector<std::string> frames{leaves.at({usable.treeIndex, 1}).id};
+            if (isDouble) {
+                frames.insert(hinge.x > 0.0f ? frames.end() : frames.begin(), leaves.at({usable.treeIndex, 2}).id);
+            }
+            const char* doorTemplate = isDouble ? DOUBLE_DOOR_TEMPLATE : SINGLE_DOOR_TEMPLATE;
+            BrickEntity door{ids.take(usable.id, "door:" + usable.id), SETPIECES_FOLDER,
+                displayName(usable.name, "Door"), assemblyTemplate(doorTemplate, "pc_entitytype"),
+                assemblyTemplate(doorTemplate, "pc_entityblueprint")};
+            constexpr const char* directions[] = {"OD_AWAY", "OD_TOWARS", "OD_IN", "OD_OUT"};
+            door.properties = {transformProperty(inOutside(placement)), boolProperty("m_bValueOpenFromInside", true),
+                boolProperty("m_bValueOpenFromOutside", false), boolProperty("m_bValueUnlockIfOpened", true),
+                textProperty("m_InitialState", "IS_CLOSED", "IHM5Door.EInitialState"),
+                textProperty("m_OpenDir", directions[std::clamp(usable.openDirection, 0, 3)], "IHM5Door.EOpenDir"),
+                boolProperty("RequireActivation", false), boolProperty("Reinforced", false),
+                boolProperty("m_bIsLocked", false), boolProperty("m_bAutoClose", true),
+                boolProperty("m_bManualClose", true), boolProperty("m_bEnabled", true),
+                referenceProperty("m_rDoorFrame1", frames.front(), true),
+                referencesProperty("m_aUIHighlightGeom", frames),
+                referenceProperty("m_eidParent", usablesParent, true)};
+            if (isDouble) {
+                door.properties.push_back(referenceProperty("m_rDoorFrame2", frames.back(), true));
+            } else {
+                door.properties.push_back(floatProperty("m_fRotAngle", usable.angle));
+                door.properties.push_back(floatProperty("m_fThicknessDestination", 2.0f));
+                door.properties.push_back(floatProperty("m_fThicknessSource", 2.0f));
+                door.properties.push_back({"m_vLocalSize", "SVector2",
+                    R"({"x":)" + number(2.0f * std::abs(hinge.x) + 0.137f) + R"(,"y":)" +
+                        number(std::clamp(-2.0f * hinge.z, 2.0f, 3.0f)) + "}"});
+                door.properties.push_back(boolProperty("NormalDoorRotationOrientation", false));
+            }
+            door.extra = R"(,"subsets":{"AudioEmitters":[")" + std::string(ROOT_ID) + R"("]})";
+            entities.push_back(std::move(door));
+            ++result.doorCount;
+        }
+
+        // The minimap and the menu's map: a map for each floor, of the floor's volume and the background's.
+        if (scene.map && !isKnt) {
+            const auto add = [&](const std::string& seed, const std::string& displayedName, const std::string& factory,
+                                 const std::string& blueprint, std::vector<Property> properties) {
+                BrickEntity entity{ids.take({}, "map:" + seed), MAPS_FOLDER, displayedName, factory, blueprint};
+                properties.push_back(referenceProperty("m_eidParent", ROOT_ID, true));
+                entity.properties = std::move(properties);
+                entities.push_back(std::move(entity));
+                return entities.back().id;
+            };
+            const auto addModule = [&](const std::string& className, const std::string& displayedName,
+                                       std::vector<Property> properties) {
+                return add(displayedName, displayedName, moduleFactory(className, scene.game),
+                    moduleBlueprint(className, scene.game), std::move(properties));
+            };
+            const auto addVolume = [&](const std::string& displayedName, const GlacierMap::Box& box) {
+                Placement centre;
+                centre.position = (box.low + box.high) * 0.5f;
+                return addModule("zboxvolumeentity", displayedName,
+                    {transformProperty(centre), vectorProperty("m_vGlobalSize", box.high - box.low)});
+            };
+            const auto addLayer = [&](const std::string& layer, const GlacierMap::Box& box) {
+                const std::string volume = addVolume("VolumeBox_" + layer, box);
+                const std::string space = addModule("zuimapspaceconfig", "MapSpaceConfig_" + layer,
+                    {referencesProperty("m_aInclusions", {volume}), referencesProperty("m_aForceIncludes", {})});
+                return addModule(
+                    "zuimaplayerconfig", "MapLayerConfig_" + layer, {referencesProperty("m_aSpaces", {space})});
+            };
+            const std::string background = addLayer("Background", scene.map->background);
+            std::vector<std::string> maps;
+            for (const GlacierMap::Floor& floor : scene.map->floors) {
+                const std::string layer = addLayer(floor.layer, floor.box);
+                const std::string factory = GlacierMap::controlFactory(floor);
+                const std::string control = add("control:" + floor.layer, floor.className,
+                    assemblyTemplate(factory, "pc_entitytype"), assemblyTemplate(factory, "pc_entityblueprint"),
+                    {resourceProperty("m_pMovieResource", scene.map->gfxf),
+                        textProperty("m_sClassName", floor.className)});
+                maps.push_back(addModule("zuimap", "Map_" + floor.layer,
+                    {referencesProperty("m_aSpaceProviders", {background, layer}),
+                        textProperty("m_sExportMapName", floor.layer), referenceProperty("m_pSvgMap", control)}));
+            }
+            GlacierMap::Box cursor = scene.map->background;
+            cursor.high.z = cursor.low.z + 2.0f;
+            const std::string bounds = addVolume("VolumeBox_CursorSpace", cursor);
+            addModule("zuimapconfig", "MapConfig",
+                {referencesProperty("m_aProviders", maps), referenceProperty("m_pNavigationalBoundsOverride", bounds),
+                    boolProperty("m_bSetAsActive", true)});
         }
 
         // The ground, outside.

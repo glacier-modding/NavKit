@@ -19,6 +19,7 @@
 #include "../../include/NavKit/module/SceneMesh.h"
 #include "../../include/NavKit/module/Renderer.h"
 #include "../../include/NavKit/module/Rpkg.h"
+#include "../../include/NavKit/util/GlacierMap.h"
 #include "../../include/NavKit/util/AbsolutionLevel.h"
 #include "../../include/NavKit/util/AbsolutionPrim.h"
 #include "../../include/NavKit/util/FileUtil.h"
@@ -200,6 +201,7 @@ void Scene::loadRoomsAndVolumes(
     lights.clear();
     actors.clear();
     exits.clear();
+    usables.clear();
     terrains.clear();
     backdrops.clear();
     decorations.clear();
@@ -300,6 +302,13 @@ void Scene::loadRoomsAndVolumes(
             jsonDocument["exits"].get_array().get(exitsJson) == simdjson::SUCCESS) {
             exits = Json::Exits(exitsJson).exits;
             Logger::log(NK_INFO, "Loaded %zu exits.", exits.size());
+        }
+        section = "Usables";
+        // Optional: only Hitman: Absolution's scenes have them, and scenes extracted before this field existed don't.
+        if (simdjson::ondemand::array usablesJson;
+            jsonDocument["usables"].get_array().get(usablesJson) == simdjson::SUCCESS) {
+            usables = Json::Usables(usablesJson).usables;
+            Logger::log(NK_INFO, "Loaded %zu closets, body containers and doors.", usables.size());
         }
         section = "Backdrops";
         Logger::log(NK_INFO, "Loading Backdrops.");
@@ -452,7 +461,7 @@ ScatterData::Conversion Scene::convertGameScatters(const std::string& sceneFile)
     return conversion;
 }
 
-bool Scene::saveScene(const std::string& fileName) const {
+bool Scene::saveScene(const std::string& fileName, const GlacierMap::Spaces* map) const {
     std::stringstream ss;
     ss << std::setprecision(std::numeric_limits<float>::max_digits10);
 
@@ -553,7 +562,7 @@ bool Scene::saveScene(const std::string& fileName) const {
 
     ss << R"(],"volumeBoxes":[)";
     separator = "";
-    for (auto& volumeBox : volumeBoxes) {
+    for (auto& volumeBox : map != nullptr ? map->volumeBoxes : volumeBoxes) {
         ss << separator;
         volumeBox.writeJson(ss);
         separator = ",";
@@ -585,7 +594,7 @@ bool Scene::saveScene(const std::string& fileName) const {
 
     ss << R"(],"mapSpaceConfigs":[)";
     separator = "";
-    for (auto& mapSpaceConfig : mapSpaceConfigs) {
+    for (auto& mapSpaceConfig : map != nullptr ? map->configs : mapSpaceConfigs) {
         ss << separator;
         mapSpaceConfig.writeJson(ss);
         separator = ",";
@@ -593,7 +602,7 @@ bool Scene::saveScene(const std::string& fileName) const {
 
     ss << R"(],"uiControls":[)";
     separator = "";
-    for (auto& uiControl : uiControls) {
+    for (auto& uiControl : map != nullptr ? map->controls : uiControls) {
         ss << separator;
         uiControl.writeJson(ss);
         separator = ",";
@@ -644,6 +653,14 @@ bool Scene::saveScene(const std::string& fileName) const {
     for (const auto& exit : exits) {
         ss << separator;
         exit.writeJson(ss);
+        separator = ",";
+    }
+
+    ss << R"(],"usables":[)";
+    separator = "";
+    for (const auto& usable : usables) {
+        ss << separator;
+        usable.writeJson(ss);
         separator = ",";
     }
 
@@ -763,6 +780,7 @@ void Scene::clear() {
     lights.clear();
     actors.clear();
     exits.clear();
+    usables.clear();
     terrains.clear();
     backdrops.clear();
     decorations.clear();

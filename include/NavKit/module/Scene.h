@@ -9,6 +9,10 @@
 #include "../model/Json.h"
 #include "../util/ScatterData.h"
 
+namespace GlacierMap {
+    struct Spaces;
+} // namespace GlacierMap
+
 class Scene {
 public:
     explicit Scene();
@@ -22,7 +26,8 @@ public:
     void loadRoomsAndVolumes(const std::function<void()>& errorCallback,
         simdjson::simdjson_result<simdjson::ondemand::document>& jsonDocument);
 
-    bool saveScene(const std::string& fileName) const;
+    /// Writes the scene, with @p map's map spaces and volume boxes in place of its own when there is one.
+    bool saveScene(const std::string& fileName, const GlacierMap::Spaces* map = nullptr) const;
 
     /// Converts the game's scatter containers that link to an SCDA to NavKit scatter data (see
     /// ScatterData::convertGameScatters), and saves the scene to @p sceneFile when any were. Throws when saving fails.
@@ -101,6 +106,7 @@ public:
     std::vector<Json::Light> lights;
     std::vector<Json::Actor> actors;
     std::vector<Json::Exit> exits; // of Hitman: Absolution
+    std::vector<Json::Usable> usables; // of Hitman: Absolution
     std::vector<Json::Terrain> terrains;
     // Large visible meshes that are no part of the collision, such as distant buildings and terrain.
     std::vector<Json::Mesh> backdrops;
