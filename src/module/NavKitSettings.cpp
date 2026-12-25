@@ -294,10 +294,13 @@ std::filesystem::path NavKitSettings::smfV3Directory() const {
     if (!smfFolder.empty()) {
         return std::filesystem::u8path(smfFolder);
     }
-    if (hitmanFolder.empty()) {
+    return findSmfV3Directory(std::filesystem::u8path(hitmanFolder));
+}
+
+std::filesystem::path NavKitSettings::findSmfV3Directory(const std::filesystem::path& hitman) {
+    if (hitman.empty()) {
         return {};
     }
-    const std::filesystem::path hitman = std::filesystem::u8path(hitmanFolder);
     std::error_code error;
     for (const char* usual : {"SMFv3", "Simple Mod Framework"}) {
         if (std::filesystem::is_regular_file(hitman / usual / SMF_V3_FILE, error)) {

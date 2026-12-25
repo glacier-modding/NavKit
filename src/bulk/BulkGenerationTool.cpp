@@ -471,8 +471,8 @@ namespace {
             const std::filesystem::path newHitman = std::filesystem::u8path(settings.getValue("NavKit", "hitman", ""));
             const bool hitmanChanged = newHitman != hitmanDirectory;
             hitmanDirectory = newHitman;
-            blenderExecutable = std::filesystem::u8path(
-                FileUtil::resolveBlenderExecutable(settings.getValue("NavKit", "blender", "")));
+            blenderExecutable =
+                std::filesystem::u8path(FileUtil::resolveBlenderExecutable(settings.getValue("NavKit", "blender", "")));
             if (hitmanChanged) {
                 std::lock_guard lock(queueMutex);
                 queue.clear();
@@ -529,7 +529,8 @@ namespace {
             grid->AddSpacer(0);
             auto* smfV3Check = new wxCheckBox(&dialog, wxID_ANY, "Deploy with SMF v3");
             smfV3Check->SetToolTip("Writes the files for a Simple Mod Framework v3 mod, whose chunk folders have the "
-                                   "partitions' names (super, sheep), and deploys and checks it with SMF v3.");
+                                   "partitions' names (super, sheep), and deploys and checks it with SMF v3. "
+                                   "Untick it for a mod of SMF v2.");
             smfV3Check->SetValue(useSmfV3);
             grid->Add(smfV3Check, 1, wxEXPAND);
             grid->AddSpacer(0);
@@ -595,10 +596,11 @@ namespace {
             settings.load(false);
             loadToolSettings(settings);
             hitmanDirectory = std::filesystem::u8path(settings.getValue("NavKit", "hitman", ""));
-            blenderExecutable = std::filesystem::u8path(
-                FileUtil::resolveBlenderExecutable(settings.getValue("NavKit", "blender", "")));
+            blenderExecutable =
+                std::filesystem::u8path(FileUtil::resolveBlenderExecutable(settings.getValue("NavKit", "blender", "")));
             std::string output = toolSettings.GetValue(settingsSection, "outputDirectory", "");
-            if (output.empty() && !hitmanDirectory.empty()) {
+            const std::filesystem::path installedSmfV3 = NavKitSettings::findSmfV3Directory(hitmanDirectory);
+            if (output.empty() && !hitmanDirectory.empty() && installedSmfV3.empty()) {
                 if (const std::filesystem::path demoMod =
                         hitmanDirectory / "Simple Mod Framework" / "Mods" / "NavKitDemoMod" / "content";
                     std::filesystem::is_directory(demoMod)) {
@@ -611,13 +613,14 @@ namespace {
                 source = utf8(NavKit::Bulk::defaultSourceDirectory(std::filesystem::u8path(output)));
             }
             sourceDirectory = wxString::FromUTF8(source);
-            useSmfV3 = std::string(toolSettings.GetValue(settingsSection, "smfV3", "false")) == "true";
+            // SMF v3 unless the output directory is of a mod of SMF v2, or v2 was chosen before.
+            const bool smfV2Mod =
+                !output.empty() && NavKit::Bulk::smfDirectoryForContent(std::filesystem::u8path(output)).has_value();
+            useSmfV3 = std::string(toolSettings.GetValue(settingsSection, "smfV3",
+                           !installedSmfV3.empty() && !smfV2Mod ? "true" : "false")) == "true";
             std::string smfV3 = toolSettings.GetValue(settingsSection, "smfV3Directory", "");
-            if (smfV3.empty() && !hitmanDirectory.empty()) {
-                if (const std::filesystem::path usual = hitmanDirectory / "SMFv3";
-                    std::filesystem::is_directory(usual)) {
-                    smfV3 = utf8(usual);
-                }
+            if (smfV3.empty()) {
+                smfV3 = utf8(installedSmfV3);
             }
             smfV3Directory = wxString::FromUTF8(smfV3);
             const auto flag = [this](const char* key) {

@@ -1,8 +1,8 @@
 {
-	"tempHash": "002758EB8483221C",
-	"tbluHash": "000D5C5F68B3DE76",
+	"factory": "[assembly:/navkit/templates/navkit_scatter_box.template?/navkit_scatter_box.entitytemplate].pc_entitytype",
+	"blueprint": "[assembly:/navkit/templates/navkit_scatter_box.template?/navkit_scatter_box.entitytemplate].pc_entityblueprint",
 	"rootEntity": "cafe4e41564b0001",
-	"entities": {
+	"subEntities": {
 		"cafe4e41564b0001": {
 			"parent": null,
 			"name": "NavKit_Scatter_Box",
@@ -26,7 +26,7 @@
 				"m_vGlobalSize": [{ "originalEntity": "cafe4e41564b0005", "originalProperty": "m_vGlobalSize" }]
 			},
 			"exposedEntities": {
-				"ScatterBoxVolume": { "isArray": false, "refersTo": ["cafe4e41564b0005"] }
+				"ScatterBoxVolume": "cafe4e41564b0005"
 			}
 		},
 		"cafe4e41564b0002": {
@@ -66,8 +66,8 @@
 				"Primitive": {
 					"type": "ZRuntimeResourceID",
 					"value": {
-						"resource": "[assembly:/_pro/environment/geometry/foliage/grass_beach_a.wl2?/grass_beach_group_a.prim].pc_prim",
-						"flag": "5F"
+						"id": "[assembly:/_pro/environment/geometry/foliage/grass_beach_a.wl2?/grass_beach_group_a.prim].pc_prim",
+						"type": "normal"
 					}
 				},
 				"m_fMinSize": { "type": "float32", "value": 2.0 },
@@ -94,8 +94,8 @@
 	"pinConnectionOverrideDeletes": [],
 	"externalScenes": [],
 	"subType": "template",
-	"quickEntityVersion": 3.1,
-	"extraFactoryDependencies": [],
-	"extraBlueprintDependencies": [],
+	"quickEntityVersion": 3.2,
+	"extraFactoryReferences": [],
+	"extraBlueprintReferences": [],
 	"comments": []
 }

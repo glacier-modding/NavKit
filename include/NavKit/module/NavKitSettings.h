@@ -82,6 +82,9 @@ public:
     /// the HITMAN folder, or an empty path when there is none.
     [[nodiscard]] std::filesystem::path smfV3Directory() const;
 
+    /// The folder of Simple Mod Framework v3 in the HITMAN folder @p hitman, or an empty path when there is none.
+    [[nodiscard]] static std::filesystem::path findSmfV3Directory(const std::filesystem::path& hitman);
+
     /// Opens the dialog over @p parent, or over NavKit's main window when none is given.
     void showNavKitSettingsDialog(wxWindow* parent = nullptr);
 

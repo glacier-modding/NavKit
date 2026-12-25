@@ -5,7 +5,7 @@ scatter system (`ZScatterContainerEntity`), and NavKit builds the `SCDA` resourc
 
 ## Adding one
 
-1. Copy `navkit_scatter_box.entity.json` to your mod's chunk folder. It is the template:
+1. Copy `navkit_scatter_box.entity.json` to a content folder of your Simple Mod Framework 3 mod. It is the template:
    `[assembly:/navkit/templates/navkit_scatter_box.template?/navkit_scatter_box.entitytemplate].pc_entitytype`.
 2. Add an entity of that type to your scene. Its position is the middle of the box. Set:
 
@@ -27,10 +27,10 @@ scatter system (`ZScatterContainerEntity`), and NavKit builds the `SCDA` resourc
 3. Deploy the mod, start the mission and extract the scene and GLB with NavKit.
 4. Choose **Build > Build SCDAs from Scene and GLB**. **Settings > Scda Settings** chooses which boxes are built, the
    steepest ground, and whether water is skipped. The log names each box's `m_ScatterData`, and the output folder's
-   `scda` folder has the `.SCDA` and `.SCDA.meta.json` files. The Bulk Generation Tool does steps 3 to 5 for missions with
+   `scda` folder has the `.SCDA` and `.SCDA.metadata.json` files. The Bulk Generation Tool does steps 3 to 5 for missions with
    **SCDA** ticked, except for setting `m_ScatterData`.
-5. Copy both files to the same chunk folder, set the box's `m_ScatterData` to the path in the log
-   (`"type": "ZRuntimeResourceID"`, flag `5F`), and deploy again.
+5. Copy both files to the same content folder, set the box's `m_ScatterData` to the path in the log
+   (`"type": "ZRuntimeResourceID"`, as in `example_sheep.entity.patch.json`), and deploy again.
 
 Repeat steps 3 to 5 (without setting `m_ScatterData` again) after moving a box or changing its settings or the ground
 below it. Nothing is placed on slopes steeper than 60 degrees and on water (by default), or where something lies over the ground inside
