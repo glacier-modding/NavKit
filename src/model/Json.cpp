@@ -1409,6 +1409,26 @@ Json::Actors::Actors(simdjson::ondemand::array actorsJson) {
     }
 }
 
+void Json::Exit::readJson(simdjson::ondemand::object json) {
+    CrowdEntityIdentity::readJson(json);
+    readObject(json, "transform", transform);
+}
+
+void Json::Exit::writeJson(std::ostream& f) const {
+    f << "{";
+    CrowdEntityIdentity::writeJson(f);
+    transform.writeJson(f);
+    f << "}";
+}
+
+Json::Exits::Exits(simdjson::ondemand::array exitsJson) {
+    for (auto exitJsonResult : exitsJson) {
+        Exit exit;
+        exit.readJson(exitJsonResult.get_object().value());
+        exits.push_back(exit);
+    }
+}
+
 const char* Json::teleportActionName(const TeleportActionType action) {
     switch (action) {
     case TeleportActionType::TELEPORT:

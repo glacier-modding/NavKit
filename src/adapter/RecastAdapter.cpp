@@ -1584,6 +1584,21 @@ int RecastAdapter::getTriCount() const {
     return inputGeom->getMesh()->getTriCount();
 }
 
+bool RecastAdapter::hasFloor(const Vec3& foot) const {
+    // People stand within 5 cm of it, and an exit can be on a step.
+    constexpr float above = 0.5f;
+    constexpr float below = 1.5f;
+    if (!inputGeom || !inputGeom->getMesh()) {
+        return false;
+    }
+    const Vec3 from = convertFromNavPowerToRecast({foot.X, foot.Y, foot.Z + above});
+    const Vec3 to = convertFromNavPowerToRecast({foot.X, foot.Y, foot.Z - below});
+    const float start[3] = {from.X, from.Y, from.Z};
+    const float end[3] = {to.X, to.Y, to.Z};
+    float at;
+    return inputGeom->raycastMesh(start, end, at) != -1;
+}
+
 void RecastAdapter::pfBoxFootprintToRecast(const Json::PfBox& pfBox, float* verts) {
     verts[0] = -pfBox.scale.x / 2;
     verts[1] = -pfBox.scale.y / 2;

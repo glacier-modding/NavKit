@@ -199,6 +199,7 @@ void Scene::loadRoomsAndVolumes(
     voxelSpaces.clear();
     lights.clear();
     actors.clear();
+    exits.clear();
     terrains.clear();
     backdrops.clear();
     decorations.clear();
@@ -292,6 +293,13 @@ void Scene::loadRoomsAndVolumes(
             jsonDocument["actors"].get_array().get(actorsJson) == simdjson::SUCCESS) {
             actors = Json::Actors(actorsJson).actors;
             Logger::log(NK_INFO, "Loaded %zu actors.", actors.size());
+        }
+        section = "Exits";
+        // Optional: only Hitman: Absolution's scenes have them, and scenes extracted before this field existed don't.
+        if (simdjson::ondemand::array exitsJson;
+            jsonDocument["exits"].get_array().get(exitsJson) == simdjson::SUCCESS) {
+            exits = Json::Exits(exitsJson).exits;
+            Logger::log(NK_INFO, "Loaded %zu exits.", exits.size());
         }
         section = "Backdrops";
         Logger::log(NK_INFO, "Loading Backdrops.");
@@ -631,6 +639,14 @@ bool Scene::saveScene(const std::string& fileName) const {
         separator = ",";
     }
 
+    ss << R"(],"exits":[)";
+    separator = "";
+    for (const auto& exit : exits) {
+        ss << separator;
+        exit.writeJson(ss);
+        separator = ",";
+    }
+
     ss << R"(],"backdrops":[)";
     separator = "";
     for (const auto& backdrop : backdrops) {
@@ -746,6 +762,7 @@ void Scene::clear() {
     voxelSpaces.clear();
     lights.clear();
     actors.clear();
+    exits.clear();
     terrains.clear();
     backdrops.clear();
     decorations.clear();

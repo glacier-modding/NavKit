@@ -111,8 +111,8 @@ namespace BrickModChecks {
         std::cout << "[integration] The mod has the collision of " << exported.alocsConverted << " ALOCs.\n";
         require(exported.alocsConverted > 0, "No collision was converted.");
         std::cout << "[integration] The mod has " << exported.rigs << " rigs, " << exported.npcs << " NPCs in "
-                  << exported.outfits << " outfits of their own, " << exported.targets
-                  << " targets and a campaign with " << exported.pictures << " pictures.\n";
+                  << exported.outfits << " outfits of their own, " << exported.targets << " targets, " << exported.exits
+                  << " exits of the level and a campaign with " << exported.pictures << " pictures.\n";
         if (Rpkg::canExtract() && Rpkg::gameVersion == Rpkg::GAME_HM3 && Scene::getInstance().game == Scene::GAME_HMA &&
             exported.npcs > 0) {
             require(exported.outfits > 0, "No one wears their own clothes.");

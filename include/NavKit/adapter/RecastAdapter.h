@@ -84,6 +84,9 @@ public:
 
     [[nodiscard]] int getTriCount() const;
 
+    /// Whether the loaded mesh has something to stand on at @p foot, which has Z up.
+    [[nodiscard]] bool hasFloor(const Vec3& foot) const;
+
     void addConvexVolume(const Json::PfBox& pfBox, unsigned char area) const;
 
     static void pfBoxFootprintToRecast(const Json::PfBox& pfBox, float* verts);

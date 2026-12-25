@@ -62,6 +62,7 @@ public:
         size_t crowds = 0;
         size_t rigs = 0; // bone rigs of weighted PRIMs
         size_t targets = 0;
+        size_t exits = 0; // of the level, rather than where 47 starts
         size_t npcs = 0; // the targets among them
         size_t outfits = 0; // the source game's characters made into ones, each a PRIM
         size_t pictures = 0; // rendered for the campaign
@@ -139,6 +140,7 @@ public:
 
     struct People {
         std::vector<GlacierBrick::Npc> targets;
+        size_t elsewhere = 0; // left out, for being in a part of the mission that wasn't loaded
         std::vector<GlacierBrick::Npc> others;
         /// The outfits of the mod's own that they wear.
         std::vector<GlacierBrick::Outfit> outfits;
@@ -150,6 +152,18 @@ public:
     [[nodiscard]] static std::vector<Json::Mesh> meshesToExport(
         std::vector<Json::Mesh> meshes, const std::vector<Json::Actor>& actors, const std::string& sourceGame);
 
+    /// Whether there is something to stand on at a place in the mod.
+    using HasFloor = std::function<bool(const Json::Vec3& foot)>;
+
+    /// Whether some of the scene's @p meshes are around @p foot. NavKitSDKMod sends the actors and exits of every part
+    /// of the mission, but the meshes only of the part that was loaded: the others have no floor under them. This is
+    /// for when no GLB of the scene is loaded to look for the floor in, and can take a part's edge for a loaded one.
+    [[nodiscard]] static bool isInLoadedPart(const Json::Vec3& foot, const std::vector<Json::Mesh>& meshes);
+
+    /// The @p exits of a scene where 47 can stand to leave.
+    [[nodiscard]] static std::vector<Json::Exit> exitsAmong(
+        const std::vector<Json::Exit>& exits, const HasFloor& hasFloor);
+
     /// A character's PRIM that is an outfit of HITMAN 3's in the mod.
     struct Dressed {
         std::string templatePath;
@@ -159,8 +173,11 @@ public:
     /// As takeTargets, for a scene whose @p actors NavKitSDKMod sent: everyone in it who is alive becomes an NPC. The
     /// targets are those that the mission says are, or else is named one. Each wears the outfit made of their own mesh,
     /// which @p dressed has by the hash of its PRIM in upper case, or else HITMAN 3's clothes for what they are.
+    /// Those who don't stand on anything, as by @p hasFloor or else isInLoadedPart, are in a part of the mission that
+    /// wasn't loaded. They are left out, and counted in People::elsewhere.
     [[nodiscard]] static People takePeople(std::vector<Json::Mesh>& meshes, const std::set<std::string>& riggedPrims,
-        const std::vector<Json::Actor>& actors, const std::map<std::string, Dressed>& dressed = {});
+        const std::vector<Json::Actor>& actors, const std::map<std::string, Dressed>& dressed = {},
+        const HasFloor& hasFloor = {});
 
     /// Deploys the exported mod with Simple Mod Framework and starts its scene in the target game, in the background.
     /// Set by the NavKit program, which has the Bulk Generation Tool's game pipeline.

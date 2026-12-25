@@ -46,9 +46,16 @@ namespace GlacierBrick {
     };
 
     /// What a mission needs in its HITMAN 3 brick to be started, planned and left. The IDs are UUIDs.
+    struct Exit {
+        std::string id;
+        std::string name;
+        /// At the foot of what 47 leaves by. He stands on its -y side, as HITMAN 3's exits have it.
+        Json::Transform transform;
+    };
+
     struct Mission {
         std::string entranceId;
-        std::string exitId;
+        std::vector<Exit> exits;
         /// The planning contract, a JSON resource, as a hash or IOI path.
         std::string planningContract;
     };
@@ -191,6 +198,13 @@ namespace GlacierBrick {
 
     /// An SMatrix43 as a planning contract has it: the nine numbers of its rotation, then its position.
     [[nodiscard]] std::string planningTransform(const Json::PfSeedPoint& point);
+    [[nodiscard]] std::string planningTransform(const Json::Transform& transform);
+
+    /// Where HITMAN 3 has @p exit of Hitman: Absolution, whose +x side is the one that 47 stands on.
+    [[nodiscard]] Json::Transform exitTransform(const Json::Exit& exit);
+
+    /// An exit at @p start, for a scene that has none.
+    [[nodiscard]] Json::Transform exitTransform(const Json::PfSeedPoint& start);
 
     /// @p name as the file and folder names in the brick's IOI paths use it: lower case letters, digits and
     /// underscores, and "navkit" when nothing of it is left.

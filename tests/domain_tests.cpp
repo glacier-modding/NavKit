@@ -963,10 +963,24 @@ namespace {
         Json::Actor dead = vendor;
         dead.id = everyone[1].entity.id;
         dead.alive = false;
-        std::vector<Json::Mesh> left = everyone;
-        BrickModExport::People people = BrickModExport::takePeople(left, rigged, {boss, vendor, dead});
+        // The part of the mission that was loaded has things around the actors, who are at the origin.
+        const std::vector<Json::Mesh> room(5);
+        const auto inRoom = [&room](std::vector<Json::Mesh> meshes) {
+            meshes.insert(meshes.end(), room.begin(), room.end());
+            return meshes;
+        };
+        Json::Actor elsewhereActor = vendor;
+        elsewhereActor.transform.t.z = -20.0f;
+        std::vector<Json::Mesh> left = inRoom(everyone);
+        BrickModExport::People people = BrickModExport::takePeople(left, rigged, {boss, vendor, dead, elsewhereActor});
+        check(people.elsewhere == 1, "someone in a part of the mission that wasn't loaded should be left out");
+        std::vector<Json::Mesh> floorless = inRoom(everyone);
+        const BrickModExport::People standing = BrickModExport::takePeople(floorless, rigged,
+            {boss, vendor, dead, elsewhereActor}, {}, [](const Json::Vec3& foot) { return foot.z < -10.0f; });
+        check(standing.elsewhere == 2 && standing.targets.size() + standing.others.size() == 1,
+            "only those who stand on a floor should be NPCs, whatever is around them");
         check(people.targets.size() == 1 && people.targets[0].actorName == "The Boss" && people.others.size() == 1 &&
-                people.others[0].outfit == OutfitBricks::WOMAN_CIVILIAN && left.size() == 1,
+                people.others[0].outfit == OutfitBricks::WOMAN_CIVILIAN && left.size() == 1 + room.size(),
             "everyone alive should be an NPC in place of their meshes, and a target only when the mission says so");
 
         std::vector<Json::Mesh> unseen = everyone;
@@ -980,7 +994,7 @@ namespace {
 
         // Those whose own mesh is an outfit wear it. A guard and a civilian with one mesh wear two that show it.
         const std::string clothes = GlacierBrick::outfitPath("HMA", everyone[3].primHash);
-        std::vector<Json::Mesh> twins = everyone;
+        std::vector<Json::Mesh> twins = inRoom(everyone);
         twins[0].primHash = twins[3].primHash;
         const BrickModExport::People dressed =
             BrickModExport::takePeople(twins, rigged, {boss, vendor}, {{everyone[3].primHash, {clothes, true}}});
@@ -1031,7 +1045,7 @@ namespace {
             "the repository should have the outfits");
         boss.isTarget = false;
         boss.name = "CHAR_Boss_TARGET";
-        left = everyone;
+        left = inRoom(everyone);
         people = BrickModExport::takePeople(left, rigged, {boss, vendor});
         check(people.targets.size() == 1 && people.others.size() == 1,
             "someone named a target should be one when the mission doesn't say who is");
@@ -1061,6 +1075,68 @@ namespace {
                 files.contains(content + "menumapsetup_s2.entity.patch.json"),
             "the campaign should be in the menu, with a map to plan the mission on");
 
+        // Without exits of the scene's own, 47 leaves where he starts.
+        check(mission.exits.size() == 1 && parser.parse(files.at(planning)).get(read) == simdjson::SUCCESS &&
+                read["Exits"].get_array().size() == 1 &&
+                std::string_view(read["Exits"].at(0)["WorldTransform"]) ==
+                    std::string_view(read["entrances"].at(0)["WorldTransform"]),
+            "the exit should be at the start: " + files.at(planning));
+        // The door of King of Chinatown, which 47 stands to the south of, on its +x side.
+        Json::Exit door;
+        door.name = "Checkpoint_Exit";
+        door.transform = {{0.0f, -1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {133.0f, 264.0f, 69.0f}};
+        std::ostringstream doorJson;
+        door.writeJson(doorJson);
+        simdjson::ondemand::parser doorParser;
+        const simdjson::padded_string doorsText("[" + doorJson.str() + "," + doorJson.str() + "]");
+        auto doorsRead = doorParser.iterate(doorsText);
+        campaign.exits = Json::Exits(doorsRead.get_array()).exits;
+        const GlacierBrick::Mission ways = GlacierCampaign::mission(campaign);
+        check(ways.exits.size() == 2 && ways.exits[0].id == mission.exits[0].id &&
+                ways.exits[0].id != ways.exits[1].id && ways.exits[1].name == "Checkpoint_Exit",
+            "each of the scene's exits should be one of the mission's");
+        const Json::Transform& way = ways.exits[0].transform;
+        checkNear(way.t.x, 133.0f);
+        checkNear(-way.y.y, -1.0f); // 47 stands on its -y side, still to the south
+        checkNear(way.x.x, 1.0f);
+        checkNear(way.z.z, 1.0f);
+        const std::string plan = GlacierCampaign::files(campaign).at(planning);
+        check(parser.parse(plan).get(read) == simdjson::SUCCESS && read["Exits"].get_array().size() == 2 &&
+                std::string_view(read["Exits"].at(1)["id"]) == ways.exits[1].id &&
+                std::string_view(read["Exits"].at(1)["WorldTransform"]).ends_with("133, 264, 69"),
+            "the planning should have both exits: " + plan);
+        GlacierBrick::Scene exitScene;
+        exitScene.mission = ways;
+        const std::string exitBrick = GlacierBrick::build(exitScene, {}, "Test").json;
+        size_t exitCount = 0;
+        for (size_t at = exitBrick.find("exit_pushbutton.entitytemplate].pc_entitytype"); at != std::string::npos;
+            at = exitBrick.find("exit_pushbutton.entitytemplate].pc_entitytype", at + 1)) {
+            ++exitCount;
+        }
+        check(exitCount == 2 && exitBrick.find(ways.exits[0].id) != std::string::npos &&
+                exitBrick.find(ways.exits[1].id) != std::string::npos,
+            "the brick should have both exits");
+        campaign.exits.clear();
+
+        Json::Exit elsewhere = door;
+        elsewhere.transform.t.x += 200.0f;
+        std::vector<Json::Mesh> around(5);
+        for (Json::Mesh& mesh : around) {
+            mesh.entity.position = {134.0f, 262.0f, 70.0f};
+        }
+        const std::vector<Json::Exit> loaded = BrickModExport::exitsAmong({elsewhere, door},
+            [&around](const Json::Vec3& foot) { return BrickModExport::isInLoadedPart(foot, around); });
+        check(loaded.size() == 1 && loaded[0].transform.t.x == 133.0f,
+            "the exits of parts that weren't loaded should be left out");
+        // It is where 47 stands that needs a floor, not the door itself.
+        Json::Vec3 asked;
+        BrickModExport::exitsAmong({door}, [&asked](const Json::Vec3& foot) {
+            asked = foot;
+            return true;
+        });
+        checkNear(asked.x, door.transform.t.x + door.transform.x.x * 0.8f, 0.001f);
+        checkNear(asked.y, door.transform.t.y + door.transform.x.y * 0.8f, 0.001f);
+
         const std::string contract = files.at(content + "test.contract.json");
         check(parser.parse(contract).get(read) == simdjson::SUCCESS &&
                 std::string_view(read["Metadata"]["ScenePath"]) == campaign.sceneLoadPath,
@@ -1084,6 +1160,8 @@ namespace {
         check(plugin.find("contributeCampaigns") != std::string::npos &&
                 plugin.find("genSingleMissionFunc(\"" + contractId + "\"") != std::string::npos,
             "Peacock's plugin should have the campaign: " + plugin);
+        check(plugin.find("Locations[\"LOCATION_PARENT_NAVKIT_HMA_TEST\"] ??=") != std::string::npos,
+            "Peacock's plugin should add the scene's location to profiles from before the mod: " + plugin);
         // Peacock can't show the page of the agency pickups of a scene that it has no list of.
         check(plugin.find("configs[\"AgencyPickups\"]") != std::string::npos,
             "Peacock's plugin should have the scene's agency pickups, though there are none: " + plugin);
@@ -2169,6 +2247,32 @@ namespace {
         check(std::ranges::none_of(brick.warnings,
                   [](const std::string& warning) { return warning.find("no actors") != std::string::npos; }),
             "a crowd with people should not be warned about");
+
+        // HITMAN crashes when two crowds share their animations.
+        Json::Crowd second = scene.crowds[0];
+        second.id = "00000000000000c2";
+        for (Json::CrowdGroupBox& group : second.groupBoxes) {
+            group.id.clear();
+        }
+        second.teleports.clear();
+        scene.crowds.push_back(second);
+        resources.crowdMaps.push_back("[assembly:/_pro/scenes/navkit/test/crowd_2.crmd].pc_crmd");
+        const GlacierBrick::Result two = GlacierBrick::build(scene, resources, "Test");
+        check(domParser.parse(two.json).get(root) == simdjson::SUCCESS, "the brick with two crowds should be JSON");
+        const auto animationsOf = [&](const char* const id) {
+            std::set<std::string> animations;
+            for (const simdjson::dom::element actor :
+                root["subEntities"][id]["properties"]["m_aActorTemplates"]["value"].get_array()) {
+                animations.insert(simdjson::minify(
+                    root["subEntities"][actor.get_string().value()]["properties"]["m_animationLibrary"]["value"]));
+            }
+            return animations;
+        };
+        const std::set<std::string> first = animationsOf("00000000000000c1");
+        const std::set<std::string> other = animationsOf("00000000000000c2");
+        check(first.size() == 2 && other.size() == 2 &&
+                std::ranges::none_of(first, [&](const std::string& id) { return other.contains(id); }),
+            "each crowd should have its own animations for its men and women");
     }
 
     void testJsonVolumeShapeRoundTrip() {

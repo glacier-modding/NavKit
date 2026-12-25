@@ -166,11 +166,15 @@ namespace {
 
     std::string planningContract(const Campaign& campaign) {
         const GlacierBrick::Mission mission = GlacierCampaign::mission(campaign);
-        const std::string transform = quoted(GlacierBrick::planningTransform(campaign.start));
+        std::string exits;
+        for (const GlacierBrick::Exit& exit : mission.exits) {
+            exits += (exits.empty() ? "" : ",") + std::string(R"({"id":)") + quoted(exit.id) + R"(,"WorldTransform":)" +
+                quoted(GlacierBrick::planningTransform(exit.transform)) + R"(,"RequireKey":false})";
+        }
         return R"({"scene":)" + quoted(campaign.sceneLoadPath) + R"(,"actors":[],"entrances":[{"id":)" +
             quoted(mission.entranceId) + R"(,"isDefaultSpawn":true,"isPreferredSpawn":true,"WorldTransform":)" +
-            transform + R"(}],"Exits":[{"id":)" + quoted(mission.exitId) + R"(,"WorldTransform":)" + transform +
-            R"(,"RequireKey":false}],"AgencyPickups":[]})";
+            quoted(GlacierBrick::planningTransform(campaign.start)) + R"(}],"Exits":[)" + exits +
+            R"(],"AgencyPickups":[]})";
     }
 
     // What the campaign is to the story menu, whose missions are @p storyData.
@@ -218,6 +222,7 @@ namespace {
         return "// The Peacock plugin of " + campaign.modId + ", exported from NavKit.\n" +
             R"(const { log, LogLevel } = require("@peacockproject/core/loggingInterop")
 const { getVersionedConfig } = require("@peacockproject/core/configSwizzleManager")
+const { getUserData } = require("@peacockproject/core/databaseHandler")
 
 module.exports = function navKitCampaignPlugin(controller) {
 	controller.addMission()" +
@@ -232,7 +237,15 @@ module.exports = function navKitCampaignPlugin(controller) {
             "] = " + location(campaign, true) + "\n\tcontroller.missionsInLocations[" + child + "] = [" + id + R"(]
 	const userDefault = getVersionedConfig("UserDefault", "h3", false)
 	userDefault.Extensions.progression.Locations[)" +
-            parent + R"(] = { Xp: 0, Level: 0, PreviouslySeenXp: 0 }
+            parent + R"(] = { Xp: 0, Level: 1, PreviouslySeenXp: 0 }
+	// A profile from before the mod doesn't have the location, without which Peacock doesn't count its challenges.
+	controller.hooks.onUserLogin.tap()" +
+            quoted(campaign.modId) + R"(, (gameVersion, userId) => {
+		if (gameVersion === "h3") {
+			getUserData(userId, gameVersion).Extensions.progression.Locations[)" +
+            parent + R"(] ??= { Xp: 0, Level: 1, PreviouslySeenXp: 0 }
+		}
+	})
 	controller.hooks.contributeCampaigns.tap()" +
             quoted(campaign.modId) +
             R"(, (campaigns, genSingleMissionFunc, genSingleVideoFunc, gameVersion) => {
@@ -264,7 +277,15 @@ namespace GlacierCampaign {
     }
 
     GlacierBrick::Mission mission(const Campaign& campaign) {
-        return {idOf(campaign, "entrance"), idOf(campaign, "exit"), planningHash(campaign)};
+        GlacierBrick::Mission mission{idOf(campaign, "entrance"), {}, planningHash(campaign)};
+        if (campaign.exits.empty()) {
+            mission.exits.push_back({idOf(campaign, "exit"), "Exit", GlacierBrick::exitTransform(campaign.start)});
+        }
+        for (size_t index = 0; index < campaign.exits.size(); ++index) {
+            mission.exits.push_back({idOf(campaign, "exit" + (index == 0 ? "" : std::to_string(index + 1))),
+                campaign.exits[index].name, GlacierBrick::exitTransform(campaign.exits[index])});
+        }
+        return mission;
     }
 
     std::string pictureFolder(const Campaign& campaign) {

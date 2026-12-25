@@ -43,8 +43,10 @@ namespace GlacierCampaign {
         std::vector<GlacierBrick::Npc> others;
         /// What of theirs the mod itself has.
         std::vector<GlacierBrick::Outfit> outfits;
-        /// Where 47 starts, and leaves.
+        /// Where 47 starts.
         Json::PfSeedPoint start;
+        /// Where he can leave. Without any, he leaves where he came in, the one place that is surely in his reach.
+        std::vector<Json::Exit> exits;
         /// The names of the pictures that there are. The game's own takes the place of any other.
         std::set<std::string> pictures;
         /// The scene's PRIMs that are not to be seen in the pictures.

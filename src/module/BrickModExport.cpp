@@ -1,5 +1,6 @@
 #include "../../include/NavKit/module/BrickModExport.h"
 
+#include "../../include/NavKit/adapter/RecastAdapter.h"
 #include "../../include/NavKit/module/BrickExport.h"
 #include "../../include/NavKit/module/Crmd.h"
 #include "../../include/NavKit/module/Gui.h"
@@ -795,6 +796,32 @@ std::vector<Json::Mesh> BrickModExport::meshesToExport(
     return meshes;
 }
 
+namespace {
+    /// Where 47 stands to leave by @p exit: on its +X side, as the exit itself can be in a door or a wall.
+    Json::Vec3 standingPlace(const Json::Exit& exit) {
+        constexpr float reach = 0.8f;
+        const Json::Transform& at = exit.transform;
+        return {at.t.x + at.x.x * reach, at.t.y + at.x.y * reach, at.t.z + at.x.z * reach};
+    }
+} // namespace
+
+bool BrickModExport::isInLoadedPart(const Json::Vec3& foot, const std::vector<Json::Mesh>& meshes) {
+    // In Rosewood, those of the loaded part have 12 or more within 5 m, and the others up to 4, such as elevator doors.
+    constexpr float reach = 5.0f;
+    constexpr std::ptrdiff_t fewest = 5;
+    return std::ranges::count_if(meshes, [&foot](const Json::Mesh& mesh) {
+        const Json::Vec3& at = mesh.entity.position;
+        return std::hypot(at.x - foot.x, at.y - foot.y, at.z - foot.z) <= reach;
+    }) >= fewest;
+}
+
+std::vector<Json::Exit> BrickModExport::exitsAmong(const std::vector<Json::Exit>& exits, const HasFloor& hasFloor) {
+    std::vector<Json::Exit> found;
+    std::ranges::copy_if(exits, std::back_inserter(found),
+        [&hasFloor](const Json::Exit& exit) { return hasFloor(standingPlace(exit)); });
+    return found;
+}
+
 BrickModExport::Outfits BrickModExport::writeOutfits(const std::vector<Json::Mesh>& meshes, const PrimResources& prims,
     const std::string& targetGame, const std::filesystem::path& content, const std::string& workName) const {
     Outfits outfits;
@@ -908,7 +935,7 @@ std::vector<GlacierBrick::Npc> BrickModExport::takeTargets(
 
 BrickModExport::People BrickModExport::takePeople(std::vector<Json::Mesh>& meshes,
     const std::set<std::string>& riggedPrims, const std::vector<Json::Actor>& actors,
-    const std::map<std::string, Dressed>& dressed) {
+    const std::map<std::string, Dressed>& dressed, const HasFloor& hasFloor) {
     People people;
     // The PRIM of each person who has an outfit made of it, by their entity.
     std::map<std::string, std::string> primOf;
@@ -944,6 +971,10 @@ BrickModExport::People BrickModExport::takePeople(std::vector<Json::Mesh>& meshe
     for (const Json::Actor& actor : actors) {
         ids.insert(upper(actor.id));
         if (!actor.alive) {
+            continue;
+        }
+        if (hasFloor ? !hasFloor(actor.transform.t) : !isInLoadedPart(actor.transform.t, meshes)) {
+            ++people.elsewhere;
             continue;
         }
         const bool isTarget = isMarked ? actor.isTarget : hasWord(actor.name, "TARGET");
@@ -1080,12 +1111,32 @@ BrickModExport::Exported BrickModExport::exportMod(
 
     writeCrowdMaps(brick.crowds, targetGame, content, name, resources, exported);
 
+    // The GLB of only what is in the include box has no floor outside it, and one of another scene has none anywhere.
+    const Scene& scene = Scene::getInstance();
+    const auto standsOnGlb = [](const auto& one) {
+        const Json::Vec3& foot = one.transform.t;
+        return RecastAdapter::getInstance().hasFloor({foot.x, foot.y, foot.z});
+    };
+    HasFloor hasFloor = [&brick](const Json::Vec3& foot) { return isInLoadedPart(foot, brick.meshes); };
+    if (!(SceneMesh::getInstance().filterToIncludeBox && brick.includeBox) &&
+        (std::ranges::any_of(scene.actors, standsOnGlb) || std::ranges::any_of(scene.exits, standsOnGlb))) {
+        hasFloor = [](const Json::Vec3& foot) {
+            return RecastAdapter::getInstance().hasFloor({foot.x, foot.y, foot.z});
+        };
+    }
+
     People people;
     if (*sourceGame == Scene::GAME_HMA) {
         Outfits outfits = writeOutfits(brick.meshes, prims, targetGame, content, GlacierBrick::fileName(name));
         exported.warnings.insert(exported.warnings.end(), outfits.warnings.begin(), outfits.warnings.end());
         exported.outfits = outfits.dressed.size();
-        people = takePeople(brick.meshes, resources.riggedPrims, Scene::getInstance().actors, outfits.dressed);
+        people =
+            takePeople(brick.meshes, resources.riggedPrims, Scene::getInstance().actors, outfits.dressed, hasFloor);
+        if (people.elsewhere > 0) {
+            exported.warnings.push_back(std::to_string(people.elsewhere) +
+                " people are in parts of the mission that weren't loaded, where the mod has no floor, so they are left "
+                "out. Extract the whole mission to have them.");
+        }
         brick.npcs = people.targets;
         brick.npcs.insert(brick.npcs.end(), people.others.begin(), people.others.end());
         if (!people.outfits.empty()) {
@@ -1131,6 +1182,14 @@ BrickModExport::Exported BrickModExport::exportMod(
         GlacierBrick::heroStart(brick).value_or(Json::PfSeedPoint{}), {}};
     if (!GlacierBrick::heroStart(brick) && brick.includeBox) {
         campaign.start.pos = brick.includeBox->pos; // as the brick has it
+    }
+    campaign.exits = exitsAmong(Scene::getInstance().exits, hasFloor);
+    exported.exits = campaign.exits.size();
+    if (campaign.exits.empty() && *sourceGame == Scene::GAME_HMA) {
+        exported.warnings.emplace_back(Scene::getInstance().exits.empty()
+                ? "The scene has no exits, so 47 leaves where he starts. Extract it again with a NavKitSDKMod later "
+                  "than v1.11.1 to have the level's own."
+                : "None of the level's exits are in this part of the mission, so 47 leaves where he starts.");
     }
     campaign.hiddenPrims = resources.hiddenPrims;
     brick.mission = GlacierCampaign::mission(campaign);

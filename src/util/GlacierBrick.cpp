@@ -884,14 +884,28 @@ namespace GlacierBrick {
     }
 
     std::string planningTransform(const Json::PfSeedPoint& point) {
-        const Placement placement = placementOf(point.pos, point.rotation);
+        return planningTransform(exitTransform(point));
+    }
+
+    std::string planningTransform(const Json::Transform& transform) {
         std::string text;
-        for (int axis = 0; axis < 3; ++axis) {
-            for (int row = 0; row < 3; ++row) {
-                text += number(placement.rotation[axis][row]) + ", ";
-            }
+        for (const Json::Vec3* axis : {&transform.x, &transform.y, &transform.z}) {
+            text += number(axis->x) + ", " + number(axis->y) + ", " + number(axis->z) + ", ";
         }
-        return text + number(point.pos.x) + ", " + number(point.pos.y) + ", " + number(point.pos.z);
+        return text + number(transform.t.x) + ", " + number(transform.t.y) + ", " + number(transform.t.z);
+    }
+
+    Json::Transform exitTransform(const Json::Exit& exit) {
+        const Json::Transform& from = exit.transform;
+        return {from.y, {-from.x.x, -from.x.y, -from.x.z}, from.z, from.t};
+    }
+
+    Json::Transform exitTransform(const Json::PfSeedPoint& start) {
+        const glm::mat3 rotation = rotationMatrix(start.rotation);
+        const auto axis = [&rotation](const int index) {
+            return Json::Vec3{rotation[index].x, rotation[index].y, rotation[index].z};
+        };
+        return {axis(0), axis(1), axis(2), start.pos};
     }
 
     Json::Crowd crowdWithEveryoneInGroups(Json::Crowd crowd) {
@@ -1414,7 +1428,6 @@ namespace GlacierBrick {
 
         // Crowds, with their crowd maps. The actors and flows of a HITMAN 3 scene's are for the brick's author to add;
         // a Hitman: Absolution scene says who is in its crowds.
-        std::map<std::string, std::string> crowdAnimations;
         const auto useOfGame = [&result](const std::string& resource) {
             if (std::ranges::find(result.gameResources, resource) == result.gameResources.end()) {
                 result.gameResources.push_back(resource);
@@ -1429,27 +1442,24 @@ namespace GlacierBrick {
             entities.push_back(std::move(entity));
             return entities.back().id;
         };
-        // The entity with the animations of the crowds' men or women.
-        const auto animationsOf = [&](const CrowdAnimations& animations) {
-            std::string& id = crowdAnimations[animations.name];
-            if (id.empty()) {
-                const std::string key = std::string("crowdanimations:") + animations.name;
-                const std::string who = std::string("Crowd ") + animations.name;
-                const std::string base = addFromTemplate(key + ":base", who + " Animations", animations.base, {});
-                const std::string activities =
-                    addFromTemplate(key + ":activities", who + " Activities", animations.activities, {});
-                BrickEntity entity{ids.take({}, key), NPCS_FOLDER, who,
-                    moduleFactory("zanimationlibrarycomposite", scene.game),
-                    moduleBlueprint("zanimationlibrarycomposite", scene.game)};
-                entity.properties = {{"m_libraries", "TArray<SEntityTemplateReference>",
-                                         "[" + quoted(base) + R"(,{"ref":)" + quoted(activities) +
-                                             R"(,"exposedEntity":"m_aAnimations"}])"},
-                    resourceProperty("m_rigResourceID", CROWD_RIG)};
-                useOfGame(CROWD_RIG);
-                id = entity.id;
-                entities.push_back(std::move(entity));
-            }
-            return id;
+        // The entity with the animations of a crowd's men or women. HITMAN crashes when two crowds share one.
+        const auto addAnimations = [&](const std::string& crowdKey, const std::string& crowdName,
+                                       const CrowdAnimations& animations) {
+            const std::string key = crowdKey + ":animations:" + animations.name;
+            const std::string who = crowdName + " " + animations.name;
+            const std::string base = addFromTemplate(key + ":base", who + " Animations", animations.base, {});
+            const std::string activities =
+                addFromTemplate(key + ":activities", who + " Activities", animations.activities, {});
+            BrickEntity entity{ids.take({}, key), NPCS_FOLDER, who,
+                moduleFactory("zanimationlibrarycomposite", scene.game),
+                moduleBlueprint("zanimationlibrarycomposite", scene.game)};
+            entity.properties = {
+                {"m_libraries", "TArray<SEntityTemplateReference>",
+                    "[" + quoted(base) + R"(,{"ref":)" + quoted(activities) + R"(,"exposedEntity":"m_aAnimations"}])"},
+                resourceProperty("m_rigResourceID", CROWD_RIG)};
+            useOfGame(CROWD_RIG);
+            entities.push_back(std::move(entity));
+            return entities.back().id;
         };
         const auto populate = [&](const Json::Crowd& crowd, BrickEntity& entity) {
             const std::string key = "crowd:" + entity.id;
@@ -1459,11 +1469,15 @@ namespace GlacierBrick {
             const size_t men = menInCrowd(crowd);
             const size_t women = std::min(CROWD_CHARACTER_COUNT - men, std::size(CROWD_WOMEN));
             const auto addActors = [&](const char* const* characters, const size_t count, const CrowdAnimations& how) {
+                if (count == 0) {
+                    return;
+                }
+                const std::string animations = addAnimations(key, entity.name, how);
                 for (size_t index = 0; index < count; ++index) {
                     const std::string character = characters[index];
                     actors.push_back(addFromTemplate(key + ":" + character, entity.name + " " + character,
                         CROWD_CHARACTERS + character + ".entitytemplate]",
-                        {referenceProperty("m_animationLibrary", animationsOf(how))}));
+                        {referenceProperty("m_animationLibrary", animations)}));
                 }
             };
             addActors(CROWD_MEN, men, MEN_ANIMATIONS);
@@ -1693,18 +1707,20 @@ namespace GlacierBrick {
             }
             entities.push_back(std::move(spawn));
             if (scene.mission) {
-                // 47 leaves where he came in, the one place that is surely in his reach.
-                const std::string exitId = ids.take({}, "exit");
-                BrickEntity exit{exitId, EXITS_FOLDER, "Exit", assemblyTemplate(EXIT_TEMPLATE, "pc_entitytype"),
-                    assemblyTemplate(EXIT_TEMPLATE, "pc_entityblueprint")};
-                exit.properties = {transformProperty(start), guidProperty("m_sId", scene.mission->exitId),
-                    boolProperty("Show3dExitSpatial", true),
-                    transformProperty({glm::mat3(1.0f), {0.07f, -0.82f, -0.34f}}, "m_mTransforminteraction"),
-                    transformProperty({glm::mat3(1.0f), {0.0f, 0.0f, 1.27f}}, "m_mTransformprompt"),
-                    transformProperty({glm::mat3(1.0f), {0.0f, 0.0f, 1.62f}}, "m_mTransformexiticon"),
-                    referenceProperty("m_eidParent", ROOT_ID, true)};
-                exit.extra = R"(,"events":{"ExitActivated":{"Manual_Exit_Trigger":[)" + quoted(exitId) + "]}}";
-                entities.push_back(std::move(exit));
+                for (size_t index = 0; index < scene.mission->exits.size(); ++index) {
+                    const Exit& way = scene.mission->exits[index];
+                    BrickEntity exit{ids.take({}, "exit" + (index == 0 ? "" : ":" + std::to_string(index))),
+                        EXITS_FOLDER, displayName(way.name, "Exit"), assemblyTemplate(EXIT_TEMPLATE, "pc_entitytype"),
+                        assemblyTemplate(EXIT_TEMPLATE, "pc_entityblueprint")};
+                    // The game opens it once the objectives are met.
+                    exit.properties = {transformProperty(placementOf(way.transform)), guidProperty("m_sId", way.id),
+                        boolProperty("Show3dExitSpatial", true),
+                        // There may be something in the way of standing right in front of it.
+                        boolProperty("m_bCanBeOperatedFromAnyAngle", true),
+                        transformProperty({glm::mat3(1.0f), {0.0f, 0.0f, 1.62f}}, "m_mTransformexiticon"),
+                        referenceProperty("m_eidParent", ROOT_ID, true)};
+                    entities.push_back(std::move(exit));
+                }
                 BrickEntity map{ids.take({}, "menumap"), MAPS_FOLDER, "MenuMap",
                     assemblyTemplate(MENU_MAP_TEMPLATE, "pc_entitytype"),
                     assemblyTemplate(MENU_MAP_TEMPLATE, "pc_entityblueprint")};

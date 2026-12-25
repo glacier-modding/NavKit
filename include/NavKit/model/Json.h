@@ -778,6 +778,26 @@ namespace Json {
         std::vector<Actor> actors{};
     };
 
+    // A way out of Hitman: Absolution's mission. It is at the foot of a door or whatever 47 leaves by, and he stands on
+    // its +x side.
+    class Exit : public CrowdEntityIdentity {
+    public:
+        Transform transform{};
+
+        void readJson(simdjson::ondemand::object json);
+
+        void writeJson(std::ostream& f) const;
+    };
+
+    class Exits {
+    public:
+        Exits() = default;
+
+        explicit Exits(simdjson::ondemand::array exitsJson);
+
+        std::vector<Exit> exits{};
+    };
+
     // A ZTerrainEntity of 007 First Light: a landscape that is no mesh but a grid of heights, centred on the entity.
     class Terrain : public CrowdEntityIdentity {
     public:

@@ -52,6 +52,8 @@ namespace {
         /// The HITMAN 3 install that the scene is played in, as a HITMAN 3 mod; empty to only write the mod, to the
         /// folder "mod" of the output.
         std::filesystem::path hitman3Directory;
+        /// The name of the HITMAN 3 mod.
+        std::string modName = "Absolution";
         /// The Recast cell size of the NMSH build.
         float cellSize = absolutionCellSize;
         /// Build the GLB from the install's ALOCs, rather than from its PRIMs.
@@ -104,6 +106,8 @@ namespace {
                 arguments.extractOnly = true;
             } else if (readOption(argc, argv, index, "--hitman3", value)) {
                 arguments.hitman3Directory = std::filesystem::u8path(value);
+            } else if (readOption(argc, argv, index, "--mod-name", value)) {
+                arguments.modName = value;
             } else if (readOption(argc, argv, index, "--scene", value)) {
                 arguments.scenePath = value;
             } else if (readOption(argc, argv, index, "--extracted", value)) {
@@ -230,7 +234,7 @@ namespace {
         // The mod has the level's own navmesh and AIRG, which the export reads from the install when none are loaded.
         Navp::getInstance().clear();
         Airg::getInstance().clear();
-        constexpr const char* modName = "Absolution";
+        const std::string& modName = arguments.modName;
         if (arguments.hitman3Directory.empty()) {
             BrickModChecks::exportMod(outputDirectory / "mod", modName);
             size_t rooms = 0;
