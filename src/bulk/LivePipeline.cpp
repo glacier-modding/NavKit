@@ -1027,8 +1027,7 @@ namespace NavKit::LivePipeline {
                     });
                 require(pollResult == 0, connectionLost);
             }
-            require(problem.empty(),
-                "NavKitSDKMod could not show a view: " + problem + " It needs a version later than v1.11.1.");
+            require(problem.empty(), "NavKitSDKMod could not show a view: " + problem + " It needs v1.12.0 or later.");
             require(done, "NavKitSDKMod did not show a view in time.");
         }
     } // namespace

@@ -1309,7 +1309,7 @@ BrickModExport::Exported BrickModExport::exportMod(
     if (*sourceGame == Scene::GAME_HMA && brick.usables.empty()) {
         exported.warnings.emplace_back(
             "The scene has no closets, body containers or doors that 47 can use. If its level has them, extract it "
-            "again with a NavKitSDKMod later than v1.11.1, which also leaves out what people carry.");
+            "again with NavKitSDKMod v1.12.0 or later, which also leaves out what people carry.");
     }
     brick.lights = Scene::getInstance().lights;
     brick.turnGates = *sourceGame == Scene::GAME_KNT;
@@ -1440,8 +1440,8 @@ BrickModExport::Exported BrickModExport::exportMod(
         exported.acts = resources.acts.size();
         if (scene.behaviors.empty() && !brick.npcs.empty()) {
             exported.warnings.emplace_back(
-                "The scene doesn't say what its people do, so they only stand. Extract it again with a NavKitSDKMod "
-                "later than v1.11.1 to have it.");
+                "The scene doesn't say what its people do, so they only stand. Extract it again with NavKitSDKMod "
+                "v1.12.0 or later to have it.");
         }
         if (!scene.postfilters.empty()) {
             brick.postfilter = scene.postfilters.front();
@@ -1494,8 +1494,8 @@ BrickModExport::Exported BrickModExport::exportMod(
     exported.exits = campaign.exits.size();
     if (campaign.exits.empty() && *sourceGame == Scene::GAME_HMA) {
         exported.warnings.emplace_back(Scene::getInstance().exits.empty()
-                ? "The scene has no exits, so 47 leaves where he starts. Extract it again with a NavKitSDKMod later "
-                  "than v1.11.1 to have the level's own."
+                ? "The scene has no exits, so 47 leaves where he starts. Extract it again with NavKitSDKMod v1.12.0 "
+                  "or later to have the level's own."
                 : "None of the level's exits are in this part of the mission, so 47 leaves where he starts.");
     }
     campaign.hiddenPrims = resources.hiddenPrims;
