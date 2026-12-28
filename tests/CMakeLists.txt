@@ -22,6 +22,10 @@ add_executable(NavKitTests
 target_link_libraries(NavKitTests PRIVATE
         NavKitLib
 )
+if(MSVC)
+    # A debug build of domain_tests.cpp has more sections than an object file otherwise holds.
+    target_compile_options(NavKitTests PRIVATE /bigobj)
+endif()
 
 # The NavKit Bulk Generation Tool's logic that runs without HITMAN or Blender.
 add_executable(BulkGenerationTests
