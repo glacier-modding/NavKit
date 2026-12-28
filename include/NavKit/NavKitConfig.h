@@ -1,4 +1,4 @@
 ﻿#define NavKit_VERSION_MAJOR "4"
-#define NavKit_VERSION_MINOR "15"
-#define NavKit_VERSION_PATCH "1"
+#define NavKit_VERSION_MINOR "16"
+#define NavKit_VERSION_PATCH "0"
 #define NavKitSDKMod_VERSION "v1.12.0"
