@@ -78,7 +78,8 @@ public:
     void writeAirg(const std::filesystem::path& p_AirgPath) const;
 
     /// Reads an AIRG of HITMAN 3, or of Hitman: Absolution, which has no layers, dead ends or vision data: it keeps a
-    /// bit for every pair of waypoints that see each other, crouched and standing.
+    /// bit for every pair of waypoints that see each other, crouched and standing. Also reads one of the Hitman (2016)
+    /// Alpha, which is HITMAN 3's without dead ends.
     void readAirg(const std::filesystem::path& p_AirgPath);
 
     std::vector<uint8_t> getWaypointVisionData(int waypointIndex) const;

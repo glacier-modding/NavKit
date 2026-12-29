@@ -37,7 +37,7 @@ void Rpkg::initExtractionData() {
         extractionDataInitInProgress = false;
         return;
     }
-    const std::string retailFolder = (hitmanPath / "Retail").string();
+    const std::string scanFolder = (gameVersion == GAME_HM2016_ALPHA ? hitmanPath : hitmanPath / "Retail").string();
     Logger::log(NK_INFO, "Checking Hitman Platform.");
     // This runs on the background worker, where an exception would end NavKit.
     try {
@@ -132,7 +132,10 @@ void Rpkg::initExtractionData() {
             Logger::log(NK_INFO, "Done reading filtered hash list.");
         });
 
-        partitionManager = scan_packages(retailFolder.c_str(), gameVersion.c_str(), Logger::rustLogCallback);
+        partitionManager = scan_packages(scanFolder.c_str(), gameVersion.c_str(), Logger::rustLogCallback);
+        if (partitionManager == nullptr) {
+            throw std::runtime_error("The packages could not be scanned. The log has the reason.");
+        }
         extractionDataInitComplete = true;
         Logger::log(NK_INFO, "Done scanning resource packages.");
 
@@ -310,6 +313,12 @@ bool Rpkg::isFirstLightFolder(const std::filesystem::path& folder) {
     return std::filesystem::is_regular_file(folder / "Retail" / "007FirstLight.exe", error);
 }
 
+bool Rpkg::isHitman2016AlphaFolder(const std::filesystem::path& folder) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(folder / "hitman5.dll", error) &&
+        std::filesystem::is_regular_file(folder / "Runtime" / "chunk0.rpkg", error);
+}
+
 std::filesystem::path Rpkg::gameFolder() {
     const NavKitSettings& settings = NavKitSettings::getInstance();
     return std::filesystem::u8path(gameVersion == GAME_KNT ? settings.firstLightFolder : settings.hitmanFolder);
@@ -317,6 +326,10 @@ std::filesystem::path Rpkg::gameFolder() {
 
 void Rpkg::useGame(const std::string& game) {
     if ((game != GAME_HM3 && game != GAME_KNT) || game == gameVersion) {
+        return;
+    }
+    if (game == GAME_HM3 && gameVersion == GAME_HM2016_ALPHA) {
+        // The Hitman Directory has the Alpha, so there are no HITMAN 3 packages to switch to.
         return;
     }
     if (game == GAME_KNT && !NavKitSettings::getInstance().hasFirstLightFolder()) {
@@ -332,6 +345,11 @@ void Rpkg::useGame(const std::string& game) {
 }
 
 void Rpkg::rescan() {
+    // Wait for a scan in progress, which reads gameVersion, before changing it.
+    backgroundWorker.reset();
+    if (gameVersion != GAME_KNT) {
+        gameVersion = isHitman2016AlphaFolder(gameFolder()) ? GAME_HM2016_ALPHA : GAME_HM3;
+    }
     extractionDataInitComplete = false;
     extractionDataInitInProgress = true;
     backgroundWorker.emplace(&Rpkg::initExtractionData);
@@ -348,6 +366,10 @@ void Rpkg::checkHitmanVersion() {
         } else {
             Logger::log(NK_INFO, "Detected game: 007 First Light.");
         }
+        return;
+    }
+    if (gameVersion == GAME_HM2016_ALPHA) {
+        Logger::log(NK_INFO, "Detected game: Hitman (2016) Alpha.");
         return;
     }
     const NavKitSettings& navKitSettings = NavKitSettings::getInstance();

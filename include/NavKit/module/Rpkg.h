@@ -22,19 +22,25 @@ public:
     /// Whether @p folder is a 007 First Light install: its Retail folder has 007FirstLight.exe.
     static bool isFirstLightFolder(const std::filesystem::path& folder);
 
+    /// Whether @p folder is an install of the Hitman (2016) Alpha, which has no Retail folder: hitman5.dll is beside
+    /// its Runtime folder.
+    static bool isHitman2016AlphaFolder(const std::filesystem::path& folder);
+
     /// The install whose packages are scanned: the First Light Directory setting while gameVersion is GAME_KNT,
-    /// otherwise the Hitman Directory.
+    /// otherwise the Hitman Directory, which can be an install of HITMAN 3 or of the Hitman (2016) Alpha.
     static std::filesystem::path gameFolder();
 
     /// Scans the packages of the game a loaded scene is from, GAME_HM3 or GAME_KNT, when they are not the ones
     /// scanned. Any other game, such as Hitman: Absolution, which has no RPKG files, changes nothing.
     static void useGame(const std::string& game);
 
-    /// Scans the packages of gameFolder() again, in the background.
+    /// Scans the packages of gameFolder() again, in the background. Unless gameVersion is GAME_KNT, sets it to the game
+    /// that the Hitman Directory has: GAME_HM3 or GAME_HM2016_ALPHA.
     static void rescan();
 
     static inline const std::string GAME_HM3 = "HM3";
     static inline const std::string GAME_KNT = "KNT";
+    static inline const std::string GAME_HM2016_ALPHA = "HM2016ALPHA";
 
     static bool canExtract();
 

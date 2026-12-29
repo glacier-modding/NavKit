@@ -6386,6 +6386,69 @@ namespace {
         std::filesystem::remove_all(output);
     }
 
+    /// Scans the resource packages of a Hitman (2016) Alpha install that is set as the Hitman Directory, and extracts
+    /// and loads its navmeshes (NAVP) and reasoning grids (AIRG).
+    void testHitman2016AlphaGameFiles(const std::filesystem::path& alphaFolder) {
+        check(Rpkg::isHitman2016AlphaFolder(alphaFolder),
+            "NAVKIT_HITMAN_ALPHA_FOLDER should hold hitman5.dll and Runtime/chunk0.rpkg");
+        NavKitSettings& settings = NavKitSettings::getInstance();
+        const std::string originalHitmanFolder = settings.hitmanFolder;
+        const std::string originalGameVersion = Rpkg::gameVersion;
+        PartitionManager* const originalPartitionManager = Rpkg::partitionManager;
+        const bool originalComplete = Rpkg::extractionDataInitComplete;
+        const std::filesystem::path output = uniqueTestFolder("navkit-hitman-alpha");
+        settings.hitmanFolder = alphaFolder.string();
+        Rpkg::gameVersion = Rpkg::GAME_HM3;
+        Rpkg::partitionManager = nullptr;
+        Rpkg::rescan();
+        Rpkg::backgroundWorker.reset();
+        check(Rpkg::gameVersion == Rpkg::GAME_HM2016_ALPHA, "The Alpha should be recognized in the Hitman Directory");
+        const bool scanned = Rpkg::canExtract() && Rpkg::partitionManager != nullptr;
+        check(scanned, "The Alpha's packages should be scanned (this needs a navkit-rpkg-lib that reads HM2016ALPHA)");
+
+        if (scanned) {
+            const auto extract = [&output](const std::string& type) {
+                const std::set<std::string> found = Rpkg::resourceHashesInRpkgs(type);
+                check(!found.empty(), "The Alpha should have " + type + " resources");
+                check(Rpkg::extractResourcesFromRpkgs({found.begin(), found.end()}, type, output) == 0,
+                    "The Alpha's " + type + "s should be extracted");
+                return found;
+            };
+            const std::set<std::string> navps = extract("NAVP");
+            for (const std::string& hash : navps) {
+                const NavPower::NavMesh navMesh =
+                    NavWeakness::LoadNavMeshFromBinary((output / (hash + ".NAVP")).string().c_str());
+                check(Navp::getTotalAreaCount(&navMesh) > 0, hash + ".NAVP should have areas");
+            }
+            const std::set<std::string> airgs = extract("AIRG");
+            for (const std::string& hash : airgs) {
+                ReasoningGrid grid;
+                grid.readAirg(output / (hash + ".AIRG"));
+                check(!grid.m_WaypointList.empty() && grid.m_WaypointList.size() == grid.m_nNodeCount,
+                    hash + ".AIRG should have its waypoints");
+                const std::optional<WaypointVisibility> self = grid.getVisibility(0, 0);
+                check(self && self->high, hash + ".AIRG's first waypoint should see itself");
+                grid.writeAirg(output / (hash + "_saved.AIRG"));
+                ReasoningGrid saved;
+                saved.readAirg(output / (hash + "_saved.AIRG"));
+                check(saved.m_WaypointList.size() == grid.m_WaypointList.size() &&
+                        saved.m_pVisibilityData == grid.m_pVisibilityData,
+                    hash + ".AIRG should save and load back");
+            }
+            std::cout << "  " << navps.size() << " NAVPs and " << airgs.size() << " AIRGs extracted and loaded"
+                      << std::endl;
+        }
+
+        if (Rpkg::partitionManager != nullptr) {
+            free_partition_manager(Rpkg::partitionManager);
+        }
+        Rpkg::partitionManager = originalPartitionManager;
+        Rpkg::extractionDataInitComplete = originalComplete;
+        Rpkg::gameVersion = originalGameVersion;
+        settings.hitmanFolder = originalHitmanFolder;
+        std::filesystem::remove_all(output);
+    }
+
     /// Scans a 007 First Light install's resource packages as NavKit does while a First Light scene is loaded, extracts
     /// its collision meshes (ALOC), and loads and saves its navmeshes (NAVP).
     void testFirstLightGameFiles(const std::filesystem::path& firstLightFolder) {
@@ -6515,6 +6578,19 @@ namespace {
         check(Rpkg::gameFolder() == gameFolder, "First Light packages come from the First Light folder");
         Rpkg::useGame(Scene::GAME_HMA);
         check(Rpkg::gameVersion == Rpkg::GAME_KNT, "An Absolution scene should not change the packages scanned");
+        // The Hitman (2016) Alpha has no Retail folder, and takes the place of HITMAN 3 in the Hitman Directory.
+        const std::filesystem::path alphaFolder = gameFolder / "alpha";
+        std::filesystem::create_directories(alphaFolder / "Runtime");
+        std::ofstream(alphaFolder / "Runtime" / "chunk0.rpkg").put('x');
+        check(!Rpkg::isHitman2016AlphaFolder(alphaFolder), "Packages alone are not an Alpha install");
+        std::ofstream(alphaFolder / "hitman5.dll").put('x');
+        check(Rpkg::isHitman2016AlphaFolder(alphaFolder), "A folder with hitman5.dll and packages is an Alpha install");
+        check(!Rpkg::isHitman2016AlphaFolder(gameFolder), "A HITMAN 3 install is not an Alpha install");
+        gameSettings.hitmanFolder = alphaFolder.string();
+        Rpkg::gameVersion = Rpkg::GAME_HM2016_ALPHA;
+        check(Rpkg::gameFolder() == alphaFolder, "Alpha packages come from the Hitman folder");
+        Rpkg::useGame(Scene::GAME_HM3);
+        check(Rpkg::gameVersion == Rpkg::GAME_HM2016_ALPHA, "A HITMAN 3 scene should not rescan the Alpha as HITMAN 3");
         // A folder that is not a Windows HITMAN install, such as the macOS one, has no HITMAN3.exe to hash.
         const std::filesystem::path otherInstall = gameFolder / "other";
         std::filesystem::create_directories(otherInstall / "Retail");
@@ -7812,6 +7888,12 @@ void runDomainTests() {
             [firstLightFolder] { testFirstLightGameFiles(std::filesystem::u8path(firstLightFolder)); });
     } else {
         std::cout << "[skip] First Light install tests (need NAVKIT_FIRST_LIGHT_FOLDER)" << std::endl;
+    }
+    if (const char* alphaFolder = std::getenv("NAVKIT_HITMAN_ALPHA_FOLDER")) {
+        run("Hitman (2016) Alpha navmeshes and reasoning grids extract and load",
+            [alphaFolder] { testHitman2016AlphaGameFiles(std::filesystem::u8path(alphaFolder)); });
+    } else {
+        std::cout << "[skip] Hitman (2016) Alpha install tests (need NAVKIT_HITMAN_ALPHA_FOLDER)" << std::endl;
     }
     run("Marker handles arbitrary mesh names", testMarkerObjectNames);
     run("GLB objects are named by node", testGlbObjectsAreNamedByNode);

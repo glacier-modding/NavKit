@@ -20,7 +20,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_TESTING "Build the tests" OFF)
-set(NAVKIT_RPKG_LIB_VERSION "v1.12.0")
+set(NAVKIT_RPKG_LIB_VERSION "v1.13.0")
 # The NavKitSDKMod release that this NavKit version works with. The updater tells users to install it when it changes:
 # https://github.com/glacier-modding/NavKitSDKMod/releases
 set(NAVKIT_SDK_MOD_VERSION "v1.12.0")

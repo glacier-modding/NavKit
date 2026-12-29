@@ -274,7 +274,7 @@ void NavKitSettings::setHitmanFolder(const std::string& folderName, const bool s
         }
         hitmanFolder = folderName;
         Logger::log(NK_INFO, ("Setting Hitman folder to: " + hitmanFolder).c_str());
-        if (shouldReinitExtractionData && scanRpkgFiles && Rpkg::gameVersion == Rpkg::GAME_HM3) {
+        if (shouldReinitExtractionData && scanRpkgFiles && Rpkg::gameVersion != Rpkg::GAME_KNT) {
             Rpkg::rescan();
         }
     } else {

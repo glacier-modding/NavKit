@@ -51,10 +51,11 @@ namespace {
         }
     }
 
-    std::filesystem::path writeBin1Fixture() {
+    /// An AIRG of HITMAN 3, or of the Hitman (2016) Alpha, whose root ends before the dead-end data.
+    std::filesystem::path writeBin1Fixture(const bool alpha = false) {
         constexpr size_t headerSize = 0x10;
         constexpr size_t rootOffset = headerSize;
-        std::vector<uint8_t> bytes(headerSize + 0xd0, 0);
+        std::vector<uint8_t> bytes(headerSize + (alpha ? 0xb0 : 0xd0), 0);
         std::memcpy(bytes.data(), "BIN1", 4);
         bytes[4] = 0;
         bytes[5] = 0x10;
@@ -100,10 +101,14 @@ namespace {
         writeLittle(bytes, rootOffset + 0x84, 10.0f);
         writeLittle(bytes, rootOffset + 0x88, int32_t{11});
         writeLittle(bytes, rootOffset + 0x90, uint32_t{1});
-        writeLittle(bytes, rootOffset + 0xc8, uint32_t{1});
+        if (!alpha) {
+            writeLittle(bytes, rootOffset + 0xc8, uint32_t{1});
+        }
 
         appendArray({27, 28}, rootOffset + 0x98);
-        appendArray({17, 18}, rootOffset + 0xb0);
+        if (!alpha) {
+            appendArray({17, 18}, rootOffset + 0xb0);
+        }
         const uint32_t coreSize = static_cast<uint32_t>(bytes.size() - headerSize);
         bytes[8] = static_cast<uint8_t>(coreSize >> 24);
         bytes[9] = static_cast<uint8_t>(coreSize >> 16);
@@ -233,6 +238,30 @@ namespace {
         require(grid.m_pVisibilityData == std::vector<uint8_t>({27, 28}), "BIN1 visibility data was not read");
         require(grid.m_WaypointList[0].nNeighbors[2] == 2, "BIN1 waypoint neighbors were not read");
         require(grid.m_WaypointList[0].nLayerIndex == -26, "BIN1 waypoint layer index was not read");
+    }
+
+    void testAlphaBin1Airg() {
+        ReasoningGrid grid;
+        const std::filesystem::path path = writeBin1Fixture(true);
+        grid.readAirg(path);
+
+        const auto check = [](const ReasoningGrid& alpha) {
+            require(alpha.m_WaypointList.size() == 1, "Alpha waypoint count was not read");
+            require(alpha.m_WaypointList[0].nNeighbors[2] == 2, "Alpha waypoint neighbors were not read");
+            require(alpha.m_WaypointList[0].nLayerIndex == -26, "Alpha waypoint layer index was not read");
+            require(alpha.m_nNodeCount == 1, "Alpha node count was not read");
+            require(alpha.m_Properties.nVisibilityRange == 11, "Alpha visibility range was not read");
+            require(alpha.m_pVisibilityData == std::vector<uint8_t>({27, 28}), "Alpha visibility data was not read");
+            require(alpha.m_deadEndData.m_aBytes.empty() && alpha.m_deadEndData.m_nSize == 0,
+                "An Alpha AIRG has no dead-end data");
+        };
+        check(grid);
+        // It is saved as HITMAN 3's.
+        grid.writeAirg(path);
+        ReasoningGrid saved;
+        saved.readAirg(path);
+        std::filesystem::remove(path);
+        check(saved);
     }
 
     void testGeneratedVisionData() {
@@ -777,6 +806,7 @@ int main(const int argc, char** argv) {
         testRoundTrip();
         testTruncatedFile();
         testBin1Airg();
+        testAlphaBin1Airg();
         testEmptyArrayRoundTrip();
         testGeneratedVisionData();
         testParallelVision();

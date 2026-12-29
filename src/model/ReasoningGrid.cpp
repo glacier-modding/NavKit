@@ -453,6 +453,8 @@ void ReasoningGrid::generateDeadEndData(const std::function<void(size_t, size_t)
 
 namespace {
     constexpr size_t airgRootSize = 0xd0;
+    // The root in the Hitman (2016) Alpha, which ends before the dead-end data.
+    constexpr size_t alphaAirgRootSize = 0xb0;
     using Bin1::readLittleEndian;
     using Bin1::writeLittleEndian;
 
@@ -486,14 +488,26 @@ namespace {
     }
 
     std::vector<uint8_t> readAirgArray(const std::vector<uint8_t>& bytes, const size_t pointerOffset,
-        const uint32_t dataSize, const size_t elementSize) {
-        const Bin1::Array array = Bin1::readArray(bytes, pointerOffset, dataSize, airgRootSize, elementSize);
+        const uint32_t dataSize, const size_t rootSize, const size_t elementSize) {
+        const Bin1::Array array = Bin1::readArray(bytes, pointerOffset, dataSize, rootSize, elementSize);
         const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(array.offset);
         return {begin, begin + static_cast<std::ptrdiff_t>(array.count * elementSize)};
     }
 
+    /// The size of a BIN1 AIRG's root: alphaAirgRootSize when its first array starts before airgRootSize, where the
+    /// dead-end data would be, otherwise airgRootSize.
+    size_t readAirgRootSize(const std::vector<uint8_t>& bytes) {
+        const uint32_t dataSize = Bin1::readDataSize(bytes, alphaAirgRootSize);
+        uint64_t firstArray = dataSize;
+        for (const size_t pointerOffset : {0x00, 0x18, 0x38, 0x98}) {
+            firstArray = std::min(firstArray, readLittleEndian<uint64_t>(bytes, Bin1::headerSize + pointerOffset));
+        }
+        return firstArray >= alphaAirgRootSize && firstArray < airgRootSize ? alphaAirgRootSize : airgRootSize;
+    }
+
     ReasoningGrid readBin1Airg(const std::vector<uint8_t>& bytes) {
-        const uint32_t dataSize = Bin1::readDataSize(bytes, airgRootSize);
+        const size_t rootSize = readAirgRootSize(bytes);
+        const uint32_t dataSize = Bin1::readDataSize(bytes, rootSize);
 
         ReasoningGrid loaded;
         constexpr size_t rootOffset = Bin1::headerSize;
@@ -511,15 +525,20 @@ namespace {
             static_cast<uint32_t>(readLittleEndian<int32_t>(bytes, propertiesOffset + 40));
         loaded.m_nNodeCount = readLittleEndian<uint32_t>(bytes, rootOffset + 0x90);
 
-        loaded.m_HighVisibilityBits.m_aBytes = readAirgArray(bytes, rootOffset + 0x38, dataSize, sizeof(uint8_t));
+        loaded.m_HighVisibilityBits.m_aBytes =
+            readAirgArray(bytes, rootOffset + 0x38, dataSize, rootSize, sizeof(uint8_t));
         loaded.m_HighVisibilityBits.m_nSize = readLittleEndian<uint32_t>(bytes, rootOffset + 0x50);
-        loaded.m_LowVisibilityBits.m_aBytes = readAirgArray(bytes, rootOffset + 0x18, dataSize, sizeof(uint8_t));
+        loaded.m_LowVisibilityBits.m_aBytes =
+            readAirgArray(bytes, rootOffset + 0x18, dataSize, rootSize, sizeof(uint8_t));
         loaded.m_LowVisibilityBits.m_nSize = readLittleEndian<uint32_t>(bytes, rootOffset + 0x30);
-        loaded.m_deadEndData.m_aBytes = readAirgArray(bytes, rootOffset + 0xb0, dataSize, sizeof(uint8_t));
-        loaded.m_deadEndData.m_nSize = readLittleEndian<uint32_t>(bytes, rootOffset + 0xc8);
-        loaded.m_pVisibilityData = readAirgArray(bytes, rootOffset + 0x98, dataSize, sizeof(uint8_t));
+        if (rootSize == airgRootSize) {
+            loaded.m_deadEndData.m_aBytes =
+                readAirgArray(bytes, rootOffset + 0xb0, dataSize, rootSize, sizeof(uint8_t));
+            loaded.m_deadEndData.m_nSize = readLittleEndian<uint32_t>(bytes, rootOffset + 0xc8);
+        }
+        loaded.m_pVisibilityData = readAirgArray(bytes, rootOffset + 0x98, dataSize, rootSize, sizeof(uint8_t));
 
-        const std::vector<uint8_t> waypointData = readAirgArray(bytes, rootOffset, dataSize, 0x30);
+        const std::vector<uint8_t> waypointData = readAirgArray(bytes, rootOffset, dataSize, rootSize, 0x30);
         const size_t waypointCount = waypointData.size() / 0x30;
         if (waypointCount > loaded.m_WaypointList.max_size()) {
             throw std::length_error("AIRG waypoint array is too large.");
@@ -798,7 +817,7 @@ void ReasoningGrid::readAirg(const std::filesystem::path& path) {
         }
         ReasoningGrid loaded = readBin1Airg(bytes);
         loaded.m_alignedBin1 = bytes[5] == 0x10 && bytes[6] == 2;
-        const size_t coreEnd = Bin1::headerSize + Bin1::readDataSize(bytes, airgRootSize);
+        const size_t coreEnd = Bin1::headerSize + Bin1::readDataSize(bytes, alphaAirgRootSize);
         if (bytes.size() - coreEnd >= 8 && readLittleEndian<uint32_t>(bytes, coreEnd) == Bin1::relocationSegmentId) {
             const size_t sectionSize = readLittleEndian<uint32_t>(bytes, coreEnd + 4);
             if (sectionSize > bytes.size() - coreEnd - 8) {
