@@ -27,6 +27,9 @@
 <li><object type="text/sitemap"><param name="Name" value="CRMD"><param name="Local" value="crmd.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Crmd Settings"><param name="Local" value="settings.htm#crmd-settings"></object>
 <li><object type="text/sitemap"><param name="Name" value="Disconnect Airg Waypoint Mode"><param name="Local" value="edit.htm#disconnect-airg-waypoint-mode"></object>
+<li><object type="text/sitemap"><param name="Name" value="Draw Game ALOCs"><param name="Local" value="view.htm#draw-game-alocs"></object>
+<li><object type="text/sitemap"><param name="Name" value="Draw Game PRIMs"><param name="Local" value="view.htm#draw-game-prims"></object>
+<li><object type="text/sitemap"><param name="Name" value="Draw Scene Mesh"><param name="Local" value="view.htm#draw-scene-mesh"></object>
 <li><object type="text/sitemap"><param name="Name" value="Edit"><param name="Local" value="edit.htm"></object>
 <li><object type="text/sitemap"><param name="Name" value="Exit"><param name="Local" value="file.htm#exit"></object>
 <li><object type="text/sitemap"><param name="Name" value="Export Project"><param name="Local" value="file.htm#export-project"></object>

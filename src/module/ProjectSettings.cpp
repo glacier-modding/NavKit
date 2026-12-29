@@ -51,6 +51,7 @@ namespace {
                 {"filterToIncludeBox", "true"},
                 {"extractTextures", "false"},
                 {"applyTextures", "false"},
+                {"buildInMemory", "true"},
             }},
         {"Airg", {{"spacing", "2.25"}}},
         {"Crmd", {{"snapHeightsToGlb", "true"}}},

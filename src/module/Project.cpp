@@ -681,7 +681,10 @@ void Project::exportProject() {
     SceneMesh& sceneMesh = SceneMesh::getInstance();
     if (sceneMesh.state.loaded && sceneMesh.source.kind != FileSource::Kind::Rpkg) {
         const std::string path = target(name + ".glb");
-        exportTasks.push_back({"GLB", path, [from = sceneMesh.loadedGlbFile, path] { return copyFileTo(from, path); },
+        exportTasks.push_back({"GLB", path,
+            [&sceneMesh, from = sceneMesh.loadedGlbFile, path] {
+                return sceneMesh.ensureGlbFile() && copyFileTo(from, path);
+            },
             [&sceneMesh, path] { sceneMesh.source = FileSource::disk(path); }});
     }
     if (sceneMesh.blendFileBuilt) {

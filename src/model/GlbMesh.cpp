@@ -7,16 +7,26 @@
 #include <cctype>
 #include <string_view>
 
+#include "../../include/NavKit/model/SceneGeometry.h"
 #include "../../include/NavKit/module/Logger.h"
 #include "../../include/NavKit/module/SceneMesh.h"
 
-bool GlbMesh::load(const std::string& fileName) {
+void GlbMesh::clear() {
     verts.clear();
     tris.clear();
     waterTris.clear();
     waterTriCount = 0;
     stairsTris.clear();
     marksStairs = false;
+}
+
+bool GlbMesh::load(const SceneGeometry& geometry) {
+    clear();
+    return addNodes(*geometry.toAssimp(), "scene mesh");
+}
+
+bool GlbMesh::load(const std::string& fileName) {
+    clear();
 
     const size_t extensionPos = fileName.find_last_of('.');
     std::string extension = extensionPos == std::string::npos ? std::string() : fileName.substr(extensionPos);
@@ -36,11 +46,14 @@ bool GlbMesh::load(const std::string& fileName) {
         Logger::log(NK_ERROR, "Failed to import GLB '%s': %s", fileName.c_str(), importer.GetErrorString());
         return false;
     }
+    return addNodes(*scene, fileName);
+}
 
+bool GlbMesh::addNodes(const aiScene& scene, const std::string& name) {
     auto& ranges = SceneMesh::getInstance().objectTriangleRanges;
     ranges.clear();
     int skippedActorNodes = 0;
-    std::vector<std::pair<const aiNode*, aiMatrix4x4>> pending{{scene->mRootNode, aiMatrix4x4()}};
+    std::vector<std::pair<const aiNode*, aiMatrix4x4>> pending{{scene.mRootNode, aiMatrix4x4()}};
     while (!pending.empty()) {
         const auto [node, parentTransform] = pending.back();
         pending.pop_back();
@@ -56,10 +69,10 @@ bool GlbMesh::load(const std::string& fileName) {
         }
         for (unsigned int nodeMeshIndex = 0; nodeMeshIndex < node->mNumMeshes; ++nodeMeshIndex) {
             const unsigned int meshIndex = node->mMeshes[nodeMeshIndex];
-            if (meshIndex >= scene->mNumMeshes) {
+            if (meshIndex >= scene.mNumMeshes) {
                 continue;
             }
-            const aiMesh* mesh = scene->mMeshes[meshIndex];
+            const aiMesh* mesh = scene.mMeshes[meshIndex];
             const int vertexOffset = getVertCount();
             // The node's name is the object's (for scene meshes, <ALOC or PRIM hash>_<entity ID>). Its mesh may be
             // shared by many nodes, so the mesh's name is only a fallback.
@@ -70,8 +83,8 @@ bool GlbMesh::load(const std::string& fileName) {
                 objectName = mesh->mName.C_Str();
             }
             const int firstTriangle = getTriCount();
-            const aiString material = mesh->mMaterialIndex < scene->mNumMaterials
-                ? scene->mMaterials[mesh->mMaterialIndex]->GetName()
+            const aiString material = mesh->mMaterialIndex < scene.mNumMaterials
+                ? scene.mMaterials[mesh->mMaterialIndex]->GetName()
                 : aiString();
             const bool isWater = material == aiString(WATER_MATERIAL_NAME);
             const bool isStairs = material == aiString(STAIRS_MATERIAL_NAME);
@@ -110,10 +123,10 @@ bool GlbMesh::load(const std::string& fileName) {
         Logger::log(NK_INFO, "Left the %d meshes of the scene's actors out of the scene mesh.", skippedActorNodes);
     }
     if (waterTriCount) {
-        Logger::log(NK_INFO, "Loaded %d water triangles from glTF '%s'.", waterTriCount, fileName.c_str());
+        Logger::log(NK_INFO, "Loaded %d water triangles from '%s'.", waterTriCount, name.c_str());
     }
     if (verts.empty() || tris.empty()) {
-        Logger::log(NK_ERROR, "GLB '%s' contains no usable triangle geometry.", fileName.c_str());
+        Logger::log(NK_ERROR, "'%s' contains no usable triangle geometry.", name.c_str());
         return false;
     }
     return true;

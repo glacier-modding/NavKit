@@ -112,6 +112,7 @@ void SceneMesh::updateSceneMeshDialogControls(wxDialog* dialog) {
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_FILTER_TO_INCLUDE_BOX))->SetValue(obj.filterToIncludeBox);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_EXTRACT_TEXTURE_FILES))->SetValue(obj.extractTextures);
     static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_APPLY_TEXTURES))->SetValue(obj.applyTextures);
+    static_cast<wxCheckBox*>(dialog->FindWindow(IDC_CHECK_BUILD_IN_MEMORY))->SetValue(obj.buildInMemory);
 }
 
 void SceneMesh::showSceneMeshDialog() {
@@ -119,7 +120,7 @@ void SceneMesh::showSceneMeshDialog() {
         hSceneMeshDialog->Raise();
         return;
     }
-    auto* dialog = new wxDialog(getMainFrame(), wxID_ANY, "Scene Mesh Settings", wxDefaultPosition, wxSize(430, 450));
+    auto* dialog = new wxDialog(getMainFrame(), wxID_ANY, "Scene Mesh Settings", wxDefaultPosition, wxSize(430, 485));
     hSceneMeshDialog = dialog;
     auto* content = new wxBoxSizer(wxVERTICAL);
     auto* meshType = new wxStaticBoxSizer(wxVERTICAL, dialog, "Mesh Type for Build");
@@ -152,7 +153,8 @@ void SceneMesh::showSceneMeshDialog() {
     buildType->Add(new wxRadioButton(dialog, IDC_RADIO_BUILD_TYPE_INSTANCE, "Instance"), 0, wxALL, 6);
     content->Add(buildType, 0, wxEXPAND | wxALL, 6);
 
-    const std::array<std::pair<int, const char*>, 4> options = {{
+    const std::array<std::pair<int, const char*>, 5> options = {{
+        {IDC_CHECK_BUILD_IN_MEMORY, "Build GLBs in memory, without Blender or extracted files"},
         {IDC_CHECK_SKIP_RPKG_EXTRACT, "Skip Aloc / Prim Extraction from RPKG files"},
         {IDC_CHECK_FILTER_TO_INCLUDE_BOX, "Filter meshes to include box"},
         {IDC_CHECK_EXTRACT_TEXTURE_FILES, "Extract texture TEXT files from RPKG files"},
@@ -197,6 +199,7 @@ void SceneMesh::showSceneMeshDialog() {
     saveCheckbox(IDC_CHECK_SKIP_RPKG_EXTRACT, sceneMesh.skipExtractingAlocsOrPrims, "Skip Extracting ALOCs or PRIMs");
     saveCheckbox(IDC_CHECK_FILTER_TO_INCLUDE_BOX, sceneMesh.filterToIncludeBox, "Filter to include box");
     saveCheckbox(IDC_CHECK_EXTRACT_TEXTURE_FILES, sceneMesh.extractTextures, "Extract textures");
+    saveCheckbox(IDC_CHECK_BUILD_IN_MEMORY, sceneMesh.buildInMemory, "Build GLBs in memory");
     saveCheckbox(IDC_CHECK_APPLY_TEXTURES, sceneMesh.applyTextures, "Apply textures");
     for (int i = 0; i < 8; ++i) {
         dialog->Bind(
@@ -320,6 +323,7 @@ void SceneMesh::buildGlbFromNavp(const bool alsoLoadIntoUi, const bool includePl
     }
     Logger::log(NK_INFO, "Done building GLB from loaded Navp.");
     if (alsoLoadIntoUi) {
+        builtGeometry.reset();
         generatedGlbName = "outputNavp.glb";
         state.loaded = false;
         blenderSceneMeshGenerationDone = true;
@@ -335,6 +339,16 @@ void SceneMesh::buildSceneMeshFromScene() {
     state.loaded = false;
     Menu::updateMenuState();
     startedSceneMeshGeneration = true;
+    builtGeometry.reset();
+    if (canBuildInMemory()) {
+        buildSceneMeshInMemory();
+        return;
+    }
+    if (!navKitSettings.hasBlenderPath()) {
+        Logger::log(NK_ERROR, "This scene mesh is built with Blender. Set its path in NavKit Settings.");
+        errorBuilding = true;
+        return;
+    }
     std::string buildOutputFileType = blendFileAndGlbBuild ? "both" : blendFileOnlyBuild ? "blend" : "glb";
     Logger::log(NK_INFO, "Generating %s from nav.json file.", buildOutputFileType.c_str());
     std::string command = "\"";
@@ -402,6 +416,164 @@ void SceneMesh::buildSceneMeshFromScene() {
         [this] { errorBuilding = true; });
 }
 
+bool SceneMesh::canBuildInMemory() const {
+    return buildInMemory && !blendFileOnlyBuild && !blendFileAndGlbBuild && Scene::getInstance().terrains.empty();
+}
+
+uint8_t SceneMesh::lodMask() const {
+    uint8_t mask = 0;
+    for (int lod = 0; lod < 8; ++lod) {
+        mask |= static_cast<uint8_t>(primLods[lod] ? 1 << lod : 0);
+    }
+    return mask;
+}
+
+SceneMesh::ViewKey SceneMesh::currentViewKey() const {
+    return {Scene::getInstance().revision, filterToIncludeBox, lodMask()};
+}
+
+SceneMeshSource SceneMesh::sceneMeshSource() const {
+    return {Scene::getInstance(), {.filterToIncludeBox = filterToIncludeBox, .lodMask = lodMask()}};
+}
+
+void SceneMesh::buildSceneMeshInMemory() {
+    blenderSceneMeshBuildStarted = true;
+    Gui::getInstance().showLog = true;
+    generatedGlbName = "output.glb";
+    Logger::log(NK_INFO, "Building the scene mesh in memory.");
+    builtKey = currentViewKey();
+    builtType = meshTypeForBuild;
+    builtWithTextures = meshTypeForBuild == PRIM && applyTextures;
+    builtSource = std::make_shared<const SceneMeshSource>(sceneMeshSource());
+    backgroundWorker.emplace([this] {
+        const auto start = std::chrono::high_resolution_clock::now();
+        try {
+            std::shared_ptr<const SceneGeometry> geometry = builtSource->build(
+                builtType == ALOC ? SceneGeometryAssembly::Kind::Alocs : SceneGeometryAssembly::Kind::Prims);
+            {
+                std::lock_guard lock(glbFileMutex);
+                builtGeometry = std::move(geometry);
+                glbFileWritten = false;
+            }
+            const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::high_resolution_clock::now() - start);
+            Logger::log(NK_INFO, "Finished building the scene mesh in %lld ms. It is only in memory until it is saved.",
+                static_cast<long long>(duration.count()));
+            blenderSceneMeshGenerationDone = true;
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "Error building the scene mesh: %s", error.what());
+            errorBuilding = true;
+        }
+    });
+}
+
+bool SceneMesh::ensureGlbFile() {
+    std::lock_guard lock(glbFileMutex);
+    if (!builtGeometry || glbFileWritten) {
+        return true;
+    }
+    try {
+        const std::filesystem::path path = std::filesystem::u8path(loadedGlbFile);
+        std::filesystem::create_directories(path.parent_path());
+        builtGeometry->writeGlb(
+            path, builtWithTextures ? builtSource->look(*builtGeometry) : SceneGeometry::Look{});
+        glbFileWritten = true;
+        return true;
+    } catch (const std::exception& error) {
+        Logger::log(NK_ERROR, "Error writing the scene mesh's GLB: %s", error.what());
+        return false;
+    }
+}
+
+void SceneMesh::setView(const SceneView newView) {
+    view = newView;
+    if (view == SceneView::Mesh) {
+        return;
+    }
+    if (const Scene& scene = Scene::getInstance(); !scene.state.loaded) {
+        Logger::log(NK_INFO, "Open a scene to see its %s.", view == SceneView::Alocs ? "ALOCs" : "PRIMs");
+    }
+}
+
+const Model* SceneMesh::drawnModel() const {
+    if (!showGlb) {
+        return nullptr;
+    }
+    if (view != SceneView::Mesh) {
+        // Read already, as the scene mesh.
+        const bool isMesh = view == SceneView::Alocs && state.loaded && builtGeometry && builtType == ALOC &&
+            builtKey == currentViewKey();
+        const View& wanted = view == SceneView::Alocs ? alocView : primView;
+        if (!isMesh && wanted.state == View::State::Ready) {
+            return &wanted.model;
+        }
+        if (const View& other = view == SceneView::Alocs ? primView : alocView;
+            !isMesh && !state.loaded && other.state == View::State::Ready) {
+            return &other.model;
+        }
+    }
+    return state.loaded ? &model : nullptr;
+}
+
+void SceneMesh::updateViews() {
+    const Scene& scene = Scene::getInstance();
+    const ViewKey key = currentViewKey();
+    for (View* own : {&alocView, &primView}) {
+        const View::State ownState = own->state;
+        if (ownState == View::State::None || ownState == View::State::Reading) {
+            continue;
+        }
+        if (own->key != key) {
+            own->model.cleanup();
+            own->state = View::State::None;
+        } else if (ownState == View::State::Read) {
+            loadTileTexture();
+            own->model.initGl();
+            for (Mesh& mesh : own->model.meshes) {
+                mesh.releaseVertices();
+            }
+            own->state = View::State::Ready;
+        }
+    }
+    if (view == SceneView::Mesh || !scene.state.loaded || Rpkg::extractionDataInitInProgress) {
+        return;
+    }
+    if (view == SceneView::Alocs && state.loaded && builtGeometry && builtType == ALOC && builtKey == key) {
+        return;
+    }
+    // The other view may still be read, for which the worker is needed.
+    View& wanted = view == SceneView::Alocs ? alocView : primView;
+    if (wanted.state != View::State::None || alocView.state == View::State::Reading ||
+        primView.state == View::State::Reading) {
+        return;
+    }
+    wanted.key = key;
+    if (const std::string reason = SceneMeshSource::unavailableReason(scene.game); !reason.empty()) {
+        Logger::log(NK_ERROR, "%s", reason.c_str());
+        wanted.state = View::State::Failed;
+        return;
+    }
+    wanted.state = View::State::Reading;
+    const bool isPrims = view == SceneView::Prims;
+    Logger::log(NK_INFO, "Reading the scene's %s from the game's files...", isPrims ? "PRIMs and textures" : "ALOCs");
+    viewWorker.emplace([&wanted, isPrims, source = sceneMeshSource()] {
+        const auto start = std::chrono::high_resolution_clock::now();
+        try {
+            const std::shared_ptr<const SceneGeometry> geometry =
+                source.build(isPrims ? SceneGeometryAssembly::Kind::View : SceneGeometryAssembly::Kind::Alocs);
+            wanted.model.loadModelData(*geometry, isPrims ? source.look(*geometry) : SceneGeometry::Look{});
+            const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::high_resolution_clock::now() - start);
+            Logger::log(NK_INFO, "Finished reading the scene's %s in %lld ms.", isPrims ? "PRIMs" : "ALOCs",
+                static_cast<long long>(duration.count()));
+            wanted.state = View::State::Read;
+        } catch (const std::exception& error) {
+            Logger::log(NK_ERROR, "Error reading the scene's %s: %s", isPrims ? "PRIMs" : "ALOCs", error.what());
+            wanted.state = View::State::Failed;
+        }
+    });
+}
+
 std::string SceneMesh::meshesNotExtractableMessage(const std::string& gameId) {
     return "The scene is from " + Scene::gameName(gameId) +
         ". NavKit can only build the scene's GLB from the game files of HITMAN 3, 007 First Light and Hitman: "
@@ -412,6 +584,18 @@ void SceneMesh::extractResourcesAndStartSceneMeshBuild() {
     if (const Scene& scene = Scene::getInstance(); !Scene::canExtractMeshesFromGameFiles(scene.game)) {
         Logger::log(NK_ERROR, "%s", meshesNotExtractableMessage(scene.game).c_str());
         errorExtracting = true;
+        return;
+    }
+    if (canBuildInMemory()) {
+        if (const std::string reason = SceneMeshSource::unavailableReason(Scene::getInstance().game); !reason.empty()) {
+            Logger::log(NK_ERROR, "%s", reason.c_str());
+            errorExtracting = true;
+            return;
+        }
+        // Nothing to extract: it is read from the game's files as it is built.
+        extractingResources = true;
+        doneExtractingAlocsOrPrims = true;
+        Menu::updateMenuState();
         return;
     }
     if (Scene::getInstance().game == Scene::GAME_HMA) {
@@ -771,7 +955,7 @@ void SceneMesh::saveGlbMesh(const std::string& sourcePath, const std::string& de
     msg += std::ctime(&start_time);
     Logger::log(NK_INFO, msg.data());
     backgroundWorker.emplace([this, sourcePath, destinationPath] {
-        if (copyFile(sourcePath, destinationPath, "GLB")) {
+        if (ensureGlbFile() && copyFile(sourcePath, destinationPath, "GLB")) {
             Project::fileSaved([this, destinationPath] { source = FileSource::disk(destinationPath); });
         }
     });
@@ -832,7 +1016,7 @@ void SceneMesh::applyRenderStates() {
 
 void SceneMesh::loadGlbMesh() {
     const std::time_t start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::string msg = "Loading GLB from file at ";
+    std::string msg = builtGeometry ? "Loading the scene mesh from memory at " : "Loading GLB from file at ";
     msg += std::ctime(&start_time);
     Logger::log(NK_INFO, msg.data());
     const auto start = std::chrono::high_resolution_clock::now();
@@ -841,15 +1025,22 @@ void SceneMesh::loadGlbMesh() {
     auto recastFuture = std::async(loadPolicy, [this]() {
         Logger::log(NK_INFO, "Loading GLB model data to Recast...");
         const RecastAdapter& recastAdapter = RecastAdapter::getInstance();
-        const int result = recastAdapter.loadInputGeom(glbToLoad) && recastAdapter.getVertCount() != 0;
+        const int result =
+            (builtGeometry ? recastAdapter.loadInputGeom(*builtGeometry) : recastAdapter.loadInputGeom(glbToLoad)) &&
+            recastAdapter.getVertCount() != 0;
         Logger::log(NK_INFO, "Done loading GLB model data to Recast.");
         return result;
     });
 
     auto modelFuture = std::async(std::launch::deferred, [this]() {
         Logger::log(NK_INFO, "Loading GLB model data to rendering system...");
-        model.loadModelData(glbToLoad);
-        applyRenderStates();
+        if (builtGeometry) {
+            model.loadModelData(
+                *builtGeometry, builtWithTextures ? builtSource->look(*builtGeometry) : SceneGeometry::Look{});
+        } else {
+            model.loadModelData(glbToLoad);
+            applyRenderStates();
+        }
         Logger::log(NK_INFO, "Done loading GLB model data to rendering system.");
     });
 
@@ -904,7 +1095,9 @@ void SceneMesh::renderGlb() const {
     renderer.shader.setMat3("normalMatrix", glm::transpose(glm::inverse(glm::mat3(modelTransform))));
     renderer.shader.setVec4("flatColor", glm::vec4(1.0f, 1.0f, 1.0f, 1.0f));
 
-    model.draw(renderer.shader, renderer.projection * renderer.view, backdropPrims());
+    if (const Model* drawn = drawnModel()) {
+        drawn->draw(renderer.shader, renderer.projection * renderer.view, backdropPrims());
+    }
 }
 
 char* SceneMesh::openLoadGlbFileDialog() {
@@ -931,6 +1124,7 @@ void SceneMesh::handleOpenGlbClicked() {
 
 void SceneMesh::loadGlbFromFile(const std::string& fileName, const FileSource& fileSource) {
     loadedGlbFile = fileName;
+    builtGeometry.reset();
     source = fileSource;
     state.loaded = false;
     glbToLoad = fileName;
@@ -981,7 +1175,7 @@ bool SceneMesh::canBuildGlbFromScene() const {
             Rpkg::extractionDataInitComplete
                                         : navKitSettings.hasHitmanFolder() && Rpkg::extractionDataInitComplete;
     return hasGameFiles && navKitSettings.hasOutputFolder() && !extractingResources &&
-        navKitSettings.hasBlenderPath() && scene.state.loaded && !blenderSceneMeshBuildStarted &&
+        (navKitSettings.hasBlenderPath() || canBuildInMemory()) && scene.state.loaded && !blenderSceneMeshBuildStarted &&
         !blenderSceneMeshGenerationDone && Scene::canExtractMeshesFromGameFiles(scene.game);
 }
 
@@ -990,11 +1184,11 @@ bool SceneMesh::canSaveBlend() const {
 }
 
 bool SceneMesh::canBuildBlendFromScene() const {
-    return canBuildGlbFromScene();
+    return NavKitSettings::getInstance().hasBlenderPath() && canBuildGlbFromScene();
 }
 
 bool SceneMesh::canBuildBlendAndGlbFromScene() const {
-    return canBuildGlbFromScene();
+    return canBuildBlendFromScene();
 }
 
 void SceneMesh::handleBuildGlbFromSceneClicked() {
@@ -1023,9 +1217,8 @@ void SceneMesh::finalizeLoad() {
         RecastAdapter& recastAdapter = RecastAdapter::getInstance();
         recastAdapter.selectedObject = "";
         recastAdapter.markerPositionSet = false;
-        std::string msg = "Loading GLB file: '";
-        msg += glbToLoad;
-        msg += "'...";
+        const std::string msg =
+            builtGeometry ? "Loading the scene mesh from memory..." : "Loading GLB file: '" + glbToLoad + "'...";
         Logger::log(NK_INFO, msg.data());
         backgroundWorker.emplace(&SceneMesh::loadGlbMesh, this);
         loadGlb = false;
@@ -1088,6 +1281,7 @@ void SceneMesh::loadSettings() {
     filterToIncludeBox = strcmp(projectSettings.getValue("Obj", "filterToIncludeBox"), "true") == 0;
     extractTextures = strcmp(projectSettings.getValue("Obj", "extractTextures"), "true") == 0;
     applyTextures = strcmp(projectSettings.getValue("Obj", "applyTextures"), "true") == 0;
+    buildInMemory = strcmp(projectSettings.getValue("Obj", "buildInMemory"), "true") == 0;
 }
 
 void SceneMesh::saveSceneMeshSettings() const {
@@ -1113,6 +1307,7 @@ void SceneMesh::saveSceneMeshSettings() const {
 
     const char* applyTexturesEnabled = applyTextures ? "true" : "false";
     projectSettings.setValue("Obj", "applyTextures", applyTexturesEnabled);
+    projectSettings.setValue("Obj", "buildInMemory", buildInMemory ? "true" : "false");
 }
 
 bool SceneMesh::hasAloc(const Json::Mesh& mesh) {
@@ -1188,10 +1383,12 @@ void SceneMesh::resetDefaults() {
     sceneMeshBuildType = COPY;
     skipExtractingAlocsOrPrims = false;
     filterToIncludeBox = true;
+    buildInMemory = true;
 }
 
 void SceneMesh::clear() {
     loadedGlbFile.clear();
+    builtGeometry.reset();
     generatedGlbName.clear();
     source = {};
     state.loaded = false;

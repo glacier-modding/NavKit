@@ -22,6 +22,7 @@ namespace NavPower {
 } // namespace NavPower
 
 class InputGeometry;
+struct SceneGeometry;
 class SceneMeshHitTestResult;
 
 class RecastAdapter {
@@ -36,6 +37,9 @@ public:
     void showRecastDialog();
 
     [[nodiscard]] bool loadInputGeom(const std::string& fileName) const;
+
+    /// Loads a scene mesh that NavKit has in memory, as loadInputGeom does its GLB.
+    [[nodiscard]] bool loadInputGeom(const SceneGeometry& geometry) const;
 
     void setMeshBBox(const float* bBoxMin, const float* bBoxMax) const;
 

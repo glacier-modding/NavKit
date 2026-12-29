@@ -78,7 +78,7 @@ void Mesh::draw(const Shader& shader, const bool asGlass) const {
         glDepthMask(GL_FALSE); // so that a pane doesn't hide those behind it that are drawn after it
     }
     glBindVertexArray(VAO);
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT, nullptr);
     glBindVertexArray(0);
     if (tinted) {
         shader.setVec4("flatColor", glm::vec4(1.0f));
@@ -100,11 +100,12 @@ void Mesh::drawDepth(const Shader& shader) const {
         glBindTexture(GL_TEXTURE_2D, textures[0].id);
     }
     glBindVertexArray(VAO);
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT, nullptr);
     glBindVertexArray(0);
 }
 
 void Mesh::setupMesh() {
+    indexCount = indices.size();
     glGenVertexArrays(1, &VAO);
     glGenBuffers(1, &VBO);
     glGenBuffers(1, &EBO);
@@ -129,6 +130,11 @@ void Mesh::setupMesh() {
     // texture coords
 
     glBindVertexArray(0);
+}
+
+void Mesh::releaseVertices() {
+    std::vector<Vertex>().swap(vertices);
+    std::vector<unsigned int>().swap(indices);
 }
 
 void Mesh::cleanup() {

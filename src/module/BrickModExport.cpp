@@ -253,10 +253,9 @@ namespace {
         std::vector<std::string> failures;
     };
 
-    Materials writeFirstLightMaterials(
-        const std::set<std::string>& hashes, const std::filesystem::path& work, const std::filesystem::path& content) {
-        const auto materials = FirstLightMaterials::read(hashes, work);
-        const FirstLightMaterials::Textures textures(FirstLightMaterials::texturesOf(materials), work);
+    Materials writeFirstLightMaterials(const std::set<std::string>& hashes, const std::filesystem::path& content) {
+        const auto materials = FirstLightMaterials::read(hashes);
+        const FirstLightMaterials::Textures textures;
         FirstLightMaterials::Written written = FirstLightMaterials::writeMod(materials, textures, content);
         Materials result{std::move(written.paths), {}, written.textures, std::move(written.failures)};
         for (const auto& [hash, material] : materials) {
@@ -652,7 +651,7 @@ BrickModExport::PrimResources BrickModExport::writePrimResources(const std::vect
     }
     Logger::log(NK_INFO, "Converting %zu materials and their textures...", materialHashes.size());
     const Materials written = isAbsolution ? writeAbsolutionMaterials(absolutionFolder, materialHashes, content)
-                                           : writeFirstLightMaterials(materialHashes, work / "textures", content);
+                                           : writeFirstLightMaterials(materialHashes, content);
     result.textures = written.textures;
     if (!written.failures.empty()) {
         result.warnings.push_back(std::to_string(written.failures.size()) +
@@ -848,7 +847,7 @@ BrickModExport::Ground BrickModExport::writeGround(const std::vector<Json::Terra
     Logger::log(NK_INFO, "Painting the ground...");
     std::set<std::string> painted;
     std::mutex mutex;
-    FirstLightMaterials::paintTerrains(terrains, source, work / "textures", GROUND_TILE_SIDE,
+    FirstLightMaterials::paintTerrains(terrains, source, GROUND_TILE_SIDE,
         [&](const std::string& name, const GlacierTexture::Image& image) {
             FirstLightMaterials::writeModTile(name, image, content);
             const std::lock_guard lock(mutex);

@@ -31,28 +31,41 @@ namespace FirstLightMaterials {
     /// hash, of objects with diffuse, normal and specular file names without extension.
     constexpr const char* SCENE_MATERIALS_FILE = "navkit_materials.json";
 
-    /// Reads the MATIs @p hashes, with @p folder for their files. Leaves out, and logs, those it can't read.
-    std::map<std::string, GlacierMaterial::Material> read(
-        const std::set<std::string>& hashes, const std::filesystem::path& folder);
+    /// Reads the MATIs @p hashes. Leaves out, and logs, those it can't read.
+    std::map<std::string, GlacierMaterial::Material> read(const std::set<std::string>& hashes);
 
-    /// Textures extracted to a folder.
+    /// The textures of the packages, read into memory.
     class Textures {
     public:
-        /// Extracts the TEXTs @p hashes and their TEXDs to @p folder.
-        Textures(const std::set<std::string>& hashes, std::filesystem::path folder);
+        Textures();
 
         /// A texture without the images wider or higher than @p maxSide. Throws std::runtime_error when it can't be
         /// read.
         [[nodiscard]] GlacierTexture::Texture load(const std::string& hash, uint16_t maxSide) const;
 
     private:
-        std::filesystem::path folder;
-        std::map<std::string, std::string> texds;
         bool isFirstLight;
     };
 
-    /// The textures that @p materials use, as GlacierMaterial::surfaceOf and layersOf give them.
-    std::set<std::string> texturesOf(const std::map<std::string, GlacierMaterial::Material>& materials);
+    /// What a material of the scene mesh looks like in the viewer.
+    struct SceneMaterial {
+        /// The name of its texture in SceneMaterials::images, or empty for one without.
+        std::string texture;
+        GlacierMaterial::Blend blend = GlacierMaterial::Blend::None;
+        bool cutsOut = false;
+        bool isTwoSided = true;
+    };
+
+    struct SceneMaterials {
+        /// By the hash of the MATI.
+        std::map<std::string, SceneMaterial> materials;
+        std::map<std::string, GlacierTexture::Image> images;
+        std::vector<std::string> failures;
+    };
+
+    /// Reads the MATIs @p hashes and the textures of their colors into memory, for a scene mesh that is not written to a
+    /// file. Leaves out, and logs, the materials it can't read.
+    SceneMaterials readScene(const std::set<std::string>& hashes);
 
     /// The IOI paths of the HITMAN 3 textures and materials that NavKit makes of First Light's: a TEXT's for
     /// @p platformExtension pc_texture, its TEXD's for pc_mipblock1.
@@ -124,10 +137,9 @@ namespace FirstLightMaterials {
     std::string terrainTileName(const std::string& terrainData, size_t row, size_t column);
 
     /// Paints the tiles of @p terrains that have ground, @p side pixels to a side, and gives each to @p write with its
-    /// name, from several threads. Logs the terrains it can't paint. The TDATs and TDPKs are in @p terrainFolder, and
-    /// @p work is for the files of the materials.
+    /// name, from several threads. Logs the terrains it can't paint. The TDATs and TDPKs are in @p terrainFolder.
     void paintTerrains(const std::vector<Json::Terrain>& terrains, const std::filesystem::path& terrainFolder,
-        const std::filesystem::path& work, uint32_t side,
+        uint32_t side,
         const std::function<void(const std::string& name, const GlacierTexture::Image& image)>& write);
 
     /// Writes the painted tile @p image as the HITMAN 3 material materialPath(@p name) and its texture to @p content.

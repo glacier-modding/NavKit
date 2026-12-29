@@ -1,6 +1,9 @@
 #pragma once
 #include <atomic>
+#include <filesystem>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -13,11 +16,20 @@
 #include "../render/Shader.h"
 #include "../model/FileSource.h"
 #include "../model/ResourceState.h"
+#include "../model/SceneGeometry.h"
 #include "../model/Json.h"
+#include "SceneMeshSource.h"
 
 enum MeshType { ALOC, PRIM };
 
 enum SceneMeshBuildType { INSTANCE, COPY };
+
+/// What the 3D view draws of the scene. The navmesh is built from the scene mesh whichever it is.
+enum class SceneView {
+    Mesh, // the scene mesh that was loaded or built
+    Alocs, // the scene's collision, read from the game's files
+    Prims, // what the game draws, with its textures, read from the game's files
+};
 
 class SceneMesh {
     explicit SceneMesh();
@@ -34,8 +46,12 @@ public:
         return instance;
     }
 
-    /// The GLB file that was loaded or built.
+    /// The GLB file that was loaded or built. While builtGeometry is set, it isn't written yet: ensureGlbFile does that.
     std::string loadedGlbFile;
+    /// The scene mesh that NavKit built itself, until a GLB is loaded or built in its place.
+    std::shared_ptr<const SceneGeometry> builtGeometry;
+    /// What the 3D view is to draw. It keeps drawing what it did until that is read.
+    SceneView view = SceneView::Mesh;
     std::string generatedGlbName;
     ResourceState state;
     bool showGlb;
@@ -66,6 +82,8 @@ public:
     bool blendFileBuilt;
     bool extractTextures;
     bool applyTextures;
+    /// Whether NavKit builds the scene's GLB itself, in memory, rather than with Blender from extracted files.
+    bool buildInMemory = true;
     static wxDialog* hSceneMeshDialog;
     Model model;
 
@@ -92,6 +110,23 @@ public:
     void buildGlbFromNavp(bool alsoLoadIntoUi, bool includePlannerExcludedAreas);
 
     void buildSceneMeshFromScene();
+
+    /// Whether NavKit builds the scene's GLB itself, in memory: when buildInMemory is set, unless the scene has the
+    /// terrain of 007 First Light. Blender builds the others, and every .blend.
+    [[nodiscard]] bool canBuildInMemory() const;
+
+    /// Draws @p newView from now on, and reads it from the game's files first when it hasn't been.
+    void setView(SceneView newView);
+
+    /// What to draw of the scene now, or null for nothing.
+    [[nodiscard]] const Model* drawnModel() const;
+
+    /// Reads what the view is to draw, and uploads it when it is read. For the main thread, each frame.
+    void updateViews();
+
+    /// Writes the GLB of a scene mesh that is only in memory to loadedGlbFile, for what reads the file. Returns false,
+    /// having logged why, when it can't.
+    bool ensureGlbFile();
 
     void finalizeSceneMeshBuild();
 
@@ -182,6 +217,42 @@ public:
     static bool writePrimExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file);
 
 private:
+    /// What decides what a view of the scene has: the scene, and the settings.
+    struct ViewKey {
+        unsigned int sceneRevision = 0;
+        bool filterToIncludeBox = false;
+        uint8_t lodMask = 0;
+
+        bool operator==(const ViewKey&) const = default;
+    };
+
+    /// The scene's ALOCs or PRIMs, for drawing.
+    struct View {
+        enum class State { None, Reading, Read, Ready, Failed };
+        std::atomic<State> state = State::None;
+        ViewKey key;
+        Model model;
+    };
+
+    void buildSceneMeshInMemory();
+
+    [[nodiscard]] uint8_t lodMask() const;
+    [[nodiscard]] ViewKey currentViewKey() const;
+    [[nodiscard]] SceneMeshSource sceneMeshSource() const;
+
+    View alocView;
+    View primView;
+    std::optional<std::jthread> viewWorker; // after the views, which it writes to
+
+    /// What builtGeometry was built of, for reading its textures again when it is saved.
+    std::shared_ptr<const SceneMeshSource> builtSource;
+    ViewKey builtKey;
+    MeshType builtType = ALOC;
+    bool builtWithTextures = false;
+
+    std::mutex glbFileMutex;
+    bool glbFileWritten = false;
+
     static bool writeExtractionScene(const std::vector<Json::Mesh>& meshes, const std::filesystem::path& file,
         const char* type, bool (*hasResource)(const Json::Mesh&));
 };

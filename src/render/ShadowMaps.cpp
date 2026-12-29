@@ -78,7 +78,8 @@ void ShadowMaps::disable(const Shader& shader, const size_t lightCount) {
 
 void ShadowMaps::update(const Shader& shader, const SceneLighting::ShaderLights& lights, const glm::vec3& camera,
     const Model& model, const std::set<std::string>& backdrops) {
-    if (modelRevision != model.revision || withoutShadows != backdrops) {
+    if (drawnModel != &model || modelRevision != model.revision || withoutShadows != backdrops) {
+        drawnModel = &model;
         modelRevision = model.revision;
         withoutShadows = backdrops;
         sun.drawn.clear();

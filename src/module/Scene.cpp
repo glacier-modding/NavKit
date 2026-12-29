@@ -430,6 +430,7 @@ void Scene::loadPrimMatis(
 void Scene::loadScene(
     const std::string& fileName, const std::function<void()>& callback, const std::function<void()>& errorCallback) {
     state.loaded = false;
+    ++revision;
     loadErrors.clear();
     Menu::updateMenuState();
 
@@ -795,6 +796,7 @@ void Scene::resetBBoxDefaults() {
 }
 
 void Scene::clear() {
+    ++revision;
     state.reset();
     source = {};
     loadedSceneFile.clear();

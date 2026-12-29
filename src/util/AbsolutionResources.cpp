@@ -126,10 +126,9 @@ namespace AbsolutionResources {
                 headerLibraryMagic) {
             throw std::runtime_error("Not a header library");
         }
-        // The BIN2 block follows a short header and the layout's ID string.
-        const auto searchEnd = data.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(data.size(), 4096));
-        const auto tag = std::search(data.begin(), searchEnd, binaryTag.begin(), binaryTag.end());
-        if (tag == searchEnd) {
+        // The BIN2 block follows a header and the layout's ID string, which is thousands of characters for some.
+        const auto tag = std::search(data.begin(), data.end(), binaryTag.begin(), binaryTag.end());
+        if (tag == data.end()) {
             throw std::runtime_error("Header library has no BIN2 block");
         }
         const View view(data);

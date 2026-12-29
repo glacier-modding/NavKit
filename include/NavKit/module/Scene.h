@@ -88,6 +88,8 @@ public:
 
     std::string loadedSceneFile;
     ResourceState state;
+    /// Changes whenever a scene is loaded or cleared.
+    std::atomic<unsigned int> revision = 0;
     FileSource source;
 
     std::vector<Json::Gate> gates;

@@ -3,11 +3,14 @@
 #include <filesystem>
 #include <mutex>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "../util/RpkgFile.h"
 
 struct PartitionManager;
 
@@ -56,6 +59,13 @@ public:
     /// The hashes of all resources of the RPKG type @p rpkgType in the scanned RPKG files.
     static std::set<std::string> resourceHashesInRpkgs(const std::string& rpkgType);
 
+    /// Reads the version of a resource that the game uses into memory, from any thread. Throws std::runtime_error when
+    /// it can't. Without @p withData, only its type and references, which takes no reading once its package is open.
+    static RpkgFile::Resource read(const std::string& hash, bool withData = true);
+
+    /// The name of a resource by its ID: 16 hexadecimal digits.
+    static std::string hashName(uint64_t id);
+
     /// The hashes of the resources that @p hash references, in order.
     static std::vector<std::string> references(const std::string& hash);
 
@@ -68,6 +78,9 @@ public:
     static std::atomic_bool extractionDataInitInProgress;
     static std::string gameVersion;
     static PartitionManager* partitionManager;
+
+    /// Which of the packages has the version of @p hash that the game uses.
+    static std::shared_ptr<const RpkgFile> packageOf(const std::string& hash);
 
     static std::optional<std::jthread> backgroundWorker;
     static bool unknownGameVersion;

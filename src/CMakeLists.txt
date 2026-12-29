@@ -9,6 +9,7 @@ set(MODEL_SOURCES
         model/GlbMesh.cpp
         model/TriangleChunkTree.cpp
         model/InputGeometry.cpp
+        model/SceneGeometry.cpp
 )
 set(NAVWEAKNESS_SOURCES
         extern/NavWeakness/NavPower.cpp
@@ -41,6 +42,8 @@ set(MODULE_SOURCES
         module/Scene.cpp
         module/SceneExtract.cpp
         module/SceneMesh.cpp
+        module/SceneMeshSource.cpp
+        module/OfflineScene.cpp
         module/Voxl.cpp
         module/WxApplication.cpp
 )
@@ -73,8 +76,12 @@ set(UTIL_SOURCES
         util/GlacierLighting.cpp
         util/GlacierMap.cpp
         util/OutfitBricks.cpp
+        util/GlacierCollision.cpp
         util/GlacierMaterial.cpp
+        util/GlacierPrim.cpp
         util/GlacierTexture.cpp
+        util/RpkgFile.cpp
+        util/TemplateResolver.cpp
         util/GfxMapAlignment.cpp
         util/GfxMapLayerSwf.cpp
         util/GfxMapStyle.cpp
@@ -86,6 +93,7 @@ set(UTIL_SOURCES
         util/NavMeshTriangles.cpp
         util/Pathfinding.cpp
         util/ScatterData.cpp
+        util/SceneGeometryAssembly.cpp
         util/SceneLighting.cpp
         util/ShadowViews.cpp
         util/TerrainData.cpp

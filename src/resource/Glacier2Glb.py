@@ -2622,12 +2622,13 @@ def load_primitive_mesh_objects(aloc, aloc_name, bm):
             ]
             for v in vertices:
                 bmv.append(bm.verts.new(mat @ mathutils.Vector(v)))
+            # Each faces out: Recast only takes a face for ground when it faces up.
             bm.faces.new((bmv[0], bmv[1], bmv[2], bmv[3]))  # bottom
-            bm.faces.new((bmv[4], bmv[5], bmv[6], bmv[7]))  # top
-            bm.faces.new((bmv[0], bmv[1], bmv[5], bmv[4]))  # right
-            bm.faces.new((bmv[2], bmv[3], bmv[7], bmv[6]))
-            bm.faces.new((bmv[0], bmv[3], bmv[7], bmv[4]))
-            bm.faces.new((bmv[1], bmv[2], bmv[6], bmv[5]))
+            bm.faces.new((bmv[7], bmv[6], bmv[5], bmv[4]))  # top
+            bm.faces.new((bmv[4], bmv[5], bmv[1], bmv[0]))  # right
+            bm.faces.new((bmv[6], bmv[7], bmv[3], bmv[2]))  # left
+            bm.faces.new((bmv[0], bmv[3], bmv[7], bmv[4]))  # back
+            bm.faces.new((bmv[5], bmv[6], bmv[2], bmv[1]))  # front
         else:
             log("TRACE", "Skipping Non-collidable ALOC mesh: " + aloc_name + " with mesh index: " + str(
                 mesh_index) + " and collision layer type: " + str(box.collision_layer), "load_aloc")

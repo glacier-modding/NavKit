@@ -43,6 +43,7 @@ private:
     bool failed = false;
     Maps sun;
     Maps local;
+    const Model* drawnModel = nullptr;
     unsigned int modelRevision = 0;
     std::set<std::string> withoutShadows;
     ShadowViews::Bounds bounds;

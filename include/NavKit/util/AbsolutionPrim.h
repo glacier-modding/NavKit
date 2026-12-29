@@ -2,11 +2,14 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
+
+#include "AbsolutionTexture.h"
 
 /// Hitman: Absolution's render primitives (PRIM), and the GLBs of them that NavKit builds a scene's mesh from.
 ///
@@ -23,6 +26,8 @@ namespace AbsolutionPrim {
         std::vector<uint32_t> indices;
         /// u and v of each vertex's first texture coordinates, v down from the top of the texture.
         std::vector<float> uvs;
+        /// x, y and z of each vertex's normal.
+        std::vector<float> normals;
         /// Which of the PRIM's resource references is the mesh's material.
         uint16_t materialId = 0;
     };
@@ -55,6 +60,22 @@ namespace AbsolutionPrim {
 
     /// The runtime resource ID a scene names a PRIM by, such as "80000292BA2C5E17". Empty when it is not one.
     std::optional<uint64_t> parsePrimHash(const std::string& primHash);
+
+    /// The texture that a material draws as its diffuse color.
+    struct DiffuseTexture {
+        uint64_t textId = 0;
+        /// Whether the texture's alpha cuts out parts of what has the material.
+        bool cutsOut = false;
+    };
+
+    /// The diffuse textures of the materials @p matiIds, by material, read from the Absolution install. Gives each
+    /// texture's image to @p use, once, from several threads: all of a level's would not fit in memory at their full
+    /// size. A texture that @p use throws std::runtime_error for is left out. Adds to @p missing the materials and
+    /// textures that could not be found or read, and why.
+    std::map<uint64_t, DiffuseTexture> readDiffuseTextures(const std::filesystem::path& absolutionFolder,
+        const std::set<uint64_t>& matiIds,
+        const std::function<void(uint64_t textId, AbsolutionTexture::Image image)>& use,
+        std::vector<std::string>& missing);
 
     /// The result of extracting a scene's PRIMs.
     struct ExtractResult {

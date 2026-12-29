@@ -70,6 +70,7 @@ void runFrameIteration() {
     SceneExtract::getInstance().finalizeExtractScene();
     SceneMesh::getInstance().finalizeSceneMeshBuild();
     SceneMesh::getInstance().finalizeLoad();
+    SceneMesh::getInstance().updateViews();
     Gfxf::getInstance().finalizeLoad();
     SceneMesh::getInstance().finalizeExtractResources();
     Project::getInstance().update();

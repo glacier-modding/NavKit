@@ -133,6 +133,10 @@ wxMenuBar* Menu::createMenuBar() {
     sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_BBOX, "Show &Bounding Box")->Check();
     sceneView->AppendCheckItem(IDM_VIEW_SCENE_SHOW_AXES, "Show &Axes")->Check();
     sceneView->AppendCheckItem(IDM_VIEW_GLB_SHOW_GLB, "Show &GLB")->Check();
+    sceneView->AppendSeparator();
+    sceneView->AppendRadioItem(IDM_VIEW_SCENE_DRAW_MESH, "Draw Scene &Mesh")->Check();
+    sceneView->AppendRadioItem(IDM_VIEW_SCENE_DRAW_ALOCS, "Draw Game A&LOCs");
+    sceneView->AppendRadioItem(IDM_VIEW_SCENE_DRAW_PRIMS, "Draw Game &PRIMs");
     view->AppendSubMenu(sceneView, "&Scene");
     auto* navpView = new wxMenu();
     navpView->AppendCheckItem(IDM_VIEW_NAVP_SHOW_NAVP, "Show &Navmesh")->Check();
@@ -725,6 +729,21 @@ int Menu::handleMenuClicked(const int menuId) {
     case IDM_VIEW_GLB_SHOW_GLB:
         handleCheckboxMenuItem(IDM_VIEW_GLB_SHOW_GLB, SceneMesh::getInstance().showGlb, "Show GLB");
         break;
+    case IDM_VIEW_SCENE_DRAW_MESH:
+    case IDM_VIEW_SCENE_DRAW_ALOCS:
+    case IDM_VIEW_SCENE_DRAW_PRIMS: {
+        SceneMesh::getInstance().setView(menuId == IDM_VIEW_SCENE_DRAW_MESH ? SceneView::Mesh
+                : menuId == IDM_VIEW_SCENE_DRAW_ALOCS                       ? SceneView::Alocs
+                                                                            : SceneView::Prims);
+        if (wxFrame* frame = getMainFrame(); frame && frame->GetMenuBar()) {
+            frame->GetMenuBar()->Check(menuId, true);
+        }
+        Logger::log(NK_INFO, "Drawing %s.",
+            menuId == IDM_VIEW_SCENE_DRAW_MESH        ? "the scene mesh"
+                : menuId == IDM_VIEW_SCENE_DRAW_ALOCS ? "the scene's ALOCs"
+                                                      : "the scene's PRIMs");
+        break;
+    }
     case IDM_VIEW_CRMD_SHOW_CRMD:
         handleCheckboxMenuItem(IDM_VIEW_CRMD_SHOW_CRMD, Crmd::getInstance().showCrmd, "Show Crmd");
         break;

@@ -23,6 +23,9 @@ public:
     /// Loads a GLB, replacing the current mesh. On failure the geometry has no mesh.
     bool load(const std::string& filePath);
 
+    /// Loads a scene mesh that NavKit has in memory, as load does its GLB.
+    bool load(const SceneGeometry& geometry);
+
     [[nodiscard]] const GlbMesh* getMesh() const {
         return mesh.get();
     }
@@ -56,6 +59,8 @@ public:
     }
 
 private:
+    template <typename Source> bool loadMesh(const Source& meshSource);
+
     std::unique_ptr<GlbMesh> mesh;
     TriangleChunkTree chunkTree;
     float navMeshBMin[3]{};

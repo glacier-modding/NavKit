@@ -387,6 +387,10 @@ bool RecastAdapter::loadInputGeom(const std::string& fileName) const {
     return inputGeom->load(fileName);
 }
 
+bool RecastAdapter::loadInputGeom(const SceneGeometry& geometry) const {
+    return inputGeom->load(geometry);
+}
+
 void RecastAdapter::setMeshBBox(const float* bBoxMin, const float* bBoxMax) const {
     if (inputGeom == nullptr) {
         return;

@@ -100,6 +100,9 @@
 <li><object type="text/sitemap"><param name="Name" value="Airg Cell: Layer"><param name="Local" value="view.htm#airg-cell-layer"></object>
 <li><object type="text/sitemap"><param name="Name" value="Airg Cell: Dead End"><param name="Local" value="view.htm#airg-cell-dead-end"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show GLB"><param name="Local" value="view.htm#show-glb"></object>
+<li><object type="text/sitemap"><param name="Name" value="Draw Scene Mesh"><param name="Local" value="view.htm#draw-scene-mesh"></object>
+<li><object type="text/sitemap"><param name="Name" value="Draw Game ALOCs"><param name="Local" value="view.htm#draw-game-alocs"></object>
+<li><object type="text/sitemap"><param name="Name" value="Draw Game PRIMs"><param name="Local" value="view.htm#draw-game-prims"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show GFXF"><param name="Local" value="view.htm#show-gfxf"></object>
 <li><object type="text/sitemap"><param name="Name" value="Show Log"><param name="Local" value="view.htm#show-log"></object>
 </ul>

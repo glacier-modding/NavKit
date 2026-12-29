@@ -2,11 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 
@@ -31,18 +30,6 @@ namespace {
     constexpr uint16_t SCENE_MAX_SIDE = 512; // in the scene mesh, which the viewer holds whole
 
     constexpr uint32_t SCENE_TILE_SIDE = 1024; // the pixels to a side of a tile of the ground
-
-    // navkit-rpkg-lib converts TEXTs to TGA. It writes a resource as it is when it is asked for a type it doesn't know,
-    // and names the file so.
-    constexpr const char* RAW_TEXT = "RAWT";
-
-    std::vector<uint8_t> readFile(const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        if (!file) {
-            throw std::runtime_error(path.filename().string() + " is not in the game's files");
-        }
-        return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    }
 
     // A surface that isn't metal reflects 4% of the light, in white, at a specular of 0.5.
     constexpr float specularReflectance = 0.08f;
@@ -434,6 +421,15 @@ namespace {
         return Rpkg::gameVersion == ::Scene::GAME_KNT;
     }
 
+    Material parseMaterial(const RpkgFile::Resource& mati) {
+        std::vector<std::string> references;
+        for (const uint64_t reference : mati.references) {
+            references.push_back(Rpkg::hashName(reference));
+        }
+        return readsFirstLight() ? GlacierMaterial::parseFirstLight(mati.data, references)
+                                 : GlacierMaterial::parseHitman(mati.data, references);
+    }
+
     // The materials of the loaded scene's meshes.
     std::set<std::string> sceneMaterials() {
         const ::Scene& scene = ::Scene::getInstance();
@@ -447,10 +443,9 @@ namespace {
         return hashes;
     }
 
-    // Extracts the textures of @p materials to @p folder, with @p work for the files of the packages.
-    void extractTextures(const std::map<std::string, Material>& materials, const std::filesystem::path& folder,
-        const std::filesystem::path& work) {
-        const FirstLightMaterials::Textures textures(FirstLightMaterials::texturesOf(materials), work);
+    // Extracts the textures of @p materials to @p folder.
+    void extractTextures(const std::map<std::string, Material>& materials, const std::filesystem::path& folder) {
+        const FirstLightMaterials::Textures textures;
         for (const std::string& failure : FirstLightMaterials::writeScene(materials, textures, folder)) {
             Logger::log(NK_WARN, "Could not extract texture %s.", failure.c_str());
         }
@@ -476,21 +471,14 @@ namespace FirstLightMaterials {
         return HitmanResources::materialPath(GlacierBrick::GAME_KNT, name);
     }
 
-    std::map<std::string, Material> read(const std::set<std::string>& hashes, const std::filesystem::path& folder) {
+    std::map<std::string, Material> read(const std::set<std::string>& hashes) {
         std::map<std::string, Material> materials;
-        if (hashes.empty()) {
-            return materials;
-        }
-        std::filesystem::create_directories(folder);
         const std::vector<std::string> list(hashes.begin(), hashes.end());
-        Rpkg::extractResourcesFromRpkgs(list, "MATI", folder);
         std::mutex mutex;
         Threading::parallelFor(list.size(), [&](const size_t index) {
             const std::string& hash = list[index];
             try {
-                const std::vector<uint8_t> mati = readFile(folder / (hash + ".MATI"));
-                Material material = readsFirstLight() ? GlacierMaterial::parseFirstLight(mati, Rpkg::references(hash))
-                                                      : GlacierMaterial::parseHitman(mati, Rpkg::references(hash));
+                Material material = parseMaterial(Rpkg::read(hash));
                 const std::lock_guard lock(mutex);
                 materials.emplace(hash, std::move(material));
             } catch (const std::exception& error) {
@@ -500,60 +488,59 @@ namespace FirstLightMaterials {
         return materials;
     }
 
-    Textures::Textures(const std::set<std::string>& hashes, std::filesystem::path folder) :
-        folder(std::move(folder)), isFirstLight(readsFirstLight()) {
-        if (hashes.empty()) {
-            return;
-        }
-        std::filesystem::create_directories(this->folder);
-        const std::vector<std::string> list(hashes.begin(), hashes.end());
-        Rpkg::extractResourcesFromRpkgs(list, RAW_TEXT, this->folder);
-        std::mutex mutex;
-        std::set<std::string> neededTexds;
-        Threading::parallelFor(list.size(), [&](const size_t index) {
-            // A TEXT references only its TEXD, if it has one.
-            const std::vector<std::string> references = Rpkg::references(list[index]);
-            if (!references.empty() && !references.front().empty()) {
-                const std::lock_guard lock(mutex);
-                texds[list[index]] = references.front();
-                neededTexds.insert(references.front());
-            }
-        });
-        if (!neededTexds.empty()) {
-            Rpkg::extractResourcesFromRpkgs({neededTexds.begin(), neededTexds.end()}, "TEXD", this->folder);
-        }
-    }
+    Textures::Textures() : isFirstLight(readsFirstLight()) {}
 
     Texture Textures::load(const std::string& hash, const uint16_t maxSide) const {
-        std::vector<uint8_t> texd;
-        if (const auto found = texds.find(hash); found != texds.end()) {
-            texd = readFile(folder / (found->second + ".TEXD"));
-        }
-        Texture texture = GlacierTexture::read(readFile(folder / (hash + "." + RAW_TEXT)), texd, isFirstLight);
+        const RpkgFile::Resource text = Rpkg::read(hash);
+        // A TEXT references only its TEXD, if it has one.
+        const std::vector<uint8_t> texd = text.references.empty() || text.references.front() == 0
+            ? std::vector<uint8_t>{}
+            : Rpkg::read(Rpkg::hashName(text.references.front())).data;
+        Texture texture = GlacierTexture::read(text.data, texd, isFirstLight);
         GlacierTexture::limitSize(texture, maxSide);
         return texture;
     }
 
-    std::set<std::string> texturesOf(const std::map<std::string, Material>& materials) {
-        std::set<std::string> textures;
-        for (const auto& [hash, material] : materials) {
-            const Surface surface = GlacierMaterial::surfaceOf(material);
-            textures.insert({surface.diffuse, surface.normal, surface.specular, surface.emissive});
-            if (surface.marble) {
-                textures.insert({surface.marble->veins, surface.marble->mask, surface.marble->roughness});
+    SceneMaterials readScene(const std::set<std::string>& hashes) {
+        SceneMaterials scene;
+        std::map<std::string, Recipe> recipes;
+        const std::vector<std::string> list(hashes.begin(), hashes.end());
+        std::mutex mutex;
+        Threading::parallelFor(list.size(), [&](const size_t index) {
+            const std::string& hash = list[index];
+            try {
+                const RpkgFile::Resource mati = Rpkg::read(hash);
+                const Surface surface = GlacierMaterial::surfaceOf(parseMaterial(mati));
+                const Recipe recipe = recipesOf(hash, surface, true).diffuse;
+                SceneMaterial material{recipe.empty() ? "" : recipe.name(), surface.blend, surface.cutsOut};
+                if (!readsFirstLight()) {
+                    const GlacierMaterial::HitmanRenderState state = GlacierMaterial::hitmanRenderState(mati.data);
+                    material.isTwoSided = state.isTwoSided;
+                    if (state.isBlended && material.blend == Blend::None) {
+                        material.blend = Blend::Translucent;
+                    }
+                }
+                const std::lock_guard lock(mutex);
+                if (!recipe.empty()) {
+                    recipes.emplace(recipe.name(), recipe);
+                }
+                scene.materials.emplace(hash, std::move(material));
+            } catch (const std::exception& error) {
+                Logger::log(NK_WARN, "Could not read material %s: %s.", hash.c_str(), error.what());
             }
-            if (const std::optional<GlacierMaterial::VehiclePaint>& paint = surface.vehiclePaint) {
-                textures.insert({paint->wear, paint->parts, paint->livery, paint->dirt, paint->smudges});
-            }
-            if (surface.vehicleInterior) {
-                textures.insert(surface.vehicleInterior->surface);
-            }
-            for (const GlacierMaterial::Layer& layer : GlacierMaterial::layersOf(material)) {
-                textures.insert(layer.baseColor);
+        });
+        cookAll(recipes, Textures(), SCENE_MAX_SIDE, scene.failures, [&](const std::string& name, Cooked cooked) {
+            Image image =
+                cooked.image.rgba.empty() ? GlacierTexture::decode(cooked.texture) : std::move(cooked.image);
+            const std::lock_guard lock(mutex);
+            scene.images.emplace(name, std::move(image));
+        });
+        for (SceneMaterial& material : scene.materials | std::views::values) {
+            if (!scene.images.contains(material.texture)) {
+                material.texture.clear();
             }
         }
-        textures.erase("");
-        return textures;
+        return scene;
     }
 
     Written writeMod(const std::map<std::string, Material>& materials, const Textures& textures,
@@ -663,24 +650,21 @@ namespace FirstLightMaterials {
         // Earlier files may be of another scene's terrain.
         std::error_code error;
         std::filesystem::remove_all(folder, error);
-        const std::filesystem::path work = folder / "packages";
-        const std::map<std::string, Material> materials = read(sceneMaterials(), work);
+        const std::map<std::string, Material> materials = read(sceneMaterials());
         Logger::log(
             NK_INFO, "Extracting the textures of %zu materials from 007 First Light's packages...", materials.size());
-        extractTextures(materials, folder, work);
-        paintTerrains(::Scene::getInstance().terrains, terrainFolder, work, SCENE_TILE_SIDE,
+        extractTextures(materials, folder);
+        paintTerrains(::Scene::getInstance().terrains, terrainFolder, SCENE_TILE_SIDE,
             [&](const std::string& name, const Image& image) {
                 GlacierTexture::writePng(image, folder / (name + ".png"));
             });
-        std::filesystem::remove_all(work, error);
         Logger::log(NK_INFO, "Finished extracting the scene's textures.");
     }
 
     void extractHitmanScene(const std::filesystem::path& folder) {
         std::error_code error;
         std::filesystem::remove_all(folder, error); // of another scene
-        const std::filesystem::path work = folder / "packages";
-        std::map<std::string, Material> materials = read(sceneMaterials(), work);
+        std::map<std::string, Material> materials = read(sceneMaterials());
         std::erase_if(materials, [](const auto& entry) {
             const Surface surface = GlacierMaterial::surfaceOf(entry.second);
             const GlacierMaterial::Property* first = entry.second.find("mapTexture2D_01");
@@ -690,9 +674,8 @@ namespace FirstLightMaterials {
         if (!materials.empty()) {
             Logger::log(
                 NK_INFO, "Making the textures of the scene's %zu vehicle and glass materials...", materials.size());
-            extractTextures(materials, folder, work);
+            extractTextures(materials, folder);
         }
-        std::filesystem::remove_all(work, error);
     }
 
     void replaceSmallTgas(const std::set<std::string>& hashes, const std::filesystem::path& folder) {
@@ -702,8 +685,7 @@ namespace FirstLightMaterials {
                 small.insert(hash);
             }
         }
-        const std::filesystem::path work = folder / "packages";
-        const Textures textures(small, work);
+        const Textures textures;
         for (const std::string& hash : small) {
             try {
                 const Texture texture = textures.load(hash, MAX_SIDE);
@@ -716,12 +698,10 @@ namespace FirstLightMaterials {
                 Logger::log(NK_WARN, "Could not extract texture %s: %s.", hash.c_str(), error.what());
             }
         }
-        std::error_code error;
-        std::filesystem::remove_all(work, error);
     }
 
     void paintTerrains(const std::vector<Json::Terrain>& terrains, const std::filesystem::path& terrainFolder,
-        const std::filesystem::path& work, const uint32_t side,
+        const uint32_t side,
         const std::function<void(const std::string&, const Image&)>& write) {
         std::set<std::string> painted;
         for (const Json::Terrain& terrain : terrains) {
@@ -735,12 +715,12 @@ namespace FirstLightMaterials {
                 continue;
             }
             try {
-                const std::map<std::string, Material> materials = read({hash}, work);
+                const std::map<std::string, Material> materials = read({hash});
                 if (materials.empty()) {
                     continue; // logged
                 }
                 Logger::log(NK_INFO, "Painting the ground of terrain %s...", terrain.name.c_str());
-                const Textures textures(texturesOf(materials), work);
+                const Textures textures;
                 const TerrainPainter painter(materials.begin()->second, textures, terrain, terrainFolder);
                 Threading::parallelFor(painter.rows() * painter.columns(), [&](const size_t index) {
                     const size_t row = index / painter.columns();

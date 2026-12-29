@@ -16,6 +16,7 @@
 #include <vector>
 
 void runDomainTests();
+void runOfflineTests();
 
 namespace {
     void require(const bool condition, const std::string_view message) {
@@ -264,6 +265,7 @@ int main() {
         runTest("grid cell connectivity", testGridConnectivityBlockedCells);
         runTest("Airg waypoint geometry", testAirgWaypointGeometry);
         runDomainTests();
+        runOfflineTests();
     } catch (const std::exception& error) {
         std::cerr << "[fail] " << error.what() << '\n';
         return 1;

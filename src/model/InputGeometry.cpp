@@ -56,16 +56,24 @@ namespace {
     }
 } // namespace
 
-bool InputGeometry::load(const std::string& filePath) {
+template <typename Source> bool InputGeometry::loadMesh(const Source& meshSource) {
     convexVolumes.clear();
     chunkTree = {};
     mesh = std::make_unique<GlbMesh>();
-    if (!mesh->load(filePath)) {
+    if (!mesh->load(meshSource)) {
         mesh.reset();
         return false;
     }
     chunkTree.build(mesh->getVerts(), mesh->getTris(), mesh->getTriCount(), TRIS_PER_CHUNK);
     return true;
+}
+
+bool InputGeometry::load(const std::string& filePath) {
+    return loadMesh(filePath);
+}
+
+bool InputGeometry::load(const SceneGeometry& geometry) {
+    return loadMesh(geometry);
 }
 
 void InputGeometry::setNavMeshBounds(const float* bmin, const float* bmax) {

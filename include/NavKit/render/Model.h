@@ -7,6 +7,7 @@
 #include <assimp/scene.h>
 #include <glm/mat4x4.hpp>
 
+#include "../model/SceneGeometry.h"
 #include "../util/ShadowViews.h"
 
 struct SortContext {
@@ -28,6 +29,10 @@ public:
         const std::string& directory, std::vector<Texture>& texturesLoaded);
 
     void loadModelData(std::string const& path);
+
+    /// Loads the meshes of a scene that NavKit has in memory, as loadModelData does those of its GLB.
+    /// Takes the images of @p look, which are uploaded by initGl.
+    void loadModelData(const SceneGeometry& geometry, SceneGeometry::Look look = {});
 
     void cleanup();
 

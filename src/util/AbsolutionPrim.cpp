@@ -6,17 +6,20 @@
 
 #include "../../include/NavKit/util/AbsolutionResources.h"
 #include "../../include/NavKit/util/AbsolutionTexture.h"
+#include "../../include/NavKit/util/Threading.h"
 
 #include <assimp/Exporter.hpp>
 #include <assimp/GltfMaterial.h>
 #include <assimp/material.h>
 #include <assimp/scene.h>
 
+#include <atomic>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <ranges>
 #include <stdexcept>
 
@@ -152,6 +155,11 @@ namespace AbsolutionPrim {
                 for (size_t axis = 0; axis < 2; ++axis) {
                     mesh.uvs.push_back(
                         dequantize(reader.read<int16_t>(uv + axis * 2), textureScale[axis], textureBias[axis]));
+                }
+                // The normal is 12 bytes before them, or 16 with a color between.
+                const size_t normal = uv - (interleaved ? 16 : 12);
+                for (size_t axis = 0; axis < 3; ++axis) {
+                    mesh.normals.push_back(static_cast<float>(reader.read<uint8_t>(normal + axis)) / 127.5f - 1);
                 }
             }
 
@@ -311,6 +319,108 @@ namespace AbsolutionPrim {
         return value;
     }
 
+    std::map<uint64_t, DiffuseTexture> readDiffuseTextures(const std::filesystem::path& absolutionFolder,
+        const std::set<uint64_t>& matiIds,
+        const std::function<void(uint64_t textId, AbsolutionTexture::Image image)>& use,
+        std::vector<std::string>& missing) {
+        // Each material's textures that may be its diffuse map, most likely first.
+        std::map<uint64_t, std::vector<std::pair<uint64_t, bool>>> matiCandidates;
+        std::set<uint64_t> alphaMatis;
+        std::set<uint64_t> candidateIds;
+        for (const auto& [matiId, location] : AbsolutionResources::findResources(absolutionFolder, matiIds)) {
+            if (location.type != "MATI") {
+                continue;
+            }
+            try {
+                const std::vector<uint8_t> mati = AbsolutionResources::readResource(location);
+                if (AbsolutionTexture::usesAlpha(mati)) {
+                    alphaMatis.insert(matiId);
+                }
+                for (const AbsolutionTexture::DiffuseCandidate& candidate :
+                    AbsolutionTexture::diffuseTextureCandidates(mati)) {
+                    if (candidate.reference < location.references.size()) {
+                        const uint64_t textId = location.references[candidate.reference];
+                        matiCandidates[matiId].emplace_back(textId, candidate.named);
+                        candidateIds.insert(textId);
+                    }
+                }
+            } catch (const std::runtime_error& error) {
+                missing.push_back("material " + resourceIdName(matiId) + ": " + error.what());
+            }
+        }
+        const std::map<uint64_t, AbsolutionResources::ResourceLocation> textLocations =
+            AbsolutionResources::findResources(absolutionFolder, candidateIds);
+        // Whether each numbered texture is a color map, read once.
+        std::map<uint64_t, bool> colorMaps;
+        const auto isColorMap = [&](const uint64_t textId) {
+            if (const auto known = colorMaps.find(textId); known != colorMaps.end()) {
+                return known->second;
+            }
+            bool colorMap = false;
+            if (const auto location = textLocations.find(textId);
+                location != textLocations.end() && location->second.type == "TEXT") {
+                try {
+                    colorMap = AbsolutionTexture::readHeader(AbsolutionResources::readResource(location->second))
+                                   .isColorMap();
+                } catch (const std::runtime_error&) {
+                }
+            }
+            colorMaps[textId] = colorMap;
+            return colorMap;
+        };
+        std::map<uint64_t, uint64_t> matiTextures;
+        for (const auto& [matiId, candidates] : matiCandidates) {
+            for (const auto& [textId, named] : candidates) {
+                if (named || isColorMap(textId)) {
+                    matiTextures[matiId] = textId;
+                    break;
+                }
+            }
+        }
+        std::set<uint64_t> textIds;
+        for (const auto& textId : matiTextures | std::views::values) {
+            textIds.insert(textId);
+        }
+        // Of each texture, whether it has pixels to cut out.
+        std::map<uint64_t, bool> alphaMasks;
+        std::mutex mutex;
+        const std::vector<uint64_t> texts(textIds.begin(), textIds.end());
+        Threading::parallelFor(texts.size(), [&](const size_t index) {
+            const uint64_t textId = texts[index];
+            std::string problem;
+            if (const auto location = textLocations.find(textId);
+                location == textLocations.end() || location->second.type != "TEXT") {
+                problem = "not found in the install";
+            } else {
+                try {
+                    AbsolutionTexture::Image image =
+                        AbsolutionTexture::decode(AbsolutionResources::readResource(location->second));
+                    bool alphaMask = false;
+                    for (size_t alpha = 3; alpha < image.rgba.size() && !alphaMask; alpha += 4) {
+                        alphaMask = image.rgba[alpha] < 128;
+                    }
+                    use(textId, std::move(image));
+                    const std::lock_guard lock(mutex);
+                    alphaMasks[textId] = alphaMask;
+                } catch (const std::runtime_error& error) {
+                    problem = error.what();
+                }
+            }
+            if (!problem.empty()) {
+                const std::lock_guard lock(mutex);
+                missing.push_back("texture " + resourceIdName(textId) + ": " + problem);
+            }
+        });
+        std::map<uint64_t, DiffuseTexture> textures;
+        for (const auto& [matiId, textId] : matiTextures) {
+            if (const auto alphaMask = alphaMasks.find(textId); alphaMask != alphaMasks.end()) {
+                // The texture has cut-out pixels, and the material draws them as such.
+                textures[matiId] = {textId, alphaMask->second && alphaMatis.contains(matiId)};
+            }
+        }
+        return textures;
+    }
+
     namespace {
         struct ParsedPrim {
             std::string name;
@@ -330,104 +440,28 @@ namespace AbsolutionPrim {
                     }
                 }
             }
-            // Each material's textures that may be its diffuse map, most likely first.
-            std::map<uint64_t, std::vector<std::pair<uint64_t, bool>>> matiCandidates;
-            std::set<uint64_t> alphaMatis;
-            std::set<uint64_t> candidateIds;
-            for (const auto& [matiId, location] : AbsolutionResources::findResources(absolutionFolder, matiIds)) {
-                if (location.type != "MATI") {
-                    continue;
-                }
-                try {
-                    const std::vector<uint8_t> mati = AbsolutionResources::readResource(location);
-                    if (AbsolutionTexture::usesAlpha(mati)) {
-                        alphaMatis.insert(matiId);
-                    }
-                    for (const AbsolutionTexture::DiffuseCandidate& candidate :
-                        AbsolutionTexture::diffuseTextureCandidates(mati)) {
-                        if (candidate.reference < location.references.size()) {
-                            const uint64_t textId = location.references[candidate.reference];
-                            matiCandidates[matiId].emplace_back(textId, candidate.named);
-                            candidateIds.insert(textId);
-                        }
-                    }
-                } catch (const std::runtime_error& error) {
-                    result.missingTextures.push_back("material " + resourceIdName(matiId) + ": " + error.what());
-                }
-            }
-            const std::map<uint64_t, AbsolutionResources::ResourceLocation> textLocations =
-                AbsolutionResources::findResources(absolutionFolder, candidateIds);
-            // Whether each numbered texture is a color map, read once.
-            std::map<uint64_t, bool> colorMaps;
-            const auto isColorMap = [&](const uint64_t textId) {
-                if (const auto known = colorMaps.find(textId); known != colorMaps.end()) {
-                    return known->second;
-                }
-                bool colorMap = false;
-                if (const auto location = textLocations.find(textId);
-                    location != textLocations.end() && location->second.type == "TEXT") {
-                    try {
-                        colorMap = AbsolutionTexture::readHeader(AbsolutionResources::readResource(location->second))
-                                       .isColorMap();
-                    } catch (const std::runtime_error&) {
-                    }
-                }
-                colorMaps[textId] = colorMap;
-                return colorMap;
-            };
-            std::map<uint64_t, uint64_t> matiTextures;
-            for (const auto& [matiId, candidates] : matiCandidates) {
-                for (const auto& [textId, named] : candidates) {
-                    if (named || isColorMap(textId)) {
-                        matiTextures[matiId] = textId;
-                        break;
-                    }
-                }
-            }
-            std::set<uint64_t> textIds;
-            for (const auto& textId : matiTextures | std::views::values) {
-                textIds.insert(textId);
-            }
             const std::filesystem::path textureFolder = outputFolder / TEXTURE_FOLDER_NAME;
             std::filesystem::create_directories(textureFolder);
-            std::map<uint64_t, MeshTexture> textureFiles;
-            for (const uint64_t textId : textIds) {
-                const std::string name = resourceIdName(textId);
-                const auto location = textLocations.find(textId);
-                if (location == textLocations.end() || location->second.type != "TEXT") {
-                    result.missingTextures.push_back("texture " + name + ": not found in the install");
-                    continue;
-                }
-                try {
-                    const std::string fileName = name + ".png";
-                    const AbsolutionTexture::Image image =
-                        AbsolutionTexture::decode(AbsolutionResources::readResource(location->second));
-                    AbsolutionTexture::writePng(image, textureFolder / fileName);
-                    bool alphaMask = false;
-                    for (size_t alpha = 3; alpha < image.rgba.size() && !alphaMask; alpha += 4) {
-                        alphaMask = image.rgba[alpha] < 128;
-                    }
-                    textureFiles[textId] = {TEXTURE_FOLDER_NAME + "/" + fileName, alphaMask};
-                    ++result.texturesWritten;
-                } catch (const std::runtime_error& error) {
-                    result.missingTextures.push_back("texture " + name + ": " + error.what());
-                }
-            }
+            std::atomic<size_t> written = 0;
+            const std::map<uint64_t, DiffuseTexture> matiTextures = readDiffuseTextures(
+                absolutionFolder, matiIds,
+                [&](const uint64_t textId, const AbsolutionTexture::Image& image) {
+                    AbsolutionTexture::writePng(image, textureFolder / (resourceIdName(textId) + ".png"));
+                    ++written;
+                },
+                result.missingTextures);
+            result.texturesWritten += written;
             std::map<std::string, std::map<uint16_t, MeshTexture>> primTextures;
             for (const ParsedPrim& prim : prims) {
                 for (const SubMesh& mesh : prim.meshes) {
                     if (mesh.materialId >= prim.references.size()) {
                         continue;
                     }
-                    const uint64_t matiId = prim.references[mesh.materialId];
-                    const auto texture = matiTextures.find(matiId);
-                    if (texture == matiTextures.end()) {
-                        continue;
-                    }
-                    if (const auto file = textureFiles.find(texture->second); file != textureFiles.end()) {
-                        // The texture has cut-out pixels, and the material draws them as such.
+                    if (const auto texture = matiTextures.find(prim.references[mesh.materialId]);
+                        texture != matiTextures.end()) {
                         primTextures[prim.name][mesh.materialId] = {
-                            file->second.path, file->second.alphaMask && alphaMatis.contains(matiId)};
+                            TEXTURE_FOLDER_NAME + "/" + resourceIdName(texture->second.textId) + ".png",
+                            texture->second.cutsOut};
                     }
                 }
             }

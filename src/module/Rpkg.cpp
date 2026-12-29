@@ -3,6 +3,8 @@
 #include <future>
 #include "../../include/NavKit/util/Threading.h"
 #include <fstream>
+#include <regex>
+#include <stdexcept>
 
 #include <cpptrace/from_current.hpp>
 
@@ -26,6 +28,12 @@ bool Rpkg::extractionDataInitComplete = false;
 std::atomic_bool Rpkg::extractionDataInitInProgress = false;
 bool Rpkg::unknownGameVersion = false;
 PartitionManager* Rpkg::partitionManager = nullptr;
+
+namespace {
+    // The packages that something was read from, by file name, while partitionManager is of the same scan.
+    std::mutex packagesMutex;
+    std::map<std::string, std::shared_ptr<const RpkgFile>> packages;
+} // namespace
 std::optional<std::jthread> Rpkg::backgroundWorker{};
 
 void Rpkg::initExtractionData() {
@@ -133,6 +141,10 @@ void Rpkg::initExtractionData() {
         });
 
         partitionManager = scan_packages(scanFolder.c_str(), gameVersion.c_str(), Logger::rustLogCallback);
+        {
+            std::lock_guard lock(packagesMutex);
+            packages.clear();
+        }
         if (partitionManager == nullptr) {
             throw std::runtime_error("The packages could not be scanned. The log has the reason.");
         }
@@ -481,18 +493,48 @@ int Rpkg::extractResourcesFromRpkgs(
     return 0;
 }
 
+std::shared_ptr<const RpkgFile> Rpkg::packageOf(const std::string& hash) {
+    // navkit-rpkg-lib knows which package wins; reading its answer is quicker than ordering the packages again.
+    char* info = get_resource_info_json(hash.c_str(), partitionManager, Logger::rustLogCallback);
+    const std::string json = info == nullptr ? "" : info;
+    free_string(info);
+    std::smatch match;
+    static const std::regex partition(R"re("partition"\s*:\s*"([^"]+)")re");
+    if (!std::regex_search(json, match, partition)) {
+        throw std::runtime_error("it is not in the game's files");
+    }
+    const std::string name = match[1];
+    std::lock_guard lock(packagesMutex);
+    std::shared_ptr<const RpkgFile>& package = packages[name];
+    if (!package) {
+        package = std::make_shared<const RpkgFile>(gameFolder() / "Runtime" / name);
+    }
+    return package;
+}
+
+RpkgFile::Resource Rpkg::read(const std::string& hash, const bool withData) {
+    if (hash.size() != 16 || hash.find_first_not_of("0123456789ABCDEFabcdef") != std::string::npos) {
+        throw std::runtime_error("it is no resource hash");
+    }
+    return packageOf(hash)->read(std::stoull(hash, nullptr, 16), withData);
+}
+
+std::string Rpkg::hashName(const uint64_t id) {
+    char name[17];
+    std::snprintf(name, sizeof(name), "%016llX", static_cast<unsigned long long>(id));
+    return name;
+}
+
 std::vector<std::string> Rpkg::references(const std::string& hash) {
+    // navkit-rpkg-lib goes through every resource of the game for each call, which takes tens of milliseconds.
     std::vector<std::string> hashes;
-    RustStringList* list =
-        get_all_referenced_hashes_by_hash_from_rpkg_files(hash.c_str(), partitionManager, Logger::rustLogCallback);
-    if (list == nullptr) {
-        return hashes;
+    try {
+        for (const uint64_t reference : read(hash, false).references) {
+            hashes.push_back(hashName(reference));
+        }
+    } catch (const std::exception& error) {
+        Logger::log(NK_DEBUG, "Could not read the references of %s: %s.", hash.c_str(), error.what());
     }
-    for (uintptr_t i = 0; i < list->length; ++i) {
-        const char* reference = get_string_from_list(list, i);
-        hashes.emplace_back(reference == nullptr ? "" : reference);
-    }
-    free_rust_string_list(list);
     return hashes;
 }
 

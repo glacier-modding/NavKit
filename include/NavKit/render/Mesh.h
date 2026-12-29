@@ -47,6 +47,7 @@ public:
     std::vector<unsigned int> indices;
     std::vector<Texture> textures;
     unsigned int VAO, VBO, EBO;
+    size_t indexCount = 0; // that the graphics card has
     std::string primHash; // the start of its name, which in a GLB of a scene is the hash of its PRIM
     std::string material; // the name of its material, which there starts with the hash of its MATI
     glm::vec3 aabbMin;
@@ -72,6 +73,9 @@ public:
     void drawDepth(const Shader& shader) const;
 
     void setupMesh();
+
+    // Frees the vertices, which the graphics card has once setupMesh was called. For meshes that are only drawn.
+    void releaseVertices();
 
     void cleanup();
 };

@@ -120,6 +120,20 @@
 <p>Shows or hides the loaded GLB scene mesh.</p>
 <p>Makes it easier to compare scene mesh geometry with navigation data.</p>
 
+<h3><a name="draw-scene-mesh">Draw Scene Mesh</a></h3>
+<p>Draws the scene mesh that was built or opened.</p>
+<p>Shows what the navmesh is built from.</p>
+
+<h3><a name="draw-game-alocs">Draw Game ALOCs</a></h3>
+<p>Draws the scene's collision, read straight from the game's files into memory.</p>
+<p>Shows what can be walked on. Nothing is extracted to the output folder, and no scene mesh has to be built first. The first time takes a few seconds; switching back is immediate until another scene is opened, or the include box filter or the levels of detail are changed in the scene mesh settings. Navmeshes are still built from the scene mesh.</p>
+<p><b>Requirement:</b> Load a scene, and set the directory of its game in NavKit Settings. The terrain of 007 First Light is not drawn.</p>
+
+<h3><a name="draw-game-prims">Draw Game PRIMs</a></h3>
+<p>Draws what the game draws of the scene, with its textures, read straight from the game's files into memory.</p>
+<p>Shows the level as it looks in the game, for finding your way around it. It works like <a href="#draw-game-alocs">Draw Game ALOCs</a>, and leaves out the meshes that the level hides. Textures are drawn at up to 512 pixels.</p>
+<p><b>Requirement:</b> As for Draw Game ALOCs.</p>
+
 <h3><a name="show-gfxf">Show GFXF</a></h3>
 <p>Shows or hides the loaded Gfxf map layer.</p>
 <p>Displays the SWF-backed map as a 2D viewport overlay.</p>

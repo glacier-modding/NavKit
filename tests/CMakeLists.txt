@@ -18,6 +18,7 @@ set_tests_properties(ReasoningGridTests PROPERTIES WORKING_DIRECTORY "${PROJECT_
 add_executable(NavKitTests
         tests.cpp
         domain_tests.cpp
+        offline_tests.cpp
 )
 target_link_libraries(NavKitTests PRIVATE
         NavKitLib
@@ -84,6 +85,16 @@ if (WIN32)
 endif ()
 
 option(NAVKIT_BUILD_INTEGRATION_TESTS "Build the manually run live game integration test" OFF)
+option(NAVKIT_BUILD_OFFLINE_SCENE_TOOL "Build the prototype that reads a level's scene from a game's files" OFF)
+if (NAVKIT_BUILD_OFFLINE_SCENE_TOOL)
+    add_executable(NavKitOfflineScene
+            offline_scene_tool.cpp
+    )
+    target_link_libraries(NavKitOfflineScene PRIVATE
+            NavKitLib
+    )
+endif ()
+
 option(NAVKIT_BUILD_DEMO_MOD_GENERATOR "Build the NavKit Demo Mod generator and its generate-demo-mod target" OFF)
 if (NAVKIT_BUILD_INTEGRATION_TESTS)
     add_executable(NavKitIntegrationTests
@@ -150,6 +161,9 @@ if (WIN32)
 endif ()
 if (NAVKIT_BUILD_INTEGRATION_TESTS)
     list(APPEND TEST_TARGETS NavKitIntegrationTests NavKitAbsolutionIntegrationTests)
+endif ()
+if (NAVKIT_BUILD_OFFLINE_SCENE_TOOL)
+    list(APPEND TEST_TARGETS NavKitOfflineScene)
 endif ()
 if (NAVKIT_BUILD_DEMO_MOD_GENERATOR)
     list(APPEND TEST_TARGETS NavKitDemoModGenerator)

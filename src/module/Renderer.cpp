@@ -456,15 +456,15 @@ void Renderer::renderFrame() {
     }
     setLights(shader, lights, lightExposure);
     const SceneMesh& sceneMesh = SceneMesh::getInstance();
-    if (castShadows && lights.size() > 0 && sceneMesh.state.loaded && sceneMesh.showGlb) {
-        shadowMaps.update(shader, lights, glm::vec3(cameraPos[0], cameraPos[1], cameraPos[2]), sceneMesh.model,
+    if (const Model* drawn = sceneMesh.drawnModel(); castShadows && lights.size() > 0 && drawn != nullptr) {
+        shadowMaps.update(shader, lights, glm::vec3(cameraPos[0], cameraPos[1], cameraPos[2]), *drawn,
             SceneMesh::backdropPrims());
     } else {
         ShadowMaps::disable(shader, lights.size());
     }
     glUseProgram(0);
 
-    if (const SceneMesh& obj = SceneMesh::getInstance(); obj.state.loaded && obj.showGlb) {
+    if (const SceneMesh& obj = SceneMesh::getInstance(); obj.drawnModel() != nullptr) {
         GLboolean blendEnabled;
         glGetBooleanv(GL_BLEND, &blendEnabled);
         glPolygonOffset(-1.0f, -1.0f);

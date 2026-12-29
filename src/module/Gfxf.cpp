@@ -1336,7 +1336,7 @@ GfxMapSvg::Map Gfxf::renderMapLayers(const std::filesystem::path& outputDirector
     const std::filesystem::path navpFile = outputDirectory / "outputForGfx.navtris";
     const std::filesystem::path glbFile =
         glb.empty() ? std::filesystem::u8path(SceneMesh::getInstance().loadedGlbFile) : glb;
-    if (!isRegularFile(glbFile)) {
+    if ((glb.empty() && !SceneMesh::getInstance().ensureGlbFile()) || !isRegularFile(glbFile)) {
         throw std::runtime_error("The GLB the map is built from is missing: " + pathToUtf8(glbFile));
     }
     // The map shows the Navp and scene as they are now, saved or not.

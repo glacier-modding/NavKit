@@ -11,10 +11,13 @@
 #include <map>
 #include <GL/glew.h>
 #include <mutex>
+#include <optional>
+#include <tuple>
 
 #include <stb_image.h>
 #include "../../include/NavKit/render/Model.h"
 #include "../../include/NavKit/module/Logger.h"
+#include "../../include/NavKit/util/Threading.h"
 
 #include <ranges>
 
@@ -289,6 +292,131 @@ void Model::loadModelData(std::string const& path) {
 
     for (auto& fut : meshFutures) {
         meshes.push_back(fut.get());
+    }
+}
+
+void Model::loadModelData(const SceneGeometry& geometry, SceneGeometry::Look look) {
+    meshes.clear();
+    texturesLoaded.clear();
+    directory.clear();
+
+    struct Batch {
+        std::string hash;
+        SceneGeometry::Surface surface;
+        std::string material;
+        std::vector<std::pair<const SceneGeometry::Part*, glm::mat4>> parts;
+    };
+    std::map<std::tuple<std::string, SceneGeometry::Surface, std::string>, Batch> batchesById;
+    for (const SceneGeometry::Object& object : geometry.objects) {
+        const std::string hash = object.name.substr(0, object.name.find('_'));
+        const glm::mat4 matrix = SceneGeometry::toYUp(object.transform);
+        for (const SceneGeometry::Part& part : geometry.shapes[object.shape]) {
+            Batch& batch = batchesById[{hash, part.surface, part.material}];
+            batch.hash = hash;
+            batch.surface = part.surface;
+            batch.material = part.material;
+            batch.parts.emplace_back(&part, matrix);
+        }
+    }
+    const auto load = [&](const Batch& batch) {
+        std::vector<Vertex> vertices;
+        std::vector<unsigned int> indices;
+        for (const auto& [part, matrix] : batch.parts) {
+            const auto positionOf = [&](const size_t vertex) {
+                const float* position = &part->positions[vertex * 3];
+                return glm::vec3(matrix * glm::vec4(position[0], position[1], position[2], 1.0f));
+            };
+            const bool hasUvs = part->uvs.size() / 2 == part->positions.size() / 3;
+            const auto uvOf = [&](const size_t vertex) {
+                return hasUvs ? glm::vec2(part->uvs[vertex * 2], part->uvs[vertex * 2 + 1]) : glm::vec2(0.0f);
+            };
+            // The corners are the other way round, as aiProcess_FlipWindingOrder makes the triangles of a GLB.
+            if (part->normals.size() == part->positions.size()) {
+                const auto first = static_cast<unsigned int>(vertices.size());
+                const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(matrix)));
+                for (size_t vertex = 0; vertex < part->positions.size() / 3; ++vertex) {
+                    const glm::vec3 normal = normalMatrix *
+                        glm::vec3(part->normals[vertex * 3], part->normals[vertex * 3 + 1],
+                            part->normals[vertex * 3 + 2]);
+                    const float length = glm::length(normal);
+                    vertices.push_back({positionOf(vertex),
+                        length > 0 ? normal / length : glm::vec3(0.0f, 1.0f, 0.0f), glm::vec4(1.0f), uvOf(vertex)});
+                }
+                for (size_t corner = 0; corner + 2 < part->indices.size(); corner += 3) {
+                    for (const size_t i : {2, 1, 0}) {
+                        indices.push_back(first + part->indices[corner + i]);
+                    }
+                }
+                continue;
+            }
+            // Without normals, each triangle has its own corners, for its flat one.
+            for (size_t corner = 0; corner + 2 < part->indices.size(); corner += 3) {
+                std::array<glm::vec3, 3> corners;
+                for (size_t i = 0; i < 3; ++i) {
+                    corners[i] = positionOf(part->indices[corner + i]);
+                }
+                const glm::vec3 cross = glm::cross(corners[1] - corners[0], corners[2] - corners[0]);
+                const float length = glm::length(cross);
+                const glm::vec3 normal = length > 0 ? cross / length : glm::vec3(0.0f, 1.0f, 0.0f);
+                for (const size_t i : {2, 1, 0}) {
+                    indices.push_back(static_cast<unsigned int>(vertices.size()));
+                    vertices.push_back({corners[i], normal, glm::vec4(1.0f), uvOf(part->indices[corner + i])});
+                }
+            }
+        }
+        Mesh mesh(vertices, indices, {});
+        mesh.primHash = batch.hash;
+        mesh.material = batch.material.empty() ? SceneGeometry::materialName(batch.surface)
+                                               : batch.material + "_Material";
+        if (batch.surface == SceneGeometry::Surface::Water) {
+            mesh.castsShadow = false;
+            mesh.tinted = true;
+            mesh.tint = WATER_COLOR;
+        }
+        const auto found = look.materials.find(batch.material);
+        if (found == look.materials.end()) {
+            return mesh;
+        }
+        const SceneGeometry::Material& material = found->second;
+        if (look.images.contains(material.texture)) {
+            // Without its image, which initGl finds in texturesLoaded by its path.
+            Texture texture{};
+            texture.type = "texture_diffuse";
+            texture.path = aiString(material.texture);
+            mesh.textures.push_back(std::move(texture));
+        }
+        mesh.isTransparent = material.isBlended || material.cutsOut;
+        mesh.isBlended = material.isBlended;
+        mesh.isGlass = material.isBlended && mesh.textures.empty();
+        mesh.castsShadow = mesh.castsShadow && !material.isBlended;
+        mesh.isTwoSided = material.isTwoSided;
+        if (material.tint != std::array<float, 3>{1, 1, 1}) {
+            mesh.tinted = true;
+            mesh.tint = glm::vec4(material.tint[0], material.tint[1], material.tint[2], 1.0f);
+        }
+        return mesh;
+    };
+    std::vector<const Batch*> batches;
+    for (const Batch& batch : batchesById | std::views::values) {
+        batches.push_back(&batch);
+    }
+    std::vector<std::optional<Mesh>> loaded(batches.size());
+    Threading::parallelFor(batches.size(), [&](const size_t index) { loaded[index] = load(*batches[index]); });
+    for (std::optional<Mesh>& mesh : loaded) {
+        meshes.push_back(std::move(*mesh));
+    }
+    for (auto& [name, image] : look.images) {
+        Texture texture{};
+        texture.type = "texture_diffuse";
+        texture.path = aiString(name);
+        texture.data = std::move(image.rgba);
+        texture.width = static_cast<int>(image.width);
+        texture.height = static_cast<int>(image.height);
+        texture.bpp = 32;
+        texture.internalFormat = GL_RGBA8;
+        texture.uploadFormat = GL_RGBA;
+        texture.loaded = true;
+        texturesLoaded.push_back(std::move(texture));
     }
 }
 
