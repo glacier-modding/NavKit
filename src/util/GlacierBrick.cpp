@@ -141,6 +141,15 @@ namespace {
         return power * SCENE_LIGHT_SCALE * fade * fade;
     }
 
+    // HITMAN 3 draws this many lights at once, and leaves out any others in view, the sky's among them. A scene that is
+    // one room has all of its lights in view at its ends, so when it has more, each one fades out farther away the
+    // more it lights.
+    constexpr size_t MOST_LIGHTS = 500;
+
+    float lightFadeDistance(const float reach) {
+        return std::clamp(reach * 10.0f, 15.0f, 60.0f); // metres
+    }
+
     constexpr float ROOM_GROUND_MARGIN = 64.0f; // metres
 
     // The bricks that every HITMAN 3 scene loads, as the Custom Scenes maps load them: the game modes, pause menu,
@@ -2218,8 +2227,21 @@ namespace GlacierBrick {
             const bool isSunny = !hasOwnLight || (ownSun && GlacierLighting::sunReaches(scene.lights, *ownSun, places));
             // What the sky lights, from the front and from the back. These look like the same places do in Hitman:
             // Absolution, which has cold shadows and bright lamps.
-            const float skyScale = !hasOwnLight ? 1.0f : ownSun == nullptr ? 0.8f : sunHeight < 0.3f ? 1.2f : 1.0f;
-            const float backScale = !hasOwnLight ? 1.0f : skyScale * 0.25f;
+            // Without a sun, it is night or indoors: the sky's light, which HITMAN 3 has no shadows of, would shine
+            // through the roofs, and Hitman: Absolution's exposure adapts to the lamps.
+            const bool isDark = hasOwnLight && ownSun == nullptr;
+            const float skyScale = !hasOwnLight ? 1.0f : isDark ? 0.05f : sunHeight < 0.3f ? 1.2f : 1.0f;
+            const float backScale = !hasOwnLight || isDark ? skyScale : skyScale * 0.25f;
+            const float exposureLuminance = scene.exposureLuminance * (isDark ? 1.0f / 3.0f : 1.0f);
+            const bool lightsFade = hasOwnLight && scene.lights.size() > MOST_LIGHTS;
+            const auto addFade = [lightsFade](BrickEntity& light, const float reach) {
+                if (lightsFade) {
+                    const float distance = lightFadeDistance(reach);
+                    light.properties.push_back(boolProperty("m_bEnableLightFade", true));
+                    light.properties.push_back(floatProperty("m_fLightFadeDistance", distance));
+                    light.properties.push_back(floatProperty("m_fLightFadeLength", distance * 0.25f));
+                }
+            };
             const float lampScale = hasOwnLight ? 8.0f : 1.0f;
             const std::string lightRoom = outsideRoom ? outsideRoom->id : std::string(ROOT_ID);
             BrickEntity atmosphere{ids.take({}, "atmosphere"), LIGHTING_FOLDER, "RenderAtmosphericScattering",
@@ -2319,6 +2341,7 @@ namespace GlacierBrick {
                     floatProperty("m_fDiffusePower", std::min(light.power * unit, scene.sunPower)),
                     boolProperty("m_bVisible", true), {"m_diffuseColor", "SColorRGB", quoted(hexColor(light.color))},
                     referenceProperty("m_eidParent", lightRoom)};
+                addFade(local, std::max({light.boxSize.x, light.boxSize.y, light.boxSize.z}));
                 entities.push_back(std::move(local));
             }
             for (size_t index = 0; index < scene.lights.size(); ++index) {
@@ -2352,6 +2375,7 @@ namespace GlacierBrick {
                     } else if (light.lightType == "LT_CAPSULE") {
                         entity.properties.push_back(floatProperty("m_fCapsuleHeight", light.capsuleHeight));
                     }
+                    addFade(entity, light.range);
                     entities.push_back(std::move(entity));
                 };
                 if (const RoomBox* room = roomAt(indoorRooms, world.position)) {
@@ -2387,7 +2411,7 @@ namespace GlacierBrick {
                 floatProperty("m_fHDRBrightPassThreshold", 1.0f), floatProperty("m_fHDRBloomScale", 0.2f),
                 boolProperty("m_bSSAOEnabled", true),
                 {"m_vHDRAdaptationLuminanceMinMax", "SVector2",
-                    R"({"x":)" + number(scene.exposureLuminance) + R"(,"y":)" + number(scene.exposureLuminance) + "}"},
+                    R"({"x":)" + number(exposureLuminance) + R"(,"y":)" + number(exposureLuminance) + "}"},
                 {"m_vHDRAdaptationMiddleGrayMinMax", "SVector2",
                     hasOwnLight ? R"({"x":0.7,"y":0.7})" : R"({"x":0.5,"y":0.5})"},
                 {"m_nParameterId", "int32", "0"}, resourceProperty("BillboardTexture", "002ECE146DEB1151"),

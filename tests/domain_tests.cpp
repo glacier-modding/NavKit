@@ -1411,6 +1411,30 @@ namespace {
         const std::string street = GlacierBrick::build(scene, resources, "Test").json;
         check(street.find("\"Sun_A\"") != std::string::npos && street.find("sky_sunset_b") != std::string::npos,
             "a sun that is only up at the roofs should stay there");
+        check(brick.find("m_bEnableLightFade") == std::string::npos, "a few lights should be seen from anywhere");
+        // A club: no sun, and more lights than HITMAN 3 draws at once.
+        const auto countOf = [](const std::string& json, const std::string& part) {
+            size_t count = 0;
+            for (size_t at = json.find(part); at != std::string::npos; at = json.find(part, at + 1)) {
+                ++count;
+            }
+            return count;
+        };
+        scene.lights.assign(1, lights[3]);
+        const std::string dim = R"("m_vHDRAdaptationLuminanceMinMax":{"type":"SVector2","value":{"x":2,)";
+        scene.exposureLuminance = 6.0f;
+        check(brick.find(dim) == std::string::npos &&
+                GlacierBrick::build(scene, resources, "Test").json.find(dim) != std::string::npos,
+            "a scene without a sun should be exposed for its lamps");
+        Json::Light lamp;
+        lamp.lightType = "LT_OMNI";
+        lamp.power = 1.0f;
+        lamp.range = 3.0f;
+        scene.lights.resize(501, lamp);
+        const std::string club = GlacierBrick::build(scene, resources, "Test").json;
+        check(countOf(club, "m_bEnableLightFade") == 501 &&
+                countOf(club, R"("m_fLightFadeDistance":{"type":"float32","value":30})") == 500,
+            "each of more lights than HITMAN 3 draws should fade out far away");
         const std::string noon = GlacierBrick::build({}, {}, "Test").json;
         check(noon.find("sky_clear_b") != std::string::npos &&
                 noon.find(GlacierLighting::DEFAULT_TABLE) != std::string::npos,
@@ -2448,7 +2472,7 @@ namespace {
         check(plain.first != glow.first && glow.first == decal.first && glow.first == light.first &&
                 glass.first != glow.first && glass.first != plain.first,
             "a HITMAN 3 material should have the shader for how it is drawn");
-        check(plain.second == 0x408 && glow.second == 0x408 && decal.second == 0x420 && glass.second == 0x40A &&
+        check(plain.second == 0x408 && glow.second == 0x409 && decal.second == 0x421 && glass.second == 0x40A &&
                 light.second == 0x40C,
             "a HITMAN 3 material should have the class for how it is drawn");
         const std::string meta = GlacierBrick::referencingMetaJson(
@@ -5468,6 +5492,26 @@ namespace {
         screen.textures = {{"mapDiffuse_01", 0}};
         check(AbsolutionMaterials::surfaceOf(screen).surface.emissive == "mapDiffuse_01",
             "what isn't lit should give off its color");
+        Properties bulb = wall;
+        bulb.textures.emplace("mapEmissive_01", 4);
+        bulb.numbers.insert({{"Multiply_01_V2", {3, 3, 3, 3}}, {"ColorModulate_03_Color2", {1, 0.5f, 0.25f}}});
+        const GlacierMaterial::Surface lit = AbsolutionMaterials::surfaceOf(bulb).surface;
+        check(lit.emissive == "mapEmissive_01" && lit.diffuse == "mapDiffuse_01" && lit.emissivePower == 3.0f &&
+                lit.emissiveColor == std::array<float, 3>{1, 0.5f, 0.25f},
+            "a lit material that glows should have its glow's texture, strength and color");
+        bulb.numbers["Multiply_01_V2"] = {100, 100, 100, 100};
+        check(AbsolutionMaterials::surfaceOf(bulb).surface.emissivePower == 5.0f, "a glow should have a limit");
+        Properties neon;
+        neon.flags = 0x4458;
+        neon.blend = Properties::Blend::Translucent;
+        neon.textures = {{"mapTextureCube_01", 0}, {"mapTexture_01", 1}};
+        neon.numbers = {{"AnimateFrame_01_NumFrames", {4}}, {"UVSelectFrame_01_NumFrameColumns", {1}},
+            {"UVSelectFrame_01_NumFrameRows", {4}}, {"Multiply_05_V2", {2, 2, 2, 2}}};
+        const AbsolutionMaterials::Surface tubes = AbsolutionMaterials::surfaceOf(neon);
+        check(!tubes.isLightEffect && tubes.surface.blend == Blend::Additive && tubes.surface.emissivePower == 2.0f &&
+                tubes.surface.emissive == "mapTexture_01" && tubes.surface.transform[0] == 1.0f &&
+                tubes.surface.transform[5] == 0.25f,
+            "a neon sign should glow as the first frame of its picture");
         const GlacierTexture::Image white{1, 1, {255, 255, 255, 0}};
         const GlacierTexture::Image specular = AbsolutionMaterials::specularOf(white, 24);
         check(specular.rgba[0] > 130 && specular.rgba[0] < 145 && specular.rgba[3] == 255,

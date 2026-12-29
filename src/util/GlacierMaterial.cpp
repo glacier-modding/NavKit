@@ -733,6 +733,8 @@ namespace GlacierMaterial {
         constexpr uint32_t glassClass = 0x40A;
         constexpr uint32_t additiveClass = 0x40C;
         constexpr uint32_t decalClass = 0x420;
+        // Without this in its class, HITMAN 3 draws no glow of what is solid, however strong.
+        constexpr uint32_t glowClass = 0x1;
 
         const bool isGlass = surface.blend == Blend::Translucent;
         const bool isAdditive = surface.blend == Blend::Additive;
@@ -746,10 +748,11 @@ namespace GlacierMaterial {
             : usesGlowShader           ? glowFlags
             : surface.cutsOut          ? plainFlags | Material::flagDiscard
                                        : plainFlags;
+        const uint32_t solidGlow = usesGlowShader && surface.emissivePower > 0 ? glowClass : 0;
         const uint32_t drawClass = isGlass ? glassClass
             : isAdditive                   ? additiveClass
-            : isDecal                      ? decalClass
-                                           : plainClass;
+            : isDecal                      ? decalClass | solidGlow
+                                           : plainClass | solidGlow;
         const uint32_t shaderReference = usesGlowShader ? 4 : 3;
 
         TreeWriter tree;

@@ -153,7 +153,12 @@ namespace AbsolutionMaterials {
             [](const std::string& name) { return name.starts_with("mapTextureCube"); });
         using Mode = MaterialProperties::Blend;
         const bool adds = material.blend == Mode::Additive || material.blend == Mode::Subtractive;
-        if (adds && !reflects) {
+        // A neon sign is a picture of its tubes that flickers, on glass.
+        const bool isNeon = reflects && material.blend != Mode::None && material.textures.contains("mapTexture_01") &&
+            material.numbers.contains("AnimateFrame_01_NumFrames");
+        if (isNeon) {
+            surface.blend = Blend::Additive;
+        } else if (adds && !reflects) {
             surface.blend = Blend::Additive;
             result.isLightEffect = true;
         } else if ((material.drawClass & CLASS_DECAL) != 0 && !adds) {
@@ -194,6 +199,30 @@ namespace AbsolutionMaterials {
             using Plain = GlacierMaterial::Surface;
             surface.decalParts = Plain::decalColor | (surface.normal.empty() ? 0 : Plain::decalNormal) |
                 (surface.specular.empty() ? 0 : Plain::decalSpecular | Plain::decalGloss);
+        }
+        // The strongest glow of a surface that is lit too: distant trains have 100, for windows of a few pixels.
+        constexpr float strongestGlow = 5;
+        if (isNeon) {
+            surface.emissive = surface.diffuse;
+            surface.emissivePower = std::min(number(material, "Multiply_05_V2", 1), strongestGlow);
+        } else if (isLit && surface.blend == Blend::None && !surface.cutsOut &&
+            material.textures.contains("mapEmissive_01")) {
+            surface.emissive = "mapEmissive_01";
+            surface.emissivePower = std::min(number(material, "Multiply_01_V2", 1), strongestGlow);
+            for (const char* name : {"ColorModulate_03_Color2", "ColorModulate_02_Color2"}) {
+                if (const auto found = material.numbers.find(name);
+                    found != material.numbers.end() && found->second.size() >= 3) {
+                    std::copy_n(found->second.begin(), 3, surface.emissiveColor.begin());
+                    break;
+                }
+            }
+        }
+        if (surface.diffuse == "mapTexture_01") {
+            // An animated picture has its frames in rows and columns, of which HITMAN 3's material shows the first.
+            const float columns = std::round(number(material, "UVSelectFrame_01_NumFrameColumns", 1));
+            const float rows = std::round(number(material, "UVSelectFrame_01_NumFrameRows", 1));
+            surface.transform[0] = 1 / std::max(columns, 1.0f);
+            surface.transform[5] = 1 / std::max(rows, 1.0f);
         }
         if (!isLit && surface.blend == Blend::None && !surface.diffuse.empty()) {
             // What isn't lit shows its texture as it is.
@@ -249,7 +278,8 @@ namespace AbsolutionMaterials {
                     textureOf(material.surface.mask)};
                 material.normal = {Kind::Normal, textureOf(surface.normal)};
                 material.specular = {Kind::Specular, textureOf(surface.specular), 0, material.surface.specularPower};
-                material.emissive = {material.diffuse.kind, textureOf(surface.emissive)};
+                material.emissive = {surface.emissive == surface.diffuse ? material.diffuse.kind : Kind::Color,
+                    textureOf(surface.emissive)};
                 for (const Recipe& recipe : {material.diffuse, material.normal, material.specular, material.emissive}) {
                     addRecipe(recipe);
                 }
