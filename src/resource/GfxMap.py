@@ -73,6 +73,7 @@ GFX_FLOOR_REACH = 2.0
 # What stands this high above the floor is a wall; what reaches only the second height is cover (counters, parapets,
 # planters), drawn when it is at least this long and large.
 GFX_WALL_HEIGHT = 1.3
+GFX_WALL_FLOOR_DISTANCE = 2.5
 GFX_COVER_HEIGHT = 0.75
 GFX_COVER_LENGTH = 4.0
 GFX_COVER_AREA = 3.0
@@ -1299,7 +1300,20 @@ class Map:
         free = ~walkable  # where a wall may be drawn
         half = cells(self.style["wallThickness"] / 2)
         obstacles = self.style["obstacles"]
-        wall = dilate(cut(GFX_WALL_HEIGHT) & ~walkable, half) & free
+        # Where clutter stands against a wall, the nearest known floor can be the roof. The wall is measured from the
+        # lowest ground next to it, too.
+        highest_level = np.iinfo(np.int32).max
+        beside = np.where(walkable, levels, highest_level)
+        for _ in range(cells(GFX_WALL_FLOOR_DISTANCE)):
+            lowest_level = beside.copy()
+            for axis, step in ((0, 1), (0, -1), (1, 1), (1, -1)):
+                np.minimum(lowest_level, np.roll(beside, step, axis=axis), out=lowest_level)
+            beside = np.where(walkable, levels, lowest_level)
+        from_ground = self.cut(triangles[:kept_count], lowest[:kept_count], highest[:kept_count], beside, shown_levels,
+                               corner, GFX_WALL_HEIGHT)
+        from_ground &= self.cut(triangles[:kept_count], lowest[:kept_count], highest[:kept_count], beside,
+                                shown_levels, corner, GFX_CLUTTER_HEIGHT)
+        wall = dilate((cut(GFX_WALL_HEIGHT) | from_ground) & ~walkable, half) & free
         closing = cells(GFX_WALL_CLOSING)
         wall = erode(dilate(wall, closing), closing) & free
         any_cover = cut(GFX_COVER_HEIGHT, True) & ~walkable
@@ -1314,7 +1328,7 @@ class Map:
             wall |= keep_regions(labels, (region_lengths(labels, len(sizes)) * resolution >= larger * GFX_COVER_LENGTH) &
                                  (sizes * resolution ** 2 >= larger * GFX_COVER_AREA))
         # Clutter: the thick, short and low parts of what is left.
-        high_up = dilate(cut(GFX_CLUTTER_HEIGHT), half)
+        high_up = dilate(cut(GFX_CLUTTER_HEIGHT) | from_ground, half)
         thickness = cells(GFX_CLUTTER_HALF_THICKNESS)
         labels, sizes = label_regions(dilate(erode(wall, thickness), thickness + 1) & wall)
         if len(sizes):
@@ -1325,7 +1339,8 @@ class Map:
                 clutter = share < GFX_CLUTTER_HIGH_SHARE
                 if obstacles == "large":
                     clutter &= lengths < 2 * GFX_CLUTTER_LENGTH
-            wall &= ~keep_regions(labels, clutter)
+            # A wall stays when low clutter stands against it.
+            wall &= ~(keep_regions(labels, clutter) & ~high_up)
             labels, sizes = label_regions(wall)
             wall &= keep_regions(labels, region_lengths(labels, len(sizes)) * resolution >= GFX_MINIMUM_WALL_LENGTH)
         ground &= ~ponds

@@ -132,6 +132,18 @@ class GfxMapTests(unittest.TestCase):
                                                 (-9.7, -1.3, -1.3, 1.3, 0), (1.3, -1.3, 9.7, 1.3, 0)])["output_00.svg"]
         self.assertEqual(self.paints(svg, 0.1, 0.1), gfx_map.GFX_EXTERIOR_FLOOR_COLOR)
 
+    def test_clutter_against_a_wall_leaves_no_gap(self):
+        # A building with a walkable roof. In front of the chest, the roof is the nearest floor to the wall, and the gap
+        # in the wall looked like a door.
+        building = ("building", box((0, -9, 0), (9, 9, 3)), False)
+        chest = ("chest", box((-1.5, -1, 0), (0, 1, 0.9)), False)
+        svg = self.render([self.FLOOR, building, chest], [
+            (-9.7, -9.7, -1.8, 9.7, 0), (-1.8, -9.7, -0.3, -1.3, 0), (-1.8, 1.3, -0.3, 9.7, 0),
+            (0.3, -8.7, 8.7, 8.7, 3)])["output_00.svg"]
+        for y in (-5, -0.5, 0, 0.5, 5):
+            self.assertEqual(self.paints(svg, 0, y), gfx_map.GFX_WALL_COLOR, y)
+        self.assertEqual(self.paints(svg, -5, 0), gfx_map.GFX_EXTERIOR_FLOOR_COLOR)
+
     def test_beam_overhead_is_no_wall(self):
         beam = ("beam", box((-0.3, -10, 2.6), (0.3, 10, 3)), False)
         svg = self.render([self.FLOOR, beam], [(-9.7, -9.7, 9.7, 9.7, 0)])["output_00.svg"]
